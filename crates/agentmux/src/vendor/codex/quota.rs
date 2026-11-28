@@ -200,7 +200,8 @@ fn error_message_or_fallback(message: &str) -> &str {
 /// found by name.
 #[must_use]
 pub fn codex_rollout_rate_limits(codex_home: &Path, thread_id: &str) -> Option<RateLimitSnapshot> {
-    let rollout = find_rollout(&codex_home.join("sessions"), thread_id)?;
+    // A compressed rollout is not read: it fails to parse as text, and the window goes unreported.
+    let rollout = find_rollout(&codex_home.join("sessions"), thread_id).ok()??;
     let text = std::fs::read_to_string(rollout).ok()?;
     // The last record wins: each is a snapshot, and the newest is the state the turn ended in.
     text.lines()
@@ -217,43 +218,68 @@ pub fn codex_rollout_rate_limits(codex_home: &Path, thread_id: &str) -> Option<R
         })
 }
 
-/// Find the rollout file for `thread_id`.
+/// Find the newest rollout of the thread `thread_id` under `sessions`.
 ///
-/// Rollouts are filed under `sessions/YYYY/MM/DD/` as `rollout-<timestamp>-<thread_id>.jsonl`,
-/// so the search is a bounded walk rather than a glob dependency.
-/// The id is matched as the whole tail of the name, not as a substring: a thread id is opaque,
-/// and an opaque id that happened to be short would otherwise match every file on the day.
-fn find_rollout(sessions: &Path, thread_id: &str) -> Option<PathBuf> {
-    fn walk(dir: &Path, suffix: &str, depth: usize) -> Option<PathBuf> {
+/// Rollouts are filed under `sessions/YYYY/MM/DD/` as `rollout-<timestamp>-<thread_id>.jsonl`, so
+/// the search is a bounded walk rather than a glob dependency.
+/// Every name codex resumes a thread from matches: a rollout compressed to `.jsonl.zst`, and one
+/// `thread/revert` started, which carries its own rollout id after the thread's as
+/// `<thread_id>_<rollout_id>`.
+/// The id is matched as the whole thread id of the name, not as a substring: a thread id is
+/// opaque, and an opaque id that happened to be short would otherwise match every file on the day.
+///
+/// # Errors
+///
+/// Returns the error of a directory that cannot be listed, so a search that could not look
+/// everywhere is never taken for a miss.
+pub(crate) fn find_rollout(sessions: &Path, thread_id: &str) -> std::io::Result<Option<PathBuf>> {
+    fn walk(dir: &Path, thread_id: &str, depth: usize) -> std::io::Result<Option<PathBuf>> {
         if depth > 4 {
-            return None;
+            return Ok(None);
         }
         let mut directories = Vec::new();
         let mut matches = Vec::new();
-        for entry in std::fs::read_dir(dir).ok()?.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                directories.push(path);
-            } else if path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(suffix))
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            // The entry's own type, which costs no further call per file on the common
+            // platforms, so a miss over thousands of rollouts stays cheap.
+            let file_type = entry.file_type()?;
+            if file_type.is_dir() {
+                directories.push(entry.path());
+            } else if file_type.is_file()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| is_rollout_of(name, thread_id))
             {
-                matches.push(path);
+                matches.push(entry.path());
             }
         }
         // Newest first at both levels: names lead with a timestamp, so the last one sorts last,
         // and a repeated thread id resolves to the most recent run.
         if let Some(newest) = matches.into_iter().max() {
-            return Some(newest);
+            return Ok(Some(newest));
         }
         directories.sort_unstable();
-        directories
-            .into_iter()
-            .rev()
-            .find_map(|child| walk(&child, suffix, depth + 1))
+        for child in directories.iter().rev() {
+            if let Some(found) = walk(child, thread_id, depth + 1)? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
     }
-    walk(sessions, &format!("-{thread_id}.jsonl"), 0)
+    walk(sessions, thread_id, 0)
+}
+
+/// Whether `name` is the name of a rollout of the thread `thread_id`, as codex parses one:
+/// `rollout-`, a `YYYY-MM-DDThh-mm-ss` timestamp, `-`, the thread id with an optional
+/// `_<rollout_id>`, then `.jsonl` with an optional `.zst`.
+fn is_rollout_of(name: &str, thread_id: &str) -> bool {
+    let name = name.strip_suffix(".zst").unwrap_or(name);
+    name.strip_prefix("rollout-")
+        .and_then(|name| name.strip_suffix(".jsonl"))
+        .and_then(|name| name.get("YYYY-MM-DDThh-mm-ss-".len()..))
+        .is_some_and(|ids| ids.split_once('_').map_or(ids, |(thread, _)| thread) == thread_id)
 }
 
 /// The usage window Codex recorded in the rollout of the thread `thread_id` under `codex_home`.
@@ -339,7 +365,9 @@ mod tests {
 
     use codex_app_server_protocol::rollout::{RateLimitSnapshot, RateLimitWindow};
 
-    use super::{exchange_rate_limits, select_rate_limit_window};
+    use super::{exchange_rate_limits, find_rollout, select_rate_limit_window};
+
+    const THREAD: &str = "01a0784a-915b-7d92-a381-b53d765296c4";
 
     /// The probe sends the handshake and the read through the protocol's bindings, skips what the
     /// server says in between, and hands back the answer exactly as it arrived.
@@ -446,5 +474,62 @@ mod tests {
             some(eq(10))
         );
         assert_that!(selected_reset_timestamp(None, None), none());
+    }
+
+    /// A thread's rollout is found under every name codex resumes it from, and another thread's
+    /// is not taken for it.
+    #[gtest]
+    fn a_rollout_is_found_under_every_name_codex_resumes_it_from() -> Result<()> {
+        let sessions = tempfile::tempdir().or_fail()?;
+        let day = sessions.path().join("2026/09/07");
+        std::fs::create_dir_all(&day).or_fail()?;
+        for name in [
+            // Compressed
+            format!("rollout-2026-09-07T01-53-34-{THREAD}.jsonl.zst"),
+            // Started by `thread/revert`, with a rollout id of its own
+            format!(
+                "rollout-2026-09-07T01-53-34-{THREAD}_019a0000-0000-7000-8000-000000000000.jsonl"
+            ),
+        ] {
+            let rollout = day.join(name);
+            std::fs::write(&rollout, "").or_fail()?;
+            expect_that!(
+                find_rollout(sessions.path(), THREAD).or_fail()?,
+                some(eq(&rollout))
+            );
+            std::fs::remove_file(&rollout).or_fail()?;
+        }
+
+        // Another thread's rollout, even one that carries this thread's id as its rollout id.
+        std::fs::write(
+            day.join(format!(
+                "rollout-2026-09-07T01-53-34-019a0000-0000-7000-8000-000000000000_{THREAD}.jsonl"
+            )),
+            "",
+        )
+        .or_fail()?;
+        expect_that!(find_rollout(sessions.path(), THREAD).or_fail()?, none());
+        Ok(())
+    }
+
+    /// A directory the search cannot list leaves the answer unknown rather than a miss.
+    #[cfg(unix)]
+    #[gtest]
+    fn a_directory_that_cannot_be_listed_is_not_a_miss() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let sessions = tempfile::tempdir().or_fail()?;
+        let day = sessions.path().join("2026/09/07");
+        std::fs::create_dir_all(&day).or_fail()?;
+        std::fs::set_permissions(&day, std::fs::Permissions::from_mode(0o000)).or_fail()?;
+        // Root lists through any mode bits, so there would be no refusal to observe.
+        let refused = std::fs::read_dir(&day).is_err();
+        let found = find_rollout(sessions.path(), THREAD);
+        // Restored whatever happened above, or the temporary directory cannot be removed.
+        std::fs::set_permissions(&day, std::fs::Permissions::from_mode(0o755)).or_fail()?;
+        if refused {
+            expect_that!(found, err(anything()));
+        }
+        Ok(())
     }
 }
