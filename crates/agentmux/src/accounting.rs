@@ -51,7 +51,7 @@ use serde::Serialize;
 
 use crate::delegate::Vendor;
 use crate::transcript::{SpendReport, Turn, Usage};
-use crate::vendor::{agy, claude, codex, pi};
+use crate::vendor::{agy, claude, codex, opencode, pi};
 
 /// Token counts in one set of categories whatever the vendor.
 ///
@@ -465,6 +465,7 @@ impl Accounting {
                 Vendor::Codex => codex::read_spend(usage),
                 Vendor::Agy => agy::read_spend(usage),
                 Vendor::Pi => pi::read_spend(usage),
+                Vendor::Opencode => opencode::read_spend(usage),
             };
             // Token scopes are fixed per vendor, so no token figure is refused today; one that
             // were refused would still be a figure the totals leave out.

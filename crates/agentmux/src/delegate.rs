@@ -43,7 +43,7 @@ use crate::vendor::claude::{
     self, ClaudePermissionMode, ClaudePermissions, ClaudeTool, claude_args,
 };
 use crate::vendor::codex::{self, CodexPermissions, CodexSandbox, codex_args};
-use crate::vendor::{agy, pi};
+use crate::vendor::{agy, opencode, pi};
 
 /// A delegate argument that could not be used.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -190,6 +190,25 @@ pub enum DelegateError {
          store has no driver; run it through the agentmux command or its MCP server"
     )]
     PiUndriven,
+
+    /// An opencode delegate was asked to load the user's configuration, which agentmux never
+    /// lets it do.
+    #[error(
+        "opencode cannot run with ignore_user_config=false: opencode 2.4.1 keeps the user's \
+         logins in the same database as its sessions, and a consultation sharing it could bill \
+         any of them and be resumed by the user's own opencode service, so an opencode \
+         consultation always runs in a home of its own. Ask with ignore_user_config=true, or \
+         leave it unset."
+    )]
+    OpencodeInherits,
+
+    /// An opencode delegate was launched by a run store without the driver every opencode turn
+    /// runs under.
+    #[error(
+        "an opencode delegate is driven over `opencode serve` by the agentmux executable, and \
+         this run store has no driver; run it through the agentmux command or its MCP server"
+    )]
+    OpencodeUndriven,
 
     /// The caller asked for API pricing, which only an account the machine opted in may give.
     #[error(
@@ -634,6 +653,7 @@ impl PermissionOptions {
             Vendor::Codex => Permissions::Codex(self.codex()),
             Vendor::Agy => Permissions::Agy,
             Vendor::Pi => Permissions::Pi,
+            Vendor::Opencode => Permissions::Opencode,
         })
     }
 
@@ -712,8 +732,8 @@ impl std::fmt::Display for Billing {
 /// It is also where the roster of vendors is spelled, once: [`Vendor`] is derived from it, and
 /// `Vendor::VARIANTS` is what `quota`, `accounts` and the server's roster fan out over, so a
 /// vendor cannot be added here and left out there.
-/// agy and pi have no permission options: every launch runs under the fixed policy their modules
-/// describe.
+/// agy, pi and opencode have no permission options: every launch runs under the fixed policy
+/// their modules describe.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, strum::EnumDiscriminants)]
 #[serde(tag = "vendor", rename_all = "snake_case")]
 #[strum_discriminants(
@@ -736,6 +756,9 @@ pub enum Permissions {
     Agy,
     /// The pi coding agent, `pi`, which reaches the providers its own configuration names.
     Pi,
+    /// The `opencode` CLI, which reaches the providers it finds without the user's
+    /// configuration, such as a local Ollama.
+    Opencode,
 }
 
 impl Vendor {
@@ -747,6 +770,7 @@ impl Vendor {
             Self::Codex => "codex",
             Self::Agy => "agy",
             Self::Pi => "pi",
+            Self::Opencode => "opencode",
         }
     }
 
@@ -759,6 +783,8 @@ impl Vendor {
             Self::Codex => codex::config_dir(env),
             Self::Agy => agy::config_dir(env),
             Self::Pi => pi::config_dir(env),
+            // An opencode turn's configuration is in the consultation's own directory.
+            Self::Opencode => None,
         }
     }
 
@@ -773,8 +799,8 @@ impl Vendor {
             Self::Claude => claude::session_store(env),
             Self::Codex => codex::session_store(env),
             Self::Agy => agy::session_store(env),
-            // A pi turn saves its session in the consultation's own directory.
-            Self::Pi => None,
+            // A pi or opencode turn saves its session in the consultation's own directory.
+            Self::Pi | Self::Opencode => None,
         }
     }
 
@@ -786,7 +812,7 @@ impl Vendor {
     pub(crate) fn question_encoder(self) -> Option<fn(&str) -> String> {
         match self {
             Self::Agy => Some(agy::agy_input),
-            Self::Claude | Self::Codex | Self::Pi => None,
+            Self::Claude | Self::Codex | Self::Pi | Self::Opencode => None,
         }
     }
 }
@@ -981,6 +1007,7 @@ impl Delegate {
             }
             Permissions::Agy => Permissions::Agy,
             Permissions::Pi => Permissions::Pi,
+            Permissions::Opencode => Permissions::Opencode,
         };
         Ok(self)
     }
@@ -1027,6 +1054,7 @@ impl Delegate {
             Permissions::Codex(permissions) => Permissions::Codex(config.codex.fill(permissions)),
             Permissions::Agy => Permissions::Agy,
             Permissions::Pi => Permissions::Pi,
+            Permissions::Opencode => Permissions::Opencode,
         };
         self
     }
@@ -1057,7 +1085,7 @@ impl Delegate {
             Permissions::Codex(permissions) => {
                 *permissions = config.codex.hold(*permissions, config.source.as_deref())?;
             }
-            Permissions::Agy | Permissions::Pi => {}
+            Permissions::Agy | Permissions::Pi | Permissions::Opencode => {}
         }
         Ok(held)
     }
@@ -1075,7 +1103,7 @@ impl Delegate {
         let permissions = match permissions {
             Permissions::Claude(permissions) => permissions.describe(),
             Permissions::Codex(permissions) => format!(" sandbox={}", permissions.describe()),
-            Permissions::Agy | Permissions::Pi => String::new(),
+            Permissions::Agy | Permissions::Pi | Permissions::Opencode => String::new(),
         };
         format!(
             "{} {model} effort={}{permissions} account={}{}",
@@ -1368,6 +1396,7 @@ fn is_vendor_billing_env_name(vendor: Vendor, upper: &str) -> bool {
         Vendor::Codex => codex::is_billing_env_name(upper),
         Vendor::Agy => agy::is_billing_env_name(upper),
         Vendor::Pi => pi::is_billing_env_name(upper),
+        Vendor::Opencode => opencode::is_billing_env_name(upper),
     }
 }
 
@@ -1414,8 +1443,10 @@ impl Delegate {
     /// [`DelegateError::Argument`] or [`DelegateError::Environment`] for a request environment
     /// entry the configuration does not allow, [`DelegateError::AgySettingsUnreadable`] for an
     /// agy delegate whose own settings file cannot be read, [`DelegateError::AgyHomeUnknown`]
-    /// for an isolated agy delegate, which only its run store can launch, and
-    /// [`DelegateError::PiIsolated`] for an isolated pi delegate.
+    /// for an isolated agy delegate, which only its run store can launch,
+    /// [`DelegateError::PiIsolated`] for an isolated pi delegate, and
+    /// [`DelegateError::OpencodeInherits`] for an opencode delegate that would load the user's
+    /// configuration.
     pub fn invocation(
         &self,
         plan: &TurnPlan<'_>,
@@ -1485,8 +1516,10 @@ impl Delegate {
     ///
     /// Returns agy's errors: [`DelegateError::AgyHomeUnknown`] for an isolated delegate without a
     /// store, [`DelegateError::Environment`] when its home cannot be made, and
-    /// [`DelegateError::AgySettingsUnreadable`] when its own settings file cannot be read; and
-    /// [`DelegateError::PiIsolated`] for an isolated pi delegate.
+    /// [`DelegateError::AgySettingsUnreadable`] when its own settings file cannot be read;
+    /// [`DelegateError::PiIsolated`] for an isolated pi delegate; and
+    /// [`DelegateError::OpencodeInherits`] for an opencode delegate that would load the user's
+    /// configuration.
     pub(crate) fn native(
         &self,
         plan: &TurnPlan<'_>,
@@ -1513,6 +1546,7 @@ impl Delegate {
                 agy::native_args(model, effort, plan, isolation, &mut env, store_root)?
             }
             Permissions::Pi => pi::native_args(isolation)?,
+            Permissions::Opencode => opencode::native_args(isolation, &mut env)?,
         };
         Ok(Invocation::of_delegate(self.vendor(), args, env, billing))
     }
@@ -1525,8 +1559,8 @@ impl Delegate {
     /// # Errors
     ///
     /// Returns [`DelegateError::Permission`] for a `codex exec` turn that needs a permission
-    /// profile from a codex not verified to honour one, and [`DelegateError::PiUndriven`] for a
-    /// pi turn of a store without a driver.
+    /// profile from a codex not verified to honour one, and [`DelegateError::PiUndriven`] or
+    /// [`DelegateError::OpencodeUndriven`] for a pi or opencode turn of a store without a driver.
     pub(crate) fn prepare(
         &self,
         invocation: Invocation,
@@ -1539,6 +1573,7 @@ impl Delegate {
             }
             Permissions::Agy => Ok(agy::prepare(invocation)),
             Permissions::Pi => pi::prepare(self, invocation, request),
+            Permissions::Opencode => opencode::prepare(self, invocation, request),
         }
     }
 }
@@ -1595,6 +1630,8 @@ pub(crate) enum DriverPlan {
     Codex(crate::appserver::DriverPlan),
     /// `pi-rpc`'s.
     Pi(pi::driver::PiPlan),
+    /// `opencode-serve`'s.
+    Opencode(opencode::driver::OpencodePlan),
 }
 
 impl Delegate {
@@ -1725,6 +1762,8 @@ pub(crate) fn credential_keys(vendor: Vendor) -> &'static [&'static str] {
         Vendor::Codex => codex::CREDENTIAL_KEYS,
         Vendor::Agy => agy::CREDENTIAL_KEYS,
         Vendor::Pi => pi::CREDENTIAL_KEYS,
+        // Every `OPENCODE_*` name is removed from an opencode launch.
+        Vendor::Opencode => &[],
     }
 }
 
@@ -1752,13 +1791,13 @@ pub(crate) struct CredentialVars {
 }
 
 /// The variables a vendor's account fields map onto, or `None` for agy, which reads neither its
-/// login nor its configuration directory from a variable an account could set, and for pi, which
-/// has no accounts.
+/// login nor its configuration directory from a variable an account could set, and for pi and
+/// opencode, which have no accounts.
 pub(crate) fn credential_vars(vendor: Vendor) -> Option<CredentialVars> {
     match vendor {
         Vendor::Claude => Some(claude::CREDENTIAL_VARS),
         Vendor::Codex => Some(codex::CREDENTIAL_VARS),
-        Vendor::Agy | Vendor::Pi => None,
+        Vendor::Agy | Vendor::Pi | Vendor::Opencode => None,
     }
 }
 
@@ -2136,7 +2175,8 @@ mod tests {
                 eq(&json!("claude")),
                 eq(&json!("codex")),
                 eq(&json!("agy")),
-                eq(&json!("pi"))
+                eq(&json!("pi")),
+                eq(&json!("opencode"))
             ]
         );
         assert_that!(

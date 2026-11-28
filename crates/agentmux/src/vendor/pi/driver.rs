@@ -153,7 +153,13 @@ pub fn drive(plan_path: &Path) -> i32 {
     let Server {
         mut child,
         to_server,
-    } = match spawn_server(&plan.program, &plan.command_args(), &plan.cwd, plan.billing) {
+    } = match spawn_server(
+        &plan.program,
+        &plan.command_args(),
+        &plan.cwd,
+        plan.billing,
+        &std::collections::BTreeMap::new(),
+    ) {
         Ok(spawned) => spawned,
         Err(err) => {
             eprintln!(

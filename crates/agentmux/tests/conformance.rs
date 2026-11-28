@@ -11,6 +11,7 @@ use agentmux::delegate::{Delegate, PermissionOptions, SessionRef, Vendor};
 use agentmux::run::{Retention, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher, fixtures};
 use agentmux::transcript::Outcome;
+use agentmux::vendor::opencode::driver::OpencodePlan;
 use agentmux::vendor::pi::driver::PiPlan;
 use googletest::prelude::*;
 use strum::VariantArray as _;
@@ -28,7 +29,8 @@ struct Conformance {
     /// The session `first` opened.
     session: &'static str,
     /// The argument the session to resume follows on the CLI's command line; pi's driver gives
-    /// it the session file its plan names, which every turn shares.
+    /// it the session file its plan names, which every turn shares, and opencode's has none, its
+    /// plan naming the session.
     resume_arg: &'static str,
 }
 
@@ -67,6 +69,14 @@ fn conformance(vendor: Vendor) -> Conformance {
             follow_up: fixtures::PI_TOOL_USE,
             session: "01a222df-e34a-76d1-9e3f-380c59ae8f6d",
             resume_arg: "--session",
+        },
+        // The one recorded opencode turn serves as its own follow-up, as Claude's does.
+        Vendor::Opencode => Conformance {
+            model: "ollama/qwen3.6:27b-64k",
+            first: fixtures::OPENCODE_TOOL_USE,
+            follow_up: fixtures::OPENCODE_TOOL_USE,
+            session: "ses_agentmux_85462019770e4de0b69b5e9442a60fe4",
+            resume_arg: "",
         },
     }
 }
@@ -166,6 +176,18 @@ fn every_vendor_settles_a_turn_and_resumes_its_session() -> Result<()> {
                 resumed.session.expect_id.as_ref().map(SessionRef::as_str) == Some(case.session)
                     && resumed.session.file == first.session.file
             }
+            // opencode's driver continues the session its plan names, in the home the first
+            // turn's plan named.
+            Vendor::Opencode => {
+                let plan = |launch: usize| -> Result<OpencodePlan> {
+                    let path = launches.get(launch).or_fail()?.args.get(1).or_fail()?;
+                    OpencodePlan::read(Path::new(path)).or_fail()
+                };
+                let (first, resumed) = (plan(0)?, plan(1)?);
+                resumed.session.continues
+                    && resumed.session.id.as_str() == case.session
+                    && resumed.home == first.home
+            }
             Vendor::Claude | Vendor::Codex | Vendor::Agy => {
                 resumed.has_flag_with(case.resume_arg, case.session)
             }
@@ -182,7 +204,9 @@ fn every_vendor_settles_a_turn_and_resumes_its_session() -> Result<()> {
                 .as_str()
                 .or_fail()?
                 .to_owned(),
-            Vendor::Claude | Vendor::Codex | Vendor::Pi => resumed.question.clone(),
+            Vendor::Claude | Vendor::Codex | Vendor::Pi | Vendor::Opencode => {
+                resumed.question.clone()
+            }
         };
         expect_that!(asked, eq("And the tests?"), "{vendor}");
 

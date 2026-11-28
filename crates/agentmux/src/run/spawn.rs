@@ -507,7 +507,8 @@ impl RunStore {
                 Permissions::Claude(_)
                 | Permissions::Codex(_)
                 | Permissions::Agy
-                | Permissions::Pi => {}
+                | Permissions::Pi
+                | Permissions::Opencode => {}
             }
             let index = u32::try_from(state.transcript.turns.len()).unwrap_or(u32::MAX);
             let next = NextTurn {
@@ -738,6 +739,7 @@ fn write_driver_plan(turn: &TurnDir, plan: &DriverPlan) -> Result<(), RunError> 
     match plan {
         DriverPlan::Codex(plan) => write_json(&turn.app_server_plan_path(), plan),
         DriverPlan::Pi(plan) => write_json(&turn.pi_plan_path(), plan),
+        DriverPlan::Opencode(plan) => write_json(&turn.opencode_plan_path(), plan),
     }
 }
 
@@ -952,10 +954,10 @@ impl RunStore {
                     cwd: meta.cwd.clone(),
                     billing: delegate.billing(),
                 },
-                // pi retries an overloaded model itself.
+                // pi and opencode retry an overloaded model themselves.
                 auto_resume: self
                     .auto_resume
-                    .filter(|_| meta.delegate.vendor() != Vendor::Pi)
+                    .filter(|_| !matches!(meta.delegate.vendor(), Vendor::Pi | Vendor::Opencode))
                     .map(|policy| AutoResumePlan {
                         policy,
                         supervisor: supervisor.to_path_buf(),

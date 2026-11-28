@@ -587,6 +587,10 @@ pub mod fixtures {
     /// answered, and the capture names the session pi saved.
     pub const PI_TOOL_USE: &str = include_str!("../fixtures/pi/tool-use.jsonl");
 
+    /// An opencode turn the driver ran against a local model: it read a file and answered, and
+    /// the capture names the session the driver opened.
+    pub const OPENCODE_TOOL_USE: &str = include_str!("../fixtures/opencode/tool-use.jsonl");
+
     /// What `agy --print /usage --output-format json` printed: the usage groups under
     /// `command.data`, one of whose windows nobody had used yet.
     pub const AGY_USAGE: &str = include_str!("../fixtures/agy/usage.json");
@@ -621,7 +625,7 @@ pub mod fixtures {
     /// Every committed fixture.
     #[must_use]
     pub fn all() -> Vec<Fixture> {
-        use crate::delegate::Vendor::{self, Agy, Claude, Codex, Pi};
+        use crate::delegate::Vendor::{self, Agy, Claude, Codex, Opencode, Pi};
         let fixture = |vendor: Vendor, name, stream| Fixture {
             vendor,
             name,
@@ -658,6 +662,7 @@ pub mod fixtures {
             fixture(Agy, "agy/unknown-model", AGY_UNKNOWN_MODEL),
             fixture(Agy, "agy/rule-denied", AGY_RULE_DENIED),
             fixture(Pi, "pi/tool-use", PI_TOOL_USE),
+            fixture(Opencode, "opencode/tool-use", OPENCODE_TOOL_USE),
         ]
     }
 }

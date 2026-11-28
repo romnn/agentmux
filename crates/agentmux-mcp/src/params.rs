@@ -76,7 +76,8 @@ pub struct DelegateParams {
     /// Which CLI to run.
     /// Choose the vendor you are NOT: your own harness already spawns same-vendor subagents
     /// natively, so agentmux is for the cross-vendor second opinion.
-    /// `pi` reaches whichever providers its own configuration names, and takes its `model` as
+    /// `pi` reaches whichever providers its own configuration names, and `opencode` the ones it
+    /// finds without the user's configuration, such as a local Ollama; both take their `model` as
     /// `provider/id`.
     #[schemars(schema_with = "vendor_schema")]
     pub delegate: Vendor,
@@ -166,6 +167,7 @@ pub struct PermissionParams {
     /// both modes, so do not point it at a checkout you do not trust.
     /// A follow-up cannot change it for an `agy` consultation.
     /// A `pi` consultation refuses `true`: pi always loads the user's configuration.
+    /// An `opencode` consultation refuses `false`: opencode always runs in a home of its own.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub ignore_user_config: Option<bool>,
@@ -263,7 +265,7 @@ pub(crate) fn invalid_delegate(error: &DelegateError) -> ErrorData {
         }
         DelegateError::NotForVendor { .. } => {
             " `sandbox` and `network_access` are Codex's; `permission_mode` and the tool lists are \
-             Claude's; agy and pi take none of them."
+             Claude's; agy, pi and opencode take none of them."
         }
         _ => "",
     };

@@ -187,8 +187,8 @@ impl ProbeTarget {
             Vendor::Codex => codex::quota::probe_target(&env, host_env),
             // agy reads no key or endpoint an account could set, and its gateway variables are
             // withheld from a subscription identity, so its one login is all there is to read;
-            // pi has no account, and its probe says it reads no window.
-            Vendor::Agy | Vendor::Pi => Self::Window { config_dir: None },
+            // pi and opencode have no account, and their probes say they read no window.
+            Vendor::Agy | Vendor::Pi | Vendor::Opencode => Self::Window { config_dir: None },
         })
     }
 
@@ -369,6 +369,9 @@ impl QuotaProbe for SystemProbe {
             Vendor::Agy => agy::quota::probe(request),
             Vendor::Pi => Observation::Unavailable {
                 reason: "pi reports no usage window for the providers it reaches".to_owned(),
+            },
+            Vendor::Opencode => Observation::Unavailable {
+                reason: "opencode reports no usage window for the providers it reaches".to_owned(),
             },
         }
     }

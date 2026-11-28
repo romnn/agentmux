@@ -56,16 +56,11 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    // The driver is a delegate, not a front end: it opens no store and serves nobody, and its
-    // exit status is what the store reads when the turn's stream says nothing.
-    if let Command::CodexAppServer(args) = &cli.command {
-        std::process::exit(agentmux::appserver::drive(&args.plan_path));
+    if let Some(status) = drive(&cli.command) {
+        std::process::exit(status);
     }
-    if let Command::PiRpc(args) = &cli.command {
-        std::process::exit(agentmux::vendor::pi::driver::drive(&args.plan_path));
-    }
-    // So is the supervisor: the store it opens is the one its plan names, and the environment it
-    // was started with is its delegate's, which it hands on.
+    // The supervisor is no front end either: the store it opens is the one its plan names, and
+    // the environment it was started with is its delegate's, which it hands on.
     if let Command::Supervise(args) = &cli.command {
         std::process::exit(agentmux::run::supervise(&args.plan_path, agentmux::host_env()).await);
     }
@@ -145,7 +140,10 @@ async fn main() -> Result<()> {
             report::list(&runs, filter.filters(), cli.json)
         }
         // Dispatched before the store was opened.
-        Command::CodexAppServer(_) | Command::PiRpc(_) | Command::Supervise(_) => Ok(()),
+        Command::CodexAppServer(_)
+        | Command::PiRpc(_)
+        | Command::OpencodeServe(_)
+        | Command::Supervise(_) => Ok(()),
         Command::Prune(args) => {
             if let Some(run_id) = args.run_id {
                 store.remove(run_id.id())?;
@@ -156,6 +154,19 @@ async fn main() -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// The exit status of the driver `command` runs, or `None` when it runs none.
+///
+/// A driver is a delegate, not a front end: it opens no store and serves nobody, and its exit
+/// status is what the store reads when the turn's stream says nothing.
+fn drive(command: &Command) -> Option<i32> {
+    Some(match command {
+        Command::CodexAppServer(args) => agentmux::appserver::drive(&args.plan_path),
+        Command::PiRpc(args) => agentmux::vendor::pi::driver::drive(&args.plan_path),
+        Command::OpencodeServe(args) => agentmux::vendor::opencode::driver::drive(&args.plan_path),
+        _ => return None,
+    })
 }
 
 /// The store every front-end command works on, as the global arguments configure it.

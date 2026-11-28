@@ -1027,7 +1027,9 @@ fn permissions(machine: &agentmux::config::Config, denied: &BTreeSet<Vendor>) ->
         `tools`, `allowed_tools` and `disallowed_tools` what a `claude` delegate may do; omitted,
         the default above applies. An `agy` delegate takes none of them: it may read, and its `deny`
         rules above refuse the rest. A `pi` delegate takes none of them either, and always loads
-        this machine's pi configuration: it may only read, search and list files. A value beyond a
+        this machine's pi configuration: it may only read, search and list files. An `opencode`
+        delegate takes none of them, never loads this machine's opencode configuration, and may
+        only read and search files. A value beyond a
         limit is refused, naming the limit, and never lowered to fit. A limit is a ceiling on what agentmux requests, not on what this machine's
         own Codex `.rules` allow, which can run a matching command outside the sandbox. `follow_up` takes the same fields to change them for the next turn, and
         keeps what the newest turn ran with for any it omits; the limits are rechecked on every
@@ -1096,8 +1098,8 @@ fn roster(config: &agentmux::config::Config) -> String {
 /// The part of the instructions that is the same on every machine.
 ///
 /// [`instructions`] appends the accounts this one has.
-const INSTRUCTIONS: &str = r#"agentmux runs a question past ANOTHER vendor's coding agent — `codex`, `agy` or `pi` when you are
-Claude Code, `claude`, `agy` or `pi` when you are Codex — and keeps the whole transcript. Your own harness already spawns
+const INSTRUCTIONS: &str = r#"agentmux runs a question past ANOTHER vendor's coding agent — `codex`, `agy`, `pi` or `opencode` when
+you are Claude Code, `claude`, `agy`, `pi` or `opencode` when you are Codex — and keeps the whole transcript. Your own harness already spawns
 same-vendor subagents natively and more cheaply; agentmux exists to cross the vendor line, which is
 where a disagreement is worth paying for.
 
@@ -1133,10 +1135,11 @@ itself cannot go on — a content filter refusing turn after turn however you re
 instruction to a turn that is still running, which the delegate sees before its next model call;
 only a turn `status` reports as `steerable: yes` takes one: a running `claude` turn until it has
 reported its result, a running `codex` turn whose consultation inherits its account's
-settings, because only those are launched over Codex's app-server, and a running `pi` turn until
-it settles. A `pi` steer is confirmed when pi takes it between model calls, which on a slow model
-can take longer than `steer` waits: an unconfirmed steer may still be taken, so read the transcript
-before resending it. One that arrives after the turn has settled is refused.
+settings, because only those are launched over Codex's app-server, and a running `pi` or
+`opencode` turn until it ends. Their steer is confirmed when the delegate takes it between model
+calls, which on a slow model can take longer than `steer` waits: an unconfirmed steer may still be
+taken, so read the transcript before resending it. One that arrives after the turn has ended is
+refused.
 
 A `codex` delegate over the app-server can ask you a question mid-turn, and does not wait for the
 answer: it carries on under an assumption of its own, or polls for a reply. The
@@ -1159,8 +1162,10 @@ that a hook reopened after it had finished, and the findings are above all of th
 from the top, or open the file at `transcript:` with your own file tools — the inline text is
 bounded by your host's result limit, the file never is.
 
-Choose a delegate by naming `delegate` (`claude`, `codex`, `agy`, Google's Antigravity CLI, or
-`pi`, whose model is `provider/id` from pi's own configuration), a `model` and an `effort`. For the
+Choose a delegate by naming `delegate` (`claude`, `codex`, `agy`, Google's Antigravity CLI, `pi`,
+whose model is `provider/id` from pi's own configuration, or `opencode`, whose model is
+`provider/id` of what it finds without configuration, such as a local Ollama), a `model` and an
+`effort`. For the
 model, prefer a family alias this machine defines — they are listed below when it defines any, and
 `quota` lists them too — and otherwise name the vendor's own identifier; `opus` and `sol` show an
 alias's shape, not a list of them. agentmux keeps no built-in model roster; this machine's rewrites

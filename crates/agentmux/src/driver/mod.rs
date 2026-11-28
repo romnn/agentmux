@@ -2,8 +2,9 @@
 //!
 //! A driver is the `agentmux` executable launched as a turn's delegate in its CLI's place: it
 //! runs the CLI as its own child, the *server*, and speaks to it over stdio.
-//! [`crate::appserver`] drives Codex over `codex app-server`, and [`crate::vendor::pi::driver`] drives
-//! pi over `pi --mode rpc`.
+//! [`crate::appserver`] drives Codex over `codex app-server`, [`crate::vendor::pi::driver`] drives
+//! pi over `pi --mode rpc`, and [`crate::vendor::opencode::driver`] drives opencode over
+//! `opencode serve --stdio`, whose stdio is only its address and its lease.
 //! What a driver asks of its server and what it records of the turn are its own; the process
 //! around that conversation is here:
 //!
@@ -46,6 +47,7 @@
 mod leftovers;
 pub mod mailbox;
 
+use std::collections::BTreeMap;
 use std::io::{PipeWriter, Write};
 use std::path::Path;
 use std::process::{Child, Stdio};
@@ -252,6 +254,8 @@ pub(crate) struct Server {
 /// Its stderr is the driver's own, which is the turn's `stderr.log`.
 /// The environment is the driver's, which the launcher built; under a subscription it is
 /// scrubbed again here, because this is where the process that could spend money is made.
+/// `child_env` is set over it for the server alone, such as a password the driver made, which the
+/// driver's own environment and the turn's records never hold.
 /// It stays in the driver's process group, so a driver the store has to signal takes the server
 /// with it.
 /// Returns the server and the write end of its input, a pipe of the driver's own so the driver
@@ -261,10 +265,14 @@ pub(crate) fn spawn_server(
     args: &[String],
     cwd: &Path,
     billing: Billing,
+    child_env: &BTreeMap<String, String>,
 ) -> std::io::Result<Server> {
-    let mut env: std::collections::BTreeMap<String, String> = crate::host_env();
+    let mut env: BTreeMap<String, String> = crate::host_env();
     if billing == Billing::Subscription {
         scrub_billing_env(&mut env);
+    }
+    for (name, value) in child_env {
+        env.insert(crate::config::canonical_env_name(name), value.clone());
     }
     // The driver's own stdio is the turn's capture files, which the server must not hold beyond
     // what it is given.

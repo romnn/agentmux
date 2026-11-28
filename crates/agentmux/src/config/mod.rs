@@ -1166,15 +1166,28 @@ impl Config {
             }
         }
         self.validate_agy_accounts(path)?;
-        // pi runs with the user's own login and configuration, which no account can choose.
-        if let Some(alias) = self.accounts(Vendor::Pi).keys().next() {
-            return Err(ConfigError::InvalidName {
-                path: path.to_path_buf(),
-                what: "the account",
-                value: format!("{}.{alias}", Vendor::Pi),
-                reason: "is a pi account, but pi always runs with the user's own login and \
-                         configuration, which no account can choose",
-            });
+        // pi runs with the user's own login and configuration, and opencode always with a home
+        // of the consultation's own, which no account can choose.
+        for (vendor, reason) in [
+            (
+                Vendor::Pi,
+                "is a pi account, but pi always runs with the user's own login and \
+                 configuration, which no account can choose",
+            ),
+            (
+                Vendor::Opencode,
+                "is an opencode account, but opencode always runs in a home of the \
+                 consultation's own, which no account can choose",
+            ),
+        ] {
+            if let Some(alias) = self.accounts(vendor).keys().next() {
+                return Err(ConfigError::InvalidName {
+                    path: path.to_path_buf(),
+                    what: "the account",
+                    value: format!("{vendor}.{alias}"),
+                    reason,
+                });
+            }
         }
         for &vendor in Vendor::VARIANTS {
             self.model_rules(vendor).validate(path)?;
@@ -1279,6 +1292,9 @@ impl Config {
             ),
             // pi always loads the user's configuration, which nothing in the file can change.
             Vendor::Pi => (None, None),
+            // opencode always runs isolated; asking it to load the user's configuration is
+            // refused with its own reason.
+            Vendor::Opencode => (Some(true), None),
         };
         PermissionPolicy::new(
             vendor,
@@ -1300,6 +1316,7 @@ impl Config {
             Vendor::Codex => self.codex.describe(),
             Vendor::Agy => format!("deny={}", crate::vendor::agy::AGY_DENY_RULES.join(",")),
             Vendor::Pi => "tools=read,grep,find,ls".to_owned(),
+            Vendor::Opencode => "tools=read,grep,glob".to_owned(),
         };
         format!("{} {vendor_rules}", self.permissions(vendor).describe())
     }
