@@ -990,6 +990,51 @@ fn an_overloaded_turn_is_resumed_automatically() -> Result<()> {
     Ok(())
 }
 
+/// An automatic resume is not sent once the vendor no longer holds the session, though it held
+/// it when the resume was scheduled: the supervisor asks again as the resume is due, and leaves
+/// having started nothing.
+#[gtest]
+fn a_resume_whose_session_has_gone_since_it_was_scheduled_is_not_sent() -> Result<()> {
+    let machine = overloaded_codex_machine()?;
+    // The rollout the overloaded turn would have left where codex keeps it, which the fake does
+    // not write.
+    let day = machine.root.path().join("home/.codex/sessions/2026/09/07");
+    std::fs::create_dir_all(&day).or_fail()?;
+    let rollout =
+        day.join("rollout-2026-09-07T01-53-34-01a0784a-915b-7d92-a381-b53d765296c4.jsonl");
+    std::fs::write(&rollout, "").or_fail()?;
+
+    // Held as the turn settles, the session is scheduled for a resume.
+    let run_id = start_codex(&machine, "2s")?;
+    let first = machine
+        .spawn_wait(&run_id, &["--turn", "1"])?
+        .finish(Duration::from_secs(20))?;
+    assert_that!(first.status.code(), some(eq(10)));
+    let decided = turn_record(&machine, &run_id, "0001", "auto-resume.json")?;
+    assert_that!(
+        decided.get("state"),
+        some(eq(&serde_json::json!("scheduled")))
+    );
+
+    // Deleted while the resume waits, it is refused when the resume is due, with the reason in
+    // the supervisor's log.
+    std::fs::remove_file(&rollout).or_fail()?;
+    let supervisor = supervisor_pid(&machine, &run_id)?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while is_running(supervisor) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_that!(is_running(supervisor), eq(false));
+    assert_that!(
+        machine.run_dir(&run_id).join("turns/0002").exists(),
+        eq(false)
+    );
+    let log = std::fs::read_to_string(machine.run_dir(&run_id).join("turns/0001/supervisor.log"))
+        .or_fail()?;
+    assert_that!(log, contains_substring("`continue_fresh`"));
+    Ok(())
+}
+
 /// `cancel` on a consultation whose resume is still pending stops the resume: the supervisor
 /// leaves without starting another turn, and the failed turn says the resume was cancelled.
 #[gtest]

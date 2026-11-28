@@ -99,16 +99,17 @@ pub(crate) fn is_billing_env_name(upper: &str) -> bool {
 /// agy's configuration directory, which it always keeps at `~/.gemini/antigravity-cli`: it has no
 /// variable that moves it.
 pub(crate) fn config_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
-    Some(
-        crate::config::home_dir(env)?
-            .join(".gemini")
-            .join("antigravity-cli"),
-    )
+    Some(config_dir_in(&crate::config::home_dir(env)?))
 }
 
-/// Where agy keeps a database per conversation, which `--conversation` reads back.
-pub(crate) fn session_store(env: &BTreeMap<String, String>) -> Option<PathBuf> {
-    Some(config_dir(env)?.join("conversations"))
+/// The configuration directory of an isolated agy delegate, in the home the run store at
+/// `store_root` keeps for it.
+pub(crate) fn isolated_config_dir(store_root: &Path) -> PathBuf {
+    config_dir_in(&store_root.join(HOME_IN_STORE))
+}
+
+fn config_dir_in(home: &Path) -> PathBuf {
+    home.join(".gemini").join("antigravity-cli")
 }
 
 /// Argument vector for the agy CLI.

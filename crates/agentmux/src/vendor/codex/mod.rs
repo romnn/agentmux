@@ -144,11 +144,6 @@ pub(crate) fn config_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
         .or_else(|| Some(crate::config::home_dir(env)?.join(".codex")))
 }
 
-/// Where Codex keeps a rollout per session, which `codex exec resume` reads back.
-pub(crate) fn session_store(env: &BTreeMap<String, String>) -> Option<PathBuf> {
-    Some(config_dir(env)?.join("sessions"))
-}
-
 /// How much of the filesystem a Codex delegate's commands may write.
 ///
 /// These are Codex's own sandbox modes, which govern the commands the delegate runs; they do not

@@ -37,7 +37,7 @@ use super::records::{
     InvocationRecord, SupervisorPlan, SupervisorRecord, read_json, write_json_once,
 };
 use super::spawn::{Inherited, NextTurn, Resolution};
-use super::{RunState, RunStore, is_this_process};
+use super::{Meta, RunState, RunStore, is_this_process};
 
 /// The question an automatic resume asks: the follow-up a caller would send by hand.
 pub const CONTINUE: &str = "continue";
@@ -327,7 +327,8 @@ impl RunStore {
         if state.newest.map(|newest| newest.index) != Some(plan.turn_index) {
             return Ok(Resumption::Superseded);
         }
-        let session = Self::resumable_session(&plan.run_id, &state)?;
+        let store = self.auto_resume_session_store(&meta, plan.turn_index)?;
+        let session = Self::resumable_session(&meta, &state, store.as_deref())?;
         let mut delegate = self.current_delegate(&meta, Some(plan.turn_index))?;
         if delegate.isolation.is_none() {
             delegate.isolation = Some(Isolation::Isolated);
@@ -349,6 +350,23 @@ impl RunStore {
         )?;
         Ok(Resumption::Resumed)
     }
+
+    /// The session store an automatic resume of the turn at `turn_index` would resume from: the
+    /// one that turn's delegate ran with, because the resume runs in that turn's environment.
+    ///
+    /// Read from the turn's record rather than resolved by whoever asks, so the decision to
+    /// schedule a resume does not depend on which process settles the turn.
+    fn auto_resume_session_store(
+        &self,
+        meta: &Meta,
+        turn_index: u32,
+    ) -> Result<Option<PathBuf>, RunError> {
+        let record =
+            read_json::<InvocationRecord>(&self.turn_dir(&meta.run_id, turn_index).invocation())?;
+        Ok(record
+            .and_then(|record| record.config_dir)
+            .and_then(|config_dir| meta.delegate.vendor().session_store(&config_dir)))
+    }
 }
 
 impl LockedRun<'_> {
@@ -365,6 +383,7 @@ impl LockedRun<'_> {
     /// depend on who that is; one already there is kept.
     pub(super) fn schedule_auto_resume(
         &self,
+        meta: &Meta,
         state: &RunState,
         turn_index: u32,
         outcome: &Outcome,
@@ -404,7 +423,11 @@ impl LockedRun<'_> {
         let supervised = read_json::<SupervisorRecord>(&dir.supervisor())?.is_some_and(|record| {
             is_this_process(record.launched) || !self.store.child_has_gone(record.launched)
         });
-        if !supervised || RunStore::resumable_session(&self.run_id, state).is_err() {
+        if !supervised {
+            return Ok(());
+        }
+        let store = self.store.auto_resume_session_store(meta, turn_index)?;
+        if RunStore::resumable_session(meta, state, store.as_deref()).is_err() {
             return Ok(());
         }
         let delay = TimeDelta::from_std(plan.policy.delay_before(attempt)).unwrap_or_default();

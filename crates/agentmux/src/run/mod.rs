@@ -545,13 +545,19 @@ impl RunStore {
 
         let newest_index = state.newest.as_ref().map(|newest| newest.index);
         let spend = Accounting::of(meta.delegate.vendor(), &state.transcript.turns);
+        let delegate = self.current_delegate(&meta, newest_index)?;
+        // A configuration that cannot be read leaves the session store unchecked.
+        // A follow-up then fails on that configuration, and says why.
+        let session_store = crate::config::Config::load(&self.host_env, &meta.cwd)
+            .ok()
+            .and_then(|config| self.follow_up_session_store(&meta, &delegate, &config));
         let status = RunStatus {
             run_id: run_id.clone(),
             label: match newest_index {
                 Some(index) => self.label_of_turn(run_id, index)?,
                 None => None,
             },
-            delegate: self.current_delegate(&meta, newest_index)?,
+            delegate,
             cwd: meta.cwd.clone(),
             elapsed: elapsed_since(meta.created_at, &outcome, state.last_activity),
             created_at: meta.created_at,
@@ -597,7 +603,7 @@ impl RunStore {
             transcript_bytes: u64::try_from(full.len()).unwrap_or(u64::MAX),
             // Advertised only when a follow-up would actually work, because `next_steps` turns
             // this into a recommendation and a caller that takes it pays for the turn.
-            resumable: Self::resumable_session(run_id, &state).is_ok(),
+            resumable: Self::resumable_session(&meta, &state, session_store.as_deref()).is_ok(),
             steerable: state
                 .newest
                 .as_ref()

@@ -12,6 +12,7 @@ use crate::delegate::{
 };
 use crate::launch::{LaunchInput, LaunchSpec, Liveness};
 use crate::transcript::{Outcome, ResumeAttempt};
+use crate::vendor::agy;
 
 use super::auto_resume::AutoResumePlan;
 use super::error::{NotResumable, RunError};
@@ -439,7 +440,8 @@ impl RunStore {
     ///
     /// Returns [`RunError::NotFound`] when there is no such consultation, and
     /// [`RunError::NotResumable`] when the previous turn is still running, was cancelled, never
-    /// announced a session id, or ended without the delegate saying anything.
+    /// announced a session id, or ended without the delegate saying anything, and when the
+    /// vendor no longer holds its session.
     pub fn follow_up(&self, run_id: &RunId, question: &str) -> Result<RunStatus, RunError> {
         self.follow_up_with(run_id, question, PermissionOptions::default(), None)
     }
@@ -484,7 +486,6 @@ impl RunStore {
             let run = self.lock(run_id)?;
             let meta = self.meta(run_id)?;
             let state = run.fold_and_publish(&meta)?.state;
-            let session = Self::resumable_session(run_id, &state)?;
             let mut delegate =
                 self.current_delegate(&meta, state.newest.map(|newest| newest.index))?;
             // A record from before isolation was pinned could only have run isolated.
@@ -494,6 +495,8 @@ impl RunStore {
             // Re-read each turn rather than cached at `start`: a follow-up hours later should see
             // the configuration as it is now, not as it was.
             let config = crate::config::Config::load(&self.host_env, &meta.cwd)?;
+            let store = self.follow_up_session_store(&meta, &delegate, &config);
+            let session = Self::resumable_session(&meta, &state, store.as_deref())?;
             let ran_with = delegate.isolation;
             let delegate = delegate.with_options(overrides)?.held_to_limits(&config)?;
             match delegate.permissions {
@@ -611,10 +614,18 @@ impl RunStore {
     ///
     /// A session the delegate could not save is not continued either: the CLI would be asked to
     /// resume a conversation it never wrote down.
+    /// Nor is a session the vendor's session store `store` no longer holds: every CLI resumes one
+    /// from an empty context rather than refuse it.
+    /// A search that could not be completed is no evidence either way, and leaves the session
+    /// resumable.
+    /// That is asked last, because it reads the store; the caller resolves `store` as the next
+    /// launch would, and `None` leaves it unasked.
     pub(super) fn resumable_session(
-        run_id: &RunId,
+        meta: &Meta,
         state: &RunState,
+        store: Option<&Path>,
     ) -> Result<SessionRef, NotResumable> {
+        let run_id = &meta.run_id;
         let outcome = state.transcript.outcome();
         if !outcome.is_terminal() {
             return Err(NotResumable::StillRunning {
@@ -649,12 +660,44 @@ impl RunStore {
                 state: outcome.state(),
             });
         }
-        state
+        let session = state
             .session
             .clone()
             .ok_or_else(|| NotResumable::NoSession {
                 run_id: run_id.clone(),
-            })
+            })?;
+        if let Some(store) = store
+            && let Ok(false) = meta.delegate.vendor().holds_session(store, &session)
+        {
+            return Err(NotResumable::SessionUnavailable {
+                run_id: run_id.clone(),
+                store: store.to_path_buf(),
+            });
+        }
+        Ok(session)
+    }
+
+    /// The session store a follow-up of `delegate` would resume from, or `None` when it cannot be
+    /// resolved.
+    ///
+    /// Resolved from the identity the current `config` gives the delegate rather than read from a
+    /// turn's record, because a follow-up runs as the configuration says now: an account whose
+    /// `CODEX_HOME` moved since resumes from the new one.
+    /// An isolated agy delegate's is in the home this store keeps for it.
+    pub(super) fn follow_up_session_store(
+        &self,
+        meta: &Meta,
+        delegate: &Delegate,
+        config: &crate::config::Config,
+    ) -> Option<PathBuf> {
+        let vendor = delegate.vendor();
+        let config_dir = match delegate.permissions {
+            Permissions::Agy if !delegate.resolved_isolation(config).inherits() => {
+                agy::isolated_config_dir(&self.root)
+            }
+            _ => vendor.config_dir(&delegate.identity_env(&self.host_env, config).ok()?)?,
+        };
+        vendor.session_store(&meta.cwd.join(config_dir))
     }
 
     /// Refuse a launch for the reasons that belong to this process rather than to any run.
@@ -842,9 +885,9 @@ impl RunStore {
         let config_dir = vendor
             .config_dir(invocation.env())
             .map(|dir| meta.cwd.join(dir));
-        let unsaved_session_store = vendor
-            .session_store(invocation.env())
-            .map(|store| meta.cwd.join(store))
+        let unsaved_session_store = config_dir
+            .as_deref()
+            .and_then(|dir| vendor.session_store(dir))
             .filter(|store| !can_create_files_in(store));
         if let Some(store) = &unsaved_session_store {
             tracing::warn!(

@@ -2536,6 +2536,16 @@ fn a_failure_whose_detail_quotes_stderr_does_not_repeat_it() -> Result<()> {
 }
 
 /// A store whose home is `home`, ready to launch one happy Claude consultation.
+/// Save the session [`fixtures::CLAUDE_HAPPY`] announces under `home`, where Claude keeps it, and
+/// return its transcript.
+fn save_claude_session(home: &Path) -> Result<PathBuf> {
+    let project = home.join(".claude/projects/-work-project");
+    std::fs::create_dir_all(&project)?;
+    let transcript = project.join("85ff2d6a-ec24-47cf-a4f8-486a5bb06814.jsonl");
+    std::fs::write(&transcript, "")?;
+    Ok(transcript)
+}
+
 fn store_with_home(home: &Path) -> Result<Harness> {
     let dir = tempfile::tempdir().or_fail()?;
     let mut host = env();
@@ -2607,7 +2617,7 @@ fn a_follow_up_launched_from_a_confined_shell_is_caught_too() -> Result<()> {
 
     let home = tempfile::tempdir().or_fail()?;
     let projects = home.path().join(".claude/projects");
-    std::fs::create_dir_all(&projects)?;
+    save_claude_session(home.path())?;
     let dir = tempfile::tempdir().or_fail()?;
     let mut host = env();
     host.insert(
@@ -2699,14 +2709,54 @@ fn a_missing_configuration_directory_raises_nothing() -> Result<()> {
 fn a_session_store_agentmux_can_write_raises_nothing_and_keeps_nothing() -> Result<()> {
     let home = tempfile::tempdir().or_fail()?;
     let projects = home.path().join(".claude/projects");
-    std::fs::create_dir_all(&projects)?;
+    save_claude_session(home.path())?;
     let harness = store_with_home(home.path())?;
 
     let started = harness.store.start(&request(claude()?, "q"))?;
 
     assert_that!(started.unsaved_session_store, none());
     assert_that!(started.resumable, eq(true));
-    assert_that!(std::fs::read_dir(&projects)?.count(), eq(0));
+    // Only the project of the session saved above is there.
+    assert_that!(std::fs::read_dir(&projects)?.count(), eq(1));
+    Ok(())
+}
+
+/// A follow-up is refused once the vendor no longer holds the consultation's session, and
+/// launches nothing.
+///
+/// Claude prunes its transcripts after `cleanupPeriodDays`, and a resume of one that is gone
+/// answers from an empty context instead of failing, so the follow-up would be paid for and
+/// remember nothing.
+#[gtest]
+fn a_session_its_vendor_no_longer_holds_is_not_followed_up() -> Result<()> {
+    let home = tempfile::tempdir().or_fail()?;
+    let transcript = save_claude_session(home.path())?;
+    let harness = store_with_home(home.path())?;
+
+    // Saved where Claude keeps it, the session is offered for a follow-up.
+    let started = harness.store.start(&request(claude()?, "q"))?;
+    assert_that!(started.resumable, eq(true));
+
+    // Gone, it is neither offered nor resumed, and the refusal points to `continue_fresh`.
+    std::fs::remove_file(&transcript)?;
+    assert_that!(harness.store.status(&started.run_id)?.resumable, eq(false));
+    assert_that!(
+        harness.store.follow_up(&started.run_id, "and now?"),
+        err(matches_pattern!(RunError::NotResumable(eq(
+            &NotResumable::SessionUnavailable {
+                run_id: started.run_id.clone(),
+                store: home.path().join(".claude/projects"),
+            }
+        ))))
+    );
+    assert_that!(
+        harness
+            .store
+            .follow_up(&started.run_id, "and now?")
+            .map(|_| ()),
+        err(displays_as(contains_substring("`continue_fresh`")))
+    );
+    assert_that!(harness.launcher.launches().len(), eq(1));
     Ok(())
 }
 

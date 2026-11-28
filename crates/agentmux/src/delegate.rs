@@ -788,19 +788,44 @@ impl Vendor {
         }
     }
 
-    /// Where this vendor's CLI saves a session for a later resume, as it resolves it from `env`.
+    /// Where this vendor's CLI saves a session for a later resume, in its configuration directory
+    /// `config_dir`.
     ///
     /// A resume reads the session back from there.
-    /// Nothing is read from it here: the directory is only named, so agentmux can ask whether the
-    /// child will be able to write into it.
+    /// Nothing is read from it here: the directory is only named.
     #[must_use]
-    pub(crate) fn session_store(self, env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    pub(crate) fn session_store(self, config_dir: &Path) -> Option<PathBuf> {
         match self {
-            Self::Claude => claude::session_store(env),
-            Self::Codex => codex::session_store(env),
-            Self::Agy => agy::session_store(env),
+            // Claude keeps a transcript per session, which `--resume` reads back.
+            Self::Claude => Some(config_dir.join("projects")),
+            // Codex keeps a rollout per session, which a resume reads back.
+            Self::Codex => Some(config_dir.join("sessions")),
+            // agy keeps a database per conversation, which `--conversation` reads back.
+            Self::Agy => Some(config_dir.join("conversations")),
             // A pi or opencode turn saves its session in the consultation's own directory.
             Self::Pi | Self::Opencode => None,
+        }
+    }
+
+    /// Whether the session store `store` still holds `session`, so that a resume finds it.
+    ///
+    /// Only reads the store.
+    /// A store that is not there at all is no evidence the session is gone: the CLI never wrote
+    /// where agentmux looked.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of any part of the search that cannot be read, `store` itself included,
+    /// which leaves the answer unknown; and [`std::io::ErrorKind::Unsupported`] for pi, which has
+    /// no store.
+    pub(crate) fn holds_session(self, store: &Path, session: &SessionRef) -> std::io::Result<bool> {
+        std::fs::metadata(store)?;
+        let id = session.as_str();
+        match self {
+            Self::Claude => claude::holds_session(store, id),
+            Self::Codex => Ok(codex::quota::find_rollout(store, id)?.is_some()),
+            Self::Agy => store.join(format!("{id}.db")).try_exists(),
+            Self::Pi => Err(std::io::ErrorKind::Unsupported.into()),
         }
     }
 
