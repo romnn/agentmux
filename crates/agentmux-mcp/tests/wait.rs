@@ -10,7 +10,7 @@ use agentmux::delegate::{AccountChoice, Delegate, Effort, ModelId, Permissions};
 use agentmux::run::{Retention, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher, fixtures};
 use agentmux::transcript::Outcome;
-use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
+use agentmux::vendor::codex::{CodexPermissions, SandboxMode};
 use agentmux_mcp::AgentMux;
 use googletest::prelude::*;
 use rmcp::model::{
@@ -81,7 +81,7 @@ async fn connected_to(events: &str) -> Result<Connected> {
             account: AccountChoice::Default,
             isolation: None,
             permissions: Permissions::Codex(CodexPermissions {
-                sandbox: Some(CodexSandbox::ReadOnly),
+                sandbox: Some(SandboxMode::ReadOnly),
                 network_access: None,
             }),
         },

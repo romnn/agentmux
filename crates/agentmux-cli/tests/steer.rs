@@ -22,7 +22,7 @@ use agentmux::delegate::{AccountChoice, Delegate, Effort, Isolation, ModelId, Pe
 use agentmux::launch::ProcessLauncher;
 use agentmux::run::{Retention, RunId, RunStore, StartRequest, TURN_END_NOTICE};
 use agentmux::transcript::Outcome;
-use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
+use agentmux::vendor::codex::{CodexPermissions, SandboxMode};
 use codex_app_server_mock::scenario::{CONFIG_FILE, Config, HELPER, Scenario, ServerExitMode};
 use googletest::prelude::*;
 
@@ -319,7 +319,7 @@ async fn a_consultation_is_steered_followed_up_and_cancelled_over_the_app_server
             account: AccountChoice::Default,
             isolation: Some(Isolation::Inherit),
             permissions: Permissions::Codex(CodexPermissions {
-                sandbox: Some(CodexSandbox::ReadOnly),
+                sandbox: Some(SandboxMode::ReadOnly),
                 network_access: None,
             }),
         },
@@ -519,7 +519,7 @@ async fn what_a_finished_turn_left_running_is_stopped_and_reported() -> Result<(
             account: AccountChoice::Default,
             isolation: Some(Isolation::Inherit),
             permissions: Permissions::Codex(CodexPermissions {
-                sandbox: Some(CodexSandbox::ReadOnly),
+                sandbox: Some(SandboxMode::ReadOnly),
                 network_access: None,
             }),
         },
@@ -634,7 +634,7 @@ async fn a_driver_whose_launch_record_names_another_process_starts_nothing() -> 
             program: "codex".to_owned(),
             args: vec!["app-server".to_owned()],
             model: ModelId::parse("gpt-6-astra").or_fail()?,
-            sandbox: CodexSandbox::ReadOnly,
+            sandbox: SandboxMode::ReadOnly,
         },
         cwd: harness.project_dir.clone(),
         resume_thread_id: None,
@@ -687,7 +687,7 @@ fn the_driver_hands_the_server_a_key_only_on_api_pricing() -> Result<()> {
                 program: "codex".to_owned(),
                 args: vec!["app-server".to_owned()],
                 model: ModelId::parse("gpt-6-astra").or_fail()?,
-                sandbox: CodexSandbox::ReadOnly,
+                sandbox: SandboxMode::ReadOnly,
             },
             cwd: harness.project_dir.clone(),
             resume_thread_id: None,
@@ -791,7 +791,7 @@ fn drive_fake(
             program: "codex".to_owned(),
             args: vec!["app-server".to_owned()],
             model: ModelId::parse("gpt-6-astra").or_fail()?,
-            sandbox: CodexSandbox::ReadOnly,
+            sandbox: SandboxMode::ReadOnly,
         },
         cwd: harness.project_dir.clone(),
         resume_thread_id: None,
@@ -947,7 +947,7 @@ async fn agentmux_wait_returns_on_a_question_and_exits_12() -> Result<()> {
             account: AccountChoice::Default,
             isolation: Some(Isolation::Inherit),
             permissions: Permissions::Codex(CodexPermissions {
-                sandbox: Some(CodexSandbox::ReadOnly),
+                sandbox: Some(SandboxMode::ReadOnly),
                 network_access: None,
             }),
         },

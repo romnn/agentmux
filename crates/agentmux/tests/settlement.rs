@@ -16,7 +16,7 @@ use agentmux::run::{
 };
 use agentmux::testing::{Script, ScriptedLauncher, fixtures};
 use agentmux::transcript::{Outcome, TurnState};
-use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
+use agentmux::vendor::codex::{CodexPermissions, SandboxMode};
 use googletest::prelude::*;
 
 /// The host environment of a store kept in `dir`, with a home beside the store that the scripted
@@ -38,7 +38,7 @@ fn codex() -> Result<Delegate> {
         account: AccountChoice::Default,
         isolation: None,
         permissions: Permissions::Codex(CodexPermissions {
-            sandbox: Some(CodexSandbox::ReadOnly),
+            sandbox: Some(SandboxMode::ReadOnly),
             network_access: None,
         }),
     })

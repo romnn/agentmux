@@ -19,7 +19,7 @@ use agentmux::delegate::{
 use agentmux::run::{Retention, RunId, RunStore, StartRequest};
 use agentmux::testing::{RecordedLaunch, Script, ScriptedLauncher, fixtures};
 use agentmux::vendor::claude::{ClaudePermissionMode, ClaudePermissions, ClaudeTool};
-use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
+use agentmux::vendor::codex::{CodexPermissions, SandboxMode};
 use googletest::prelude::*;
 use serde_json::{Value, json};
 
@@ -272,7 +272,7 @@ fn a_frozen_codex_record_continues_as_its_newest_turn_ran() -> Result<()> {
         &run_id,
         "write it out",
         PermissionOptions {
-            sandbox: Some(CodexSandbox::WorkspaceWrite),
+            sandbox: Some(SandboxMode::WorkspaceWrite),
             ..PermissionOptions::default()
         },
         None,
@@ -303,7 +303,14 @@ fn a_frozen_agy_record_continues_isolated() -> Result<()> {
         Script::completed(fixtures::AGY_TOOL_USE),
         Script::completed(fixtures::AGY_RESUME),
     ])?;
-    let agy = || delegate("gemini-3.8-flash-low", Permissions::Agy);
+    let agy = || {
+        delegate(
+            "gemini-3.8-flash-low",
+            Permissions::Agy {
+                sandbox: agentmux::delegate::SandboxMode::ReadOnly,
+            },
+        )
+    };
     let agy_home = machine.state.path().join("agy-home");
 
     let (mut meta, mut invocation) = records(Vendor::Agy)?;
@@ -315,7 +322,9 @@ fn a_frozen_agy_record_continues_isolated() -> Result<()> {
             effort: None,
             account: AccountChoice::CliLogin,
             isolation: Some(Isolation::Isolated),
-            permissions: Permissions::Agy,
+            permissions: Permissions::Agy {
+                sandbox: agentmux::delegate::SandboxMode::ReadOnly
+            },
         })
     );
     machine.store.follow_up(&run_id, "again")?;
@@ -345,7 +354,9 @@ fn a_frozen_agy_record_continues_isolated() -> Result<()> {
             effort: None,
             account: AccountChoice::CliLogin,
             isolation: None,
-            permissions: Permissions::Agy,
+            permissions: Permissions::Agy {
+                sandbox: agentmux::delegate::SandboxMode::ReadOnly
+            },
         })
     );
 

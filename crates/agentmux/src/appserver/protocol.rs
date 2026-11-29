@@ -10,7 +10,7 @@ use codex_app_server_protocol::methods::{self, AnyServerRequest};
 use codex_app_server_protocol::{Method as _, ServerRequest, TypedResponse, types as wire};
 
 use crate::delegate::SessionRef;
-use crate::vendor::codex::CodexSandbox;
+use crate::vendor::codex::SandboxMode;
 
 /// Notifications the driver asks the server not to send.
 ///
@@ -87,11 +87,11 @@ pub(crate) fn initialize_params() -> wire::InitializeParams {
 }
 
 /// The schema's name for a sandbox mode.
-fn sandbox_mode(sandbox: CodexSandbox) -> wire::SandboxMode {
+fn sandbox_mode(sandbox: SandboxMode) -> wire::SandboxMode {
     match sandbox {
-        CodexSandbox::ReadOnly => wire::SandboxMode::ReadOnly,
-        CodexSandbox::WorkspaceWrite => wire::SandboxMode::WorkspaceWrite,
-        CodexSandbox::DangerFullAccess => wire::SandboxMode::DangerFullAccess,
+        SandboxMode::ReadOnly => wire::SandboxMode::ReadOnly,
+        SandboxMode::WorkspaceWrite => wire::SandboxMode::WorkspaceWrite,
+        SandboxMode::DangerFullAccess => wire::SandboxMode::DangerFullAccess,
     }
 }
 
@@ -103,17 +103,17 @@ fn sandbox_mode(sandbox: CodexSandbox) -> wire::SandboxMode {
 /// Every turn carries it, a resumed thread's first turn included, so no turn depends on what an
 /// earlier one left behind.
 pub(super) fn turn_sandbox_policy(
-    sandbox: CodexSandbox,
+    sandbox: SandboxMode,
     network_access: Option<bool>,
 ) -> Option<wire::SandboxPolicy> {
     match (sandbox, network_access) {
-        (CodexSandbox::ReadOnly, Some(true)) => Some(wire::SandboxPolicy::ReadOnly(Box::new(
+        (SandboxMode::ReadOnly, Some(true)) => Some(wire::SandboxPolicy::ReadOnly(Box::new(
             wire::ReadOnlySandboxPolicy {
                 network_access: Some(true),
             },
         ))),
-        (CodexSandbox::ReadOnly, Some(false) | None)
-        | (CodexSandbox::WorkspaceWrite | CodexSandbox::DangerFullAccess, _) => None,
+        (SandboxMode::ReadOnly, Some(false) | None)
+        | (SandboxMode::WorkspaceWrite | SandboxMode::DangerFullAccess, _) => None,
     }
 }
 
@@ -135,7 +135,7 @@ fn user_reviews() -> wire::ApprovalsReviewer {
 pub(super) fn thread_start_params(
     model: &str,
     cwd: &str,
-    sandbox: CodexSandbox,
+    sandbox: SandboxMode,
 ) -> wire::ThreadStartParams {
     wire::ThreadStartParams {
         model: Some(model.to_owned()),
@@ -166,7 +166,7 @@ pub(super) fn thread_resume_params(
     session: &SessionRef,
     model: &str,
     cwd: &str,
-    sandbox: CodexSandbox,
+    sandbox: SandboxMode,
 ) -> wire::ThreadResumeParams {
     wire::ThreadResumeParams {
         thread_id: session.as_str().to_owned(),

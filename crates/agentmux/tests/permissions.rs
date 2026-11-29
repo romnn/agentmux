@@ -18,7 +18,7 @@ use agentmux::delegate::{
 use agentmux::run::{ListFilter, NotResumable, Retention, RunError, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher, fixtures};
 use agentmux::vendor::claude::{ClaudePermissionMode, ClaudePermissions, ClaudeTool};
-use agentmux::vendor::codex::{CodexPermissions, CodexSandbox, codex_supports_permission_profiles};
+use agentmux::vendor::codex::{CodexPermissions, SandboxMode, codex_supports_permission_profiles};
 use googletest::prelude::*;
 
 /// Where every machine file in these tests claims to live, so a refusal can be checked to name it.
@@ -51,7 +51,7 @@ fn machine(text: &str) -> Result<Config> {
     Ok(config)
 }
 
-fn codex(sandbox: Option<CodexSandbox>, network_access: Option<bool>) -> Result<Delegate> {
+fn codex(sandbox: Option<SandboxMode>, network_access: Option<bool>) -> Result<Delegate> {
     Ok(Delegate {
         model: ModelId::parse("gpt-6.1-sol").or_fail()?,
         effort: Some(Effort::parse("high").or_fail()?),
@@ -99,6 +99,7 @@ fn build(
         extra_env: &extra_env,
         billing: None,
         read_dirs: &[],
+        cwd: Path::new("/work/project"),
     };
     delegate.invocation(&plan, &host_env(), config)
 }
@@ -446,7 +447,9 @@ fn agy_isolation_is_configured_as_the_other_vendors_is() -> Result<()> {
             effort: None,
             account: AccountChoice::Default,
             isolation: None,
-            permissions: Permissions::Agy,
+            permissions: Permissions::Agy {
+                sandbox: agentmux::delegate::SandboxMode::ReadOnly,
+            },
         })
     };
     let config = machine(indoc::indoc! {r#"
@@ -512,7 +515,7 @@ fn codex_sandbox_and_network_reach_exec_on_start_and_resume() -> Result<()> {
 
         // Read-only, network left to Codex: the legacy mode and nothing else.
         let read_only =
-            build(&codex(Some(CodexSandbox::ReadOnly), None)?, &config, resume).or_fail()?;
+            build(&codex(Some(SandboxMode::ReadOnly), None)?, &config, resume).or_fail()?;
         let args = read_only.args();
         assert_that!(sandbox_flag(args, "read-only"), eq(true), "{label}");
         assert_that!(
@@ -524,7 +527,7 @@ fn codex_sandbox_and_network_reach_exec_on_start_and_resume() -> Result<()> {
         // Workspace-write with a network choice either way.
         for network in [false, true] {
             let invocation = build(
-                &codex(Some(CodexSandbox::WorkspaceWrite), Some(network))?,
+                &codex(Some(SandboxMode::WorkspaceWrite), Some(network))?,
                 &config,
                 resume,
             )
@@ -545,7 +548,7 @@ fn codex_sandbox_and_network_reach_exec_on_start_and_resume() -> Result<()> {
         // Read-only with network: a profile of this launch's own, defined and selected, and no
         // legacy sandbox flag beside it, which would drop the profile.
         let networked = build(
-            &codex(Some(CodexSandbox::ReadOnly), Some(true))?,
+            &codex(Some(SandboxMode::ReadOnly), Some(true))?,
             &config,
             resume,
         )
@@ -581,7 +584,7 @@ fn codex_sandbox_and_network_reach_exec_on_start_and_resume() -> Result<()> {
 
         // Read-only without network is the legacy read-only mode, which has none.
         let offline = build(
-            &codex(Some(CodexSandbox::ReadOnly), Some(false))?,
+            &codex(Some(SandboxMode::ReadOnly), Some(false))?,
             &config,
             resume,
         )
@@ -608,7 +611,7 @@ fn codex_sandbox_and_network_reach_exec_on_start_and_resume() -> Result<()> {
 /// entries, such as a filesystem write grant, into it.
 #[gtest]
 fn every_launch_names_its_own_permission_profile() -> Result<()> {
-    let delegate = codex(Some(CodexSandbox::ReadOnly), Some(true))?;
+    let delegate = codex(Some(SandboxMode::ReadOnly), Some(true))?;
     let session = SessionRef::parse("01a0784a-915b-7d92-a381-b53d765296c4").or_fail()?;
     let names = [
         profile_of(build(&delegate, &Config::default(), None).or_fail()?.args()).or_fail()?,
@@ -641,7 +644,7 @@ fn every_exec_turn_pins_unattended_approval() -> Result<()> {
             for network in [None, Some(true)] {
                 let delegate = Delegate {
                     isolation: Some(isolation),
-                    ..codex(Some(CodexSandbox::ReadOnly), network)?
+                    ..codex(Some(SandboxMode::ReadOnly), network)?
                 };
                 let invocation = build(&delegate, &Config::default(), resume).or_fail()?;
                 let args = invocation.args();
@@ -702,7 +705,7 @@ fn a_network_ban_switches_off_a_network_nobody_chose() -> Result<()> {
         allow_network = false
     "})?;
     let invocation = build(
-        &codex(Some(CodexSandbox::WorkspaceWrite), None)?,
+        &codex(Some(SandboxMode::WorkspaceWrite), None)?,
         &config,
         None,
     )
@@ -736,7 +739,7 @@ fn a_request_beyond_a_limit_is_refused_naming_the_limit_and_the_file() -> Result
     };
 
     assert_that!(
-        refusal(codex(Some(CodexSandbox::DangerFullAccess), None)?)?,
+        refusal(codex(Some(SandboxMode::DangerFullAccess), None)?)?,
         eq(&format!(
             "Cannot launch codex: sandbox=\"danger_full_access\" exceeds \
              codex.limits.max_sandbox=\"workspace_write\" in {MACHINE_FILE}. Request \
@@ -769,7 +772,7 @@ fn a_request_beyond_a_limit_is_refused_naming_the_limit_and_the_file() -> Result
 /// launched as asked once the machine file allows them.
 #[gtest]
 fn the_dangerous_modes_need_the_owner() -> Result<()> {
-    let danger = codex(Some(CodexSandbox::DangerFullAccess), None)?;
+    let danger = codex(Some(SandboxMode::DangerFullAccess), None)?;
     let bypass = claude(ClaudePermissions {
         permission_mode: Some(ClaudePermissionMode::BypassPermissions),
         ..ClaudePermissions::default()
@@ -816,7 +819,7 @@ fn the_dangerous_modes_need_the_owner() -> Result<()> {
     );
     // Full access has no network switch, so a request to switch it off is refused.
     let offline_danger = build(
-        &codex(Some(CodexSandbox::DangerFullAccess), Some(false))?,
+        &codex(Some(SandboxMode::DangerFullAccess), Some(false))?,
         &allowed,
         None,
     )
@@ -875,6 +878,88 @@ fn claude_permissions_reach_the_cli() -> Result<()> {
 
     // A rule cannot smuggle a second entry past the comma that separates them.
     assert_that!(ClaudeTool::parse("Read,Write"), err(anything()));
+    Ok(())
+}
+
+/// An agy delegate may write only once the machine file raises `agy.limits.max_sandbox`, whose
+/// built-in value is read-only, unlike Codex's.
+#[gtest]
+fn an_agy_delegate_writes_only_where_the_owner_allows_it() -> Result<()> {
+    let agy = |sandbox| -> Result<Delegate> {
+        Ok(Delegate {
+            model: ModelId::parse("gemini-3.8-flash-low").or_fail()?,
+            effort: None,
+            account: AccountChoice::Default,
+            isolation: Some(Isolation::Inherit),
+            permissions: Permissions::Agy { sandbox },
+        })
+    };
+
+    let refused = build(&agy(SandboxMode::WorkspaceWrite)?, &Config::default(), None)
+        .err()
+        .or_fail()?;
+    assert_that!(
+        refused.to_string(),
+        contains_substring(
+            "Cannot launch agy: sandbox=\"workspace_write\" exceeds \
+             agy.limits.max_sandbox=\"read_only\""
+        )
+    );
+
+    let config = machine("[agy.limits]\nmax_sandbox = \"workspace_write\"\n")?;
+    assert_that!(
+        build(&agy(SandboxMode::WorkspaceWrite)?, &config, None),
+        ok(anything())
+    );
+    let refused = build(&agy(SandboxMode::DangerFullAccess)?, &config, None)
+        .err()
+        .or_fail()?;
+    assert_that!(
+        refused.to_string(),
+        contains_substring(format!(
+            "exceeds agy.limits.max_sandbox=\"workspace_write\" in {MACHINE_FILE}"
+        ))
+    );
+    Ok(())
+}
+
+/// `sandbox` is an agy option as well as a Codex one, and an agy record written before agentmux
+/// kept it reads as the read-only mode that record ran under.
+#[gtest]
+fn sandbox_is_an_agy_option_too() -> Result<()> {
+    let sandbox = PermissionOptions {
+        sandbox: Some(SandboxMode::WorkspaceWrite),
+        ..PermissionOptions::default()
+    };
+    let started = Delegate::from_parts(
+        Vendor::Agy,
+        "gemini-3.8-flash-low",
+        None,
+        None,
+        sandbox.clone(),
+    )
+    .or_fail()?;
+    assert_that!(
+        started.permissions,
+        eq(&Permissions::Agy {
+            sandbox: SandboxMode::WorkspaceWrite
+        })
+    );
+    assert_that!(
+        Delegate::from_parts(Vendor::Claude, "opus", None, None, sandbox),
+        err(matches_pattern!(DelegateError::NotForVendor {
+            option: eq(&"sandbox"),
+            ..
+        }))
+    );
+
+    let recorded: Permissions = serde_json::from_str(r#"{"vendor": "agy"}"#).or_fail()?;
+    assert_that!(
+        recorded,
+        eq(&Permissions::Agy {
+            sandbox: SandboxMode::ReadOnly
+        })
+    );
     Ok(())
 }
 
@@ -985,8 +1070,8 @@ fn driver_plan(delegate: Delegate) -> Result<DriverPlan> {
 /// sandbox policy, which the driver sends, and a workspace-write one's as a server override.
 #[gtest]
 fn the_app_server_gets_the_same_network_as_exec() -> Result<()> {
-    let read_only = driver_plan(codex(Some(CodexSandbox::ReadOnly), Some(true))?)?.settings;
-    assert_that!(read_only.sandbox, eq(CodexSandbox::ReadOnly));
+    let read_only = driver_plan(codex(Some(SandboxMode::ReadOnly), Some(true))?)?.settings;
+    assert_that!(read_only.sandbox, eq(SandboxMode::ReadOnly));
     assert_that!(read_only.network_access, some(eq(true)));
     assert_that!(
         read_only
@@ -996,7 +1081,7 @@ fn the_app_server_gets_the_same_network_as_exec() -> Result<()> {
         eq(false)
     );
 
-    let workspace = driver_plan(codex(Some(CodexSandbox::WorkspaceWrite), Some(false))?)?.settings;
+    let workspace = driver_plan(codex(Some(SandboxMode::WorkspaceWrite), Some(false))?)?.settings;
     assert_that!(
         has_pair(
             &workspace.args,
@@ -1127,7 +1212,7 @@ fn a_consultation_pins_the_defaults_it_started_with() -> Result<()> {
     assert_that!(
         started.delegate.permissions,
         eq(&Permissions::Codex(CodexPermissions {
-            sandbox: Some(CodexSandbox::ReadOnly),
+            sandbox: Some(SandboxMode::ReadOnly),
             network_access: Some(true),
         }))
     );
@@ -1171,7 +1256,7 @@ fn a_follow_up_override_becomes_the_recorded_choice() -> Result<()> {
         "write it out",
         PermissionOptions {
             isolation: Some(Isolation::Isolated),
-            sandbox: Some(CodexSandbox::WorkspaceWrite),
+            sandbox: Some(SandboxMode::WorkspaceWrite),
             network_access: Some(false),
             ..PermissionOptions::default()
         },
@@ -1262,7 +1347,7 @@ fn a_refused_start_leaves_no_run() -> Result<()> {
 
     let refused = machine
         .store
-        .start(&machine.request(codex(Some(CodexSandbox::DangerFullAccess), None)?));
+        .start(&machine.request(codex(Some(SandboxMode::DangerFullAccess), None)?));
 
     let refused = refused.err().or_fail()?;
     assert_that!(
@@ -1289,7 +1374,7 @@ fn an_unverified_codex_cannot_run_read_only_with_network_over_exec() -> Result<(
 
         let refused = machine
             .store
-            .start(&machine.request(codex(Some(CodexSandbox::ReadOnly), Some(true))?))
+            .start(&machine.request(codex(Some(SandboxMode::ReadOnly), Some(true))?))
             .err()
             .or_fail()?;
 
@@ -1375,7 +1460,7 @@ fn a_permission_change_leaves_the_rendered_transcript_in_place() -> Result<()> {
     let machine = Machine::new("", ScriptedLauncher::new(codex_turns(2)))?;
     let started = machine
         .store
-        .start(&machine.request(codex(Some(CodexSandbox::WorkspaceWrite), None)?))?;
+        .start(&machine.request(codex(Some(SandboxMode::WorkspaceWrite), None)?))?;
     let meta_path = machine
         .store
         .root()
@@ -1389,7 +1474,7 @@ fn a_permission_change_leaves_the_rendered_transcript_in_place() -> Result<()> {
         &started.run_id,
         "again, read-only",
         PermissionOptions {
-            sandbox: Some(CodexSandbox::ReadOnly),
+            sandbox: Some(SandboxMode::ReadOnly),
             ..PermissionOptions::default()
         },
         None,
@@ -1464,12 +1549,12 @@ fn list_and_status_agree_after_an_override() -> Result<()> {
     let machine = Machine::new("", ScriptedLauncher::new(codex_turns(2)))?;
     let started = machine
         .store
-        .start(&machine.request(codex(Some(CodexSandbox::WorkspaceWrite), None)?))?;
+        .start(&machine.request(codex(Some(SandboxMode::WorkspaceWrite), None)?))?;
     machine.store.follow_up_with(
         &started.run_id,
         "again, offline and read-only",
         PermissionOptions {
-            sandbox: Some(CodexSandbox::ReadOnly),
+            sandbox: Some(SandboxMode::ReadOnly),
             network_access: Some(false),
             ..PermissionOptions::default()
         },

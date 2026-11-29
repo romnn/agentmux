@@ -17,7 +17,7 @@ use agentmux::run::{
 use agentmux::testing::{Script, ScriptedLauncher, fixtures};
 use agentmux::transcript::{FailureKind, Outcome, TurnState};
 use agentmux::vendor::claude::ClaudePermissions;
-use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
+use agentmux::vendor::codex::{CodexPermissions, SandboxMode};
 use googletest::prelude::*;
 
 /// The host environment every test here starts from; each gives it a home in its own temporary
@@ -43,7 +43,7 @@ fn codex() -> Result<Delegate> {
         account: AccountChoice::Default,
         isolation: None,
         permissions: Permissions::Codex(CodexPermissions {
-            sandbox: Some(CodexSandbox::ReadOnly),
+            sandbox: Some(SandboxMode::ReadOnly),
             network_access: None,
         }),
     })
@@ -496,7 +496,9 @@ fn an_agy_turn_reads_its_question_as_a_record() -> Result<()> {
         effort: None,
         account: AccountChoice::Default,
         isolation: None,
-        permissions: Permissions::Agy,
+        permissions: Permissions::Agy {
+            sandbox: agentmux::delegate::SandboxMode::ReadOnly,
+        },
     };
     let started = harness
         .store
@@ -560,7 +562,9 @@ fn an_agy_failure_told_only_on_stderr_is_classified_as_agy_classifies_it() -> Re
             effort: None,
             account: AccountChoice::Default,
             isolation: None,
-            permissions: Permissions::Agy,
+            permissions: Permissions::Agy {
+                sandbox: agentmux::delegate::SandboxMode::ReadOnly,
+            },
         };
         let started = harness.store.start(&request(agy, "review this"))?;
         assert_that!(
@@ -589,7 +593,9 @@ fn an_agy_turn_that_died_mid_reply_keeps_what_it_said() -> Result<()> {
         effort: None,
         account: AccountChoice::Default,
         isolation: None,
-        permissions: Permissions::Agy,
+        permissions: Permissions::Agy {
+            sandbox: agentmux::delegate::SandboxMode::ReadOnly,
+        },
     };
     let started = harness.store.start(&request(agy, "review this"))?;
 
@@ -613,7 +619,9 @@ fn an_agy_follow_up_cannot_change_its_isolation() -> Result<()> {
             effort: None,
             account: AccountChoice::Default,
             isolation: Some(started),
-            permissions: Permissions::Agy,
+            permissions: Permissions::Agy {
+                sandbox: agentmux::delegate::SandboxMode::ReadOnly,
+            },
         };
         let run = harness.store.start(&request(agy, "review this"))?;
         let refused = harness.store.follow_up_with(
@@ -659,7 +667,9 @@ fn an_isolated_agy_consultation_runs_every_turn_in_the_stores_agy_home() -> Resu
         effort: None,
         account: AccountChoice::Default,
         isolation: Some(Isolation::Isolated),
-        permissions: Permissions::Agy,
+        permissions: Permissions::Agy {
+            sandbox: agentmux::delegate::SandboxMode::ReadOnly,
+        },
     };
     let started = harness.store.start(&request(agy, "review this"))?;
     harness.store.follow_up(&started.run_id, "Again?")?;
@@ -2393,7 +2403,7 @@ fn a_configured_rewrite_decides_which_model_runs_and_is_recorded() -> Result<()>
         account: AccountChoice::Default,
         isolation: None,
         permissions: Permissions::Codex(CodexPermissions {
-            sandbox: Some(CodexSandbox::ReadOnly),
+            sandbox: Some(SandboxMode::ReadOnly),
             network_access: None,
         }),
     };
@@ -2476,7 +2486,7 @@ fn a_default_effort_fills_in_only_what_the_caller_left_out() -> Result<()> {
             account: AccountChoice::Default,
             isolation: None,
             permissions: Permissions::Codex(CodexPermissions {
-                sandbox: Some(CodexSandbox::ReadOnly),
+                sandbox: Some(SandboxMode::ReadOnly),
                 network_access: None,
             }),
         })
@@ -2888,7 +2898,7 @@ fn codex_request(model: &str, cwd: &Path) -> Result<StartRequest> {
             account: AccountChoice::Default,
             isolation: None,
             permissions: Permissions::Codex(CodexPermissions {
-                sandbox: Some(CodexSandbox::ReadOnly),
+                sandbox: Some(SandboxMode::ReadOnly),
                 network_access: None,
             }),
         },

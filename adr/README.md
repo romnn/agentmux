@@ -86,6 +86,8 @@ A new decision gets a record with the next number.
   `opencode serve --stdio`, read-only, in a home of its own.
 - [0039](0039-opencode-providers-from-the-machine-file.md): An opencode consultation reaches only
   the providers the machine file defines, one at a time.
+- [0041](0041-agy-writes-through-its-terminal-sandbox.md): An agy delegate writes only through its
+  terminal sandbox, where the owner allows it.
 
 ## Run lifecycle and transcripts
 

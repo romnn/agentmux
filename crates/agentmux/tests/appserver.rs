@@ -20,7 +20,7 @@ use agentmux::delegate::{AccountChoice, Billing, ModelId, Permissions, SessionRe
 use agentmux::driver::mailbox::{Mailbox, SteerId, SteerReply};
 use agentmux::stream::{self, Fold};
 use agentmux::transcript::{MessageSource, Outcome, render_turn};
-use agentmux::vendor::codex::{AppServerSettings, CodexPermissions, CodexSandbox};
+use agentmux::vendor::codex::{AppServerSettings, CodexPermissions, SandboxMode};
 use codex_app_server_mock::conformance::{self, Side};
 use codex_app_server_mock::fixtures::{self, THREAD_ID, TURN_ID, TokenCounts};
 use codex_app_server_mock::{Peer, PeerError};
@@ -90,7 +90,7 @@ fn plan(dir: &Path, billing: Billing, resume: Option<&str>) -> Result<DriverPlan
             program: "codex".to_owned(),
             args: vec!["app-server".to_owned()],
             model: ModelId::parse("gpt-6-astra").or_fail()?,
-            sandbox: CodexSandbox::ReadOnly,
+            sandbox: SandboxMode::ReadOnly,
         },
         cwd: dir.to_path_buf(),
         resume_thread_id: resume.map(SessionRef::parse).transpose().or_fail()?,
@@ -792,9 +792,9 @@ fn a_read_only_turn_with_network_carries_its_sandbox_policy_every_time() -> Resu
 #[gtest]
 fn other_sandboxes_send_no_turn_sandbox_policy() -> Result<()> {
     let cases = [
-        (CodexSandbox::ReadOnly, None),
-        (CodexSandbox::ReadOnly, Some(false)),
-        (CodexSandbox::WorkspaceWrite, Some(true)),
+        (SandboxMode::ReadOnly, None),
+        (SandboxMode::ReadOnly, Some(false)),
+        (SandboxMode::WorkspaceWrite, Some(true)),
     ];
     for (sandbox, network_access) in cases {
         let dir = tempfile::tempdir().or_fail()?;
@@ -1525,7 +1525,7 @@ fn a_plan_only_turn_keeps_its_report_for_store_readers() -> Result<()> {
                 account: AccountChoice::Default,
                 isolation: None,
                 permissions: Permissions::Codex(CodexPermissions {
-                    sandbox: Some(CodexSandbox::ReadOnly),
+                    sandbox: Some(SandboxMode::ReadOnly),
                     network_access: None,
                 }),
             },

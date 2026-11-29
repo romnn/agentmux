@@ -23,7 +23,7 @@ use agentmux::launch::ProcessLauncher;
 use agentmux::run::{Retention, RunStore, StartRequest};
 use agentmux::transcript::Outcome;
 use agentmux::vendor::claude::ClaudePermissions;
-use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
+use agentmux::vendor::codex::{CodexPermissions, SandboxMode};
 use googletest::prelude::*;
 
 /// The cheapest model on each side that still exercises the whole path.
@@ -101,7 +101,7 @@ async fn a_live_codex_consultation_can_be_followed_up() -> Result<()> {
             account: AccountChoice::Default,
             isolation: None,
             permissions: Permissions::Codex(CodexPermissions {
-                sandbox: Some(CodexSandbox::ReadOnly),
+                sandbox: Some(SandboxMode::ReadOnly),
                 network_access: None,
             }),
         },
@@ -156,7 +156,7 @@ async fn a_live_read_only_codex_turn_with_network_reaches_it_and_writes_nothing(
             // Isolated, so the turn runs over `exec`, whose profile path this checks.
             isolation: Some(agentmux::delegate::Isolation::Isolated),
             permissions: Permissions::Codex(CodexPermissions {
-                sandbox: Some(CodexSandbox::ReadOnly),
+                sandbox: Some(SandboxMode::ReadOnly),
                 network_access: Some(true),
             }),
         },
@@ -256,7 +256,9 @@ async fn live_agy_consultation(isolation: Isolation) -> Result<()> {
         effort: None,
         account: AccountChoice::Default,
         isolation: Some(isolation),
-        permissions: Permissions::Agy,
+        permissions: Permissions::Agy {
+            sandbox: agentmux::delegate::SandboxMode::ReadOnly,
+        },
     };
     let (store, status) = consult(
         agy,

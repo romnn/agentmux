@@ -16,7 +16,7 @@ use agentmux::delegate::{AccountChoice, Delegate, Effort, ModelId, Permissions, 
 use agentmux::run::{ListFilter, Retention, RunError, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher, fixtures};
 use agentmux::vendor::claude::ClaudePermissions;
-use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
+use agentmux::vendor::codex::{CodexPermissions, SandboxMode};
 use googletest::prelude::*;
 use strum::VariantArray as _;
 
@@ -49,7 +49,7 @@ fn codex() -> Result<Delegate> {
         account: AccountChoice::Default,
         isolation: None,
         permissions: Permissions::Codex(CodexPermissions {
-            sandbox: Some(CodexSandbox::ReadOnly),
+            sandbox: Some(SandboxMode::ReadOnly),
             network_access: None,
         }),
     })

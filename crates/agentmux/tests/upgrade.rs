@@ -9,7 +9,7 @@ use agentmux::delegate::{AccountChoice, Delegate, Effort, Invocation, ModelId, P
 use agentmux::launch::{ExitStatus, LaunchError, LaunchSpec, Launched, Launcher, Liveness};
 use agentmux::run::{ListFilter, Retention, RunError, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher};
-use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
+use agentmux::vendor::codex::{CodexPermissions, SandboxMode};
 use googletest::prelude::*;
 
 /// The host environment of a store kept in `dir`, with a home beside the store.
@@ -31,7 +31,7 @@ fn request() -> Result<StartRequest> {
             account: AccountChoice::Default,
             isolation: None,
             permissions: Permissions::Codex(CodexPermissions {
-                sandbox: Some(CodexSandbox::ReadOnly),
+                sandbox: Some(SandboxMode::ReadOnly),
                 network_access: None,
             }),
         },

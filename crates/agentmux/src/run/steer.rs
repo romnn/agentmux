@@ -333,7 +333,7 @@ pub(super) fn why_not_steerable(delegate: &Delegate) -> Option<UnsteerableReason
             Some(Isolation::Inherit) => UnsteerableReason::CodexExec,
             Some(Isolation::Isolated) | None => UnsteerableReason::CodexIsolated,
         },
-        Permissions::Agy => UnsteerableReason::AgyPrint,
+        Permissions::Agy { .. } => UnsteerableReason::AgyPrint,
         Permissions::Pi | Permissions::Opencode => return None,
     })
 }

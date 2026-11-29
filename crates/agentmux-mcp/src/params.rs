@@ -16,7 +16,7 @@ use agentmux::delegate::{Billing, Delegate, DelegateError, Isolation, Permission
 use agentmux::run::{Retention, RunId, RunLabel};
 use agentmux::transcript::TurnState;
 use agentmux::vendor::claude::{ClaudePermissionMode, ClaudeTool};
-use agentmux::vendor::codex::CodexSandbox;
+use agentmux::vendor::codex::SandboxMode;
 use rmcp::ErrorData;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
@@ -55,8 +55,8 @@ fn billing_schema(_generator: &mut SchemaGenerator) -> Schema {
 }
 
 fn sandbox_schema(_generator: &mut SchemaGenerator) -> Schema {
-    string_enum_schema::<CodexSandbox>(
-        "`codex` only: how much its commands may write. Codex's own sandbox modes.",
+    string_enum_schema::<SandboxMode>(
+        "`codex` and `agy`: how much the delegate's commands may write.",
     )
 }
 
@@ -177,15 +177,17 @@ pub struct PermissionParams {
     #[schemars(with = "bool")]
     pub inherit_settings: Option<bool>,
 
-    /// `codex` only.
+    /// `codex` and `agy`.
     /// `read_only` is right for a review.
     /// Use `workspace_write` only when the delegate must write a file itself — a read-only
     /// delegate told to write its report completes the work, fails the write, and reports the
     /// failure instead of the findings.
     /// `danger_full_access` lifts the sandbox and is refused unless this machine allows it.
+    /// An `agy` delegate may write only where this machine allows it, `read_only` otherwise;
+    /// `workspace_write` runs its commands in agy's terminal sandbox.
     #[serde(default)]
     #[schemars(schema_with = "sandbox_schema")]
-    pub sandbox: Option<CodexSandbox>,
+    pub sandbox: Option<SandboxMode>,
 
     /// `codex` only: whether the delegate's commands may reach the network, such as `cargo`
     /// fetching a crate or `gh` reading an issue.
@@ -264,8 +266,8 @@ pub(crate) fn invalid_delegate(error: &DelegateError) -> ErrorData {
             " A tool is a name such as `Read`, or a rule such as `Bash(git diff *)`, with no comma."
         }
         DelegateError::NotForVendor { .. } => {
-            " `sandbox` and `network_access` are Codex's; `permission_mode` and the tool lists are \
-             Claude's; agy, pi and opencode take none of them."
+            " `sandbox` is Codex's and agy's; `network_access` is Codex's; `permission_mode` and \
+             the tool lists are Claude's; pi and opencode take none of them."
         }
         _ => "",
     };
