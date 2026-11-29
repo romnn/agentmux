@@ -362,7 +362,7 @@ const EMPTY_MCP_CONFIG: &str = r#"{"mcpServers":{}}"#;
 /// What actually holds the line is `--permission-mode plan`, which the vendor enforces and reports
 /// in prose rather than structurally.
 /// Treat a Claude delegate as read-only by cooperation, and a Codex delegate under
-/// [`CodexSandbox::ReadOnly`] as read-only by enforcement.
+/// [`SandboxMode::ReadOnly`] as read-only by enforcement.
 const CLAUDE_READ_ONLY_TOOLS: &str = "Bash,Read,Grep,Glob,WebFetch,WebSearch";
 
 /// Argument vector for the Claude CLI.

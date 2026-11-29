@@ -1325,7 +1325,10 @@ impl Config {
         let vendor_rules = match vendor {
             Vendor::Claude => self.claude.describe(),
             Vendor::Codex => self.codex.describe(),
-            Vendor::Agy => format!("deny={}", crate::vendor::agy::AGY_DENY_RULES.join(",")),
+            Vendor::Agy => format!(
+                "sandbox=read_only max_sandbox={}",
+                self.agy.max_sandbox().config_name()
+            ),
             Vendor::Pi => "tools=read,grep,find,ls".to_owned(),
             Vendor::Opencode => "tools=read,grep,glob".to_owned(),
         };

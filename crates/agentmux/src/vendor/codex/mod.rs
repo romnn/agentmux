@@ -8,13 +8,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use strum::VariantArray;
 
 use crate::accounting::{ReadSpend, Scope, Tokens};
 use crate::config::PermissionRefusal;
 use crate::delegate::{
     CredentialVars, Delegate, DelegateError, DriverPlan, Effort, Invocation, Isolation,
-    LaunchRequest, ModelId, PreparedLaunch, TurnPlan, Vendor, release_of, reroutes_within,
+    LaunchRequest, ModelId, PreparedLaunch, SandboxMode, TurnPlan, Vendor, release_of,
+    reroutes_within,
 };
 use crate::run::LaunchMode;
 use crate::transcript::Usage;
@@ -202,68 +202,6 @@ fn is_rollout_of(name: &str, thread_id: &str) -> bool {
         .is_some_and(|ids| ids.split_once('_').map_or(ids, |(thread, _)| thread) == thread_id)
 }
 
-/// How much of the filesystem a Codex delegate's commands may write.
-///
-/// These are Codex's own sandbox modes, which govern the commands the delegate runs; they do not
-/// constrain MCP servers or hooks a delegate that loads the user's configuration starts.
-/// A consultation is a second opinion, so `ReadOnly` is the default.
-/// `WorkspaceWrite` exists because a delegate asked to produce a large artefact cannot deliver it
-/// through a read-only sandbox — a read-only delegate told to write its report to a path completes
-/// the work, fails the write, and reports the failure instead of the findings.
-/// `DangerFullAccess` lifts the sandbox altogether, network included; a launch may ask for it only
-/// when the machine file raises `codex.limits.max_sandbox` to it.
-///
-/// Ordered from least to most access, which is the order `codex.limits.max_sandbox` compares in.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    Default,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Serialize,
-    Deserialize,
-    VariantArray,
-)]
-#[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
-#[serde(rename_all = "snake_case")]
-pub enum CodexSandbox {
-    /// Commands may read files and write none; network is off unless
-    /// [`CodexPermissions::network_access`] turns it on.
-    #[default]
-    ReadOnly,
-    /// Commands may also write inside the working directory and the roots Codex adds to it, such
-    /// as its temporary directories; network follows Codex's own configuration unless
-    /// [`CodexPermissions::network_access`] decides it.
-    WorkspaceWrite,
-    /// No Codex sandbox at all: commands may write anywhere and reach any network.
-    DangerFullAccess,
-}
-
-impl CodexSandbox {
-    /// The value Codex uses for this mode, both as `--sandbox` and as `sandbox_mode`.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ReadOnly => "read-only",
-            Self::WorkspaceWrite => "workspace-write",
-            Self::DangerFullAccess => "danger-full-access",
-        }
-    }
-
-    /// The name agentmux's configuration, its MCP tools and its refusals use for this mode.
-    #[must_use]
-    pub fn config_name(self) -> &'static str {
-        match self {
-            Self::ReadOnly => "read_only",
-            Self::WorkspaceWrite => "workspace_write",
-            Self::DangerFullAccess => "danger_full_access",
-        }
-    }
-}
-
 /// What a Codex delegate's commands may do: its sandbox mode and whether they reach the network.
 ///
 /// Both are optional in a request, where an absent value takes the machine file's default, and
@@ -275,7 +213,7 @@ impl CodexSandbox {
 pub struct CodexPermissions {
     /// The sandbox mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sandbox: Option<CodexSandbox>,
+    pub sandbox: Option<SandboxMode>,
     /// Whether commands may reach the network, or `None` to leave it to Codex.
     ///
     /// Read-only with network runs under a native permission profile, since Codex's legacy
@@ -287,7 +225,7 @@ pub struct CodexPermissions {
 impl CodexPermissions {
     /// The sandbox mode, read-only when none was recorded.
     #[must_use]
-    pub fn sandbox(self) -> CodexSandbox {
+    pub fn sandbox(self) -> SandboxMode {
         self.sandbox.unwrap_or_default()
     }
 
@@ -295,7 +233,7 @@ impl CodexPermissions {
     /// read-only sandbox whose commands may reach the network.
     #[must_use]
     pub fn needs_permission_profile(self) -> bool {
-        self.sandbox() == CodexSandbox::ReadOnly && self.network_access == Some(true)
+        self.sandbox() == SandboxMode::ReadOnly && self.network_access == Some(true)
     }
 
     /// These permissions, with each one `asked` sets in place of the recorded one.
@@ -334,7 +272,7 @@ pub struct AppServerSettings {
     /// The model the thread runs, pinned on every turn as `exec` pins it.
     pub model: ModelId,
     /// How much the delegate's commands may write, set on the thread at start and resume.
-    pub sandbox: CodexSandbox,
+    pub sandbox: SandboxMode,
     /// Whether a read-only delegate's commands may reach the network, sent with every
     /// `turn/start` as its sandbox policy; `None` leaves it to Codex.
     ///
@@ -480,12 +418,12 @@ fn unattended_approval_args() -> Vec<String> {
 /// full-access mode has no network switch at all.
 fn workspace_network_args(permissions: CodexPermissions) -> Vec<String> {
     match (permissions.sandbox(), permissions.network_access) {
-        (CodexSandbox::WorkspaceWrite, Some(network)) => vec![
+        (SandboxMode::WorkspaceWrite, Some(network)) => vec![
             "--config".to_owned(),
             format!("sandbox_workspace_write.network_access={network}"),
         ],
-        (CodexSandbox::WorkspaceWrite, None)
-        | (CodexSandbox::ReadOnly | CodexSandbox::DangerFullAccess, _) => Vec::new(),
+        (SandboxMode::WorkspaceWrite, None)
+        | (SandboxMode::ReadOnly | SandboxMode::DangerFullAccess, _) => Vec::new(),
     }
 }
 

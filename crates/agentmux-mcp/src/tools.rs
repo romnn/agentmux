@@ -1023,10 +1023,13 @@ fn permissions(machine: &agentmux::config::Config, denied: &BTreeSet<Vendor>) ->
         `agy` delegate still runs the project's own hooks, MCP servers and plugins, so do not
         point it at a checkout you do not trust), `false` when the point is to exercise that
         tooling, and `env` to set variables that tooling reads. Within the limits, `sandbox` and
-        `network_access` choose what a `codex` delegate's commands may do, and `permission_mode`,
-        `tools`, `allowed_tools` and `disallowed_tools` what a `claude` delegate may do; omitted,
-        the default above applies. An `agy` delegate takes none of them: it may read, and its `deny`
-        rules above refuse the rest. A `pi` delegate takes none of them either, and always loads
+        `network_access` choose what a `codex` delegate's commands may do, `sandbox` what an `agy`
+        delegate's may, and `permission_mode`, `tools`, `allowed_tools` and `disallowed_tools`
+        what a `claude` delegate may do; omitted, the default above applies. An `agy` delegate
+        under `workspace_write` runs its commands in agy's terminal sandbox, which keeps them to
+        the working directory and agy's own temporary and cache directories, and needs
+        `ignore_user_config: false` to find the toolchains in this machine's home; one under
+        `danger_full_access` runs every command outside any sandbox. A `pi` delegate takes none of them either, and always loads
         this machine's pi configuration: it may only read, search and list files. An `opencode`
         delegate takes none of them, never loads this machine's opencode configuration, and may
         only read and search files. A value beyond a
@@ -1210,11 +1213,12 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use agentmux::appserver::DriverPlan;
+    use agentmux::delegate::SandboxMode;
     use agentmux::delegate::{AccountChoice, Delegate, Effort, Isolation, ModelId, Permissions};
     use agentmux::driver::mailbox::{Mailbox, SteerReply};
     use agentmux::run::{Retention, RunStore, StartRequest};
     use agentmux::testing::{Script, ScriptedLauncher};
-    use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
+    use agentmux::vendor::codex::CodexPermissions;
     use googletest::prelude::*;
     use rmcp::handler::server::wrapper::Parameters;
     use rmcp::model::ErrorCode;
@@ -1629,7 +1633,7 @@ mod tests {
                 account: AccountChoice::Default,
                 isolation: Some(Isolation::Inherit),
                 permissions: Permissions::Codex(CodexPermissions {
-                    sandbox: Some(CodexSandbox::ReadOnly),
+                    sandbox: Some(SandboxMode::ReadOnly),
                     network_access: None,
                 }),
             },

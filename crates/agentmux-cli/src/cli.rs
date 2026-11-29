@@ -15,11 +15,11 @@ use std::path::{Path, PathBuf};
 
 use std::collections::BTreeMap;
 
+use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{Billing, Delegate, Isolation, PermissionOptions, Vendor};
 use agentmux::run::{Retention, RunId, RunLabel};
 use agentmux::transcript::TurnState;
 use agentmux::vendor::claude::{ClaudePermissionMode, ClaudeTool};
-use agentmux::vendor::codex::CodexSandbox;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use color_eyre::eyre::{Result, WrapErr as _, bail};
 
@@ -296,11 +296,12 @@ pub struct PermissionArgs {
     #[arg(long, conflicts_with = "inherit_settings")]
     pub isolated: bool,
 
-    /// How much the delegate's commands may write, for `--delegate codex`.
+    /// How much the delegate's commands may write, for `--delegate codex` or `agy`.
     /// Omitted, the machine's default, or `read-only`.
-    /// `danger-full-access` is refused unless the machine allows it.
+    /// `danger-full-access` is refused unless the machine allows it, and so is any mode that
+    /// writes for agy.
     #[arg(long, value_enum)]
-    pub sandbox: Option<CodexSandbox>,
+    pub sandbox: Option<SandboxMode>,
 
     /// Whether the delegate's commands may reach the network, for `--delegate codex`.
     /// `--network-access` alone means `true`.
@@ -809,9 +810,9 @@ impl std::str::FromStr for RunIdArg {
 
 #[cfg(test)]
 mod tests {
+    use agentmux::delegate::SandboxMode;
     use agentmux::delegate::{Isolation, PermissionOptions};
     use agentmux::vendor::claude::ClaudePermissionMode;
-    use agentmux::vendor::codex::CodexSandbox;
     use clap::Parser as _;
     use googletest::prelude::*;
 
@@ -873,7 +874,7 @@ mod tests {
     #[gtest]
     fn the_permission_flags_parse() -> Result<()> {
         let codex = follow_up_options(&["--sandbox", "workspace-write", "--network-access"])?;
-        assert_that!(codex.sandbox, some(eq(CodexSandbox::WorkspaceWrite)));
+        assert_that!(codex.sandbox, some(eq(SandboxMode::WorkspaceWrite)));
         assert_that!(codex.network_access, some(eq(true)));
 
         let claude = follow_up_options(&[

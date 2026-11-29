@@ -7,12 +7,13 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{AccountChoice, Delegate, Effort, ModelId, Permissions, Vendor};
 use agentmux::quota::{AccountQuota, Observation, Origin, Refresh};
 use agentmux::run::{HookReopening, Retention, RunStatus, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher};
 use agentmux::transcript::{FailureKind, Outcome, UsageWindow};
-use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
+use agentmux::vendor::codex::CodexPermissions;
 use chrono::Utc;
 use googletest::prelude::*;
 
@@ -40,7 +41,7 @@ fn consult(events: &str) -> Result<(RunStore, RunStatus, tempfile::TempDir)> {
                 account: AccountChoice::Default,
                 isolation: None,
                 permissions: Permissions::Codex(CodexPermissions {
-                    sandbox: Some(CodexSandbox::ReadOnly),
+                    sandbox: Some(SandboxMode::ReadOnly),
                     network_access: None,
                 }),
             },

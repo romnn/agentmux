@@ -567,7 +567,7 @@ impl RunStore {
         let delegate = delegate.with_options(overrides)?.held_to_limits(&config)?;
         match delegate.permissions {
             // Isolation decides which home agy runs in, and so where its conversation is kept.
-            Permissions::Agy if delegate.isolation != ran_with => {
+            Permissions::Agy { .. } if delegate.isolation != ran_with => {
                 return Err(NotResumable::AgyIsolationChange {
                     run_id: meta.run_id.clone(),
                 }
@@ -575,7 +575,7 @@ impl RunStore {
             }
             Permissions::Claude(_)
             | Permissions::Codex(_)
-            | Permissions::Agy
+            | Permissions::Agy { .. }
             | Permissions::Pi
             | Permissions::Opencode => {}
         }
@@ -762,7 +762,7 @@ impl RunStore {
         } = Resolution::Configured(&config).resolve(&delegate, meta, &self.host_env)?;
         // An isolated agy delegate's directory is in the home this store keeps for it, named
         // without being made.
-        if let Permissions::Agy = delegate.permissions {
+        if let Permissions::Agy { .. } = delegate.permissions {
             agy::point_at_home(&mut env, isolation, Some(&self.root))?;
         }
         let config_dir = child_config_dir(delegate.vendor(), &env, &meta.cwd);
@@ -934,6 +934,7 @@ impl RunStore {
             extra_env: &meta.env,
             billing: meta.billing,
             read_dirs: &read_dirs,
+            cwd: &meta.cwd,
         };
         let auto_resume = match resolution {
             Resolution::Configured(_) => None,

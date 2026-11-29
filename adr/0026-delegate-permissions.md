@@ -20,8 +20,10 @@ translated into those and would drift from them.
 ## Decision
 
 **The controls are the CLIs' own.** `vendor::codex::CodexPermissions` carries Codex's sandbox mode
-(`CodexSandbox`) and `network_access`; `vendor::claude::ClaudePermissions` carries Claude's
-permission mode (`ClaudePermissionMode`) and its three tool lists. Whether the user's configuration
+(`delegate::SandboxMode`, which agy shares since
+[0041](0041-agy-writes-through-its-terminal-sandbox.md)) and `network_access`;
+`vendor::claude::ClaudePermissions` carries Claude's permission mode (`ClaudePermissionMode`) and
+its three tool lists. Whether the user's configuration
 loads is the existing `Isolation` choice, spelled `ignore_user_config` in configuration, on the MCP
 tools and on the command line; `inherit_settings`, `--inherit-settings` and `--isolated` remain its
 inverse spellings, and a request that spells it twice inconsistently is refused

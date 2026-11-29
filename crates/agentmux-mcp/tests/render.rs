@@ -9,12 +9,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{AccountChoice, Delegate, Effort, Isolation, ModelId, Permissions};
 use agentmux::run::{AutoResume, Retention, RunStatus, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher};
 use agentmux::transcript::{FailureKind, Outcome, UsageWindow};
 use agentmux::vendor::claude::ClaudePermissions;
-use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
+use agentmux::vendor::codex::CodexPermissions;
 use chrono::Utc;
 use googletest::prelude::*;
 
@@ -40,7 +41,7 @@ fn consult(events: &str) -> Result<(RunStore, RunStatus, tempfile::TempDir)> {
             account: AccountChoice::Default,
             isolation: None,
             permissions: Permissions::Codex(CodexPermissions {
-                sandbox: Some(CodexSandbox::ReadOnly),
+                sandbox: Some(SandboxMode::ReadOnly),
                 network_access: None,
             }),
         },
@@ -145,7 +146,7 @@ fn a_session_the_filter_keeps_refusing_is_pointed_at_a_fresh_one() -> Result<()>
                 account: AccountChoice::Default,
                 isolation: None,
                 permissions: Permissions::Codex(CodexPermissions {
-                    sandbox: Some(CodexSandbox::ReadOnly),
+                    sandbox: Some(SandboxMode::ReadOnly),
                     network_access: None,
                 }),
             },
@@ -418,7 +419,7 @@ fn a_running_consultation_hands_back_a_usable_cursor() -> Result<()> {
                 account: AccountChoice::Default,
                 isolation: None,
                 permissions: Permissions::Codex(CodexPermissions {
-                    sandbox: Some(CodexSandbox::ReadOnly),
+                    sandbox: Some(SandboxMode::ReadOnly),
                     network_access: None,
                 }),
             },
@@ -716,7 +717,7 @@ fn usage_is_broken_down_by_turn() -> Result<()> {
                 account: AccountChoice::Default,
                 isolation: None,
                 permissions: Permissions::Codex(CodexPermissions {
-                    sandbox: Some(CodexSandbox::ReadOnly),
+                    sandbox: Some(SandboxMode::ReadOnly),
                     network_access: None,
                 }),
             },
@@ -980,7 +981,7 @@ fn earlier_failures_do_not_read_as_the_newest_turns_state() -> Result<()> {
                 account: AccountChoice::Default,
                 isolation: None,
                 permissions: Permissions::Codex(CodexPermissions {
-                    sandbox: Some(CodexSandbox::ReadOnly),
+                    sandbox: Some(SandboxMode::ReadOnly),
                     network_access: None,
                 }),
             },

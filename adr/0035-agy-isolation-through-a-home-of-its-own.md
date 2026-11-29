@@ -76,6 +76,9 @@ A settings file that exists but cannot be parsed refuses the launch, rather than
 may hold; a leading byte-order mark, which agy itself reads past, is not a parse failure.
 A live probe with a permissive user file — `accept-edits`, `always-proceed`, an allow rule for the
 command and the write — confirmed that this overlay refuses both and keeps `request-review`.
+That paragraph's fixed policy is superseded by
+[0041](0041-agy-writes-through-its-terminal-sandbox.md): it is the `read_only` mode, and the owner
+can allow two that write.
 
 **One login, so at most one account.**
 An `[accounts.agy.<alias>]` table can only label the keyring login: there is at most one, it holds

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **An agy delegate can build, where the machine file allows it.** `sandbox: workspace_write`
+  runs its commands in agy's terminal sandbox, writing only the working directory, and
+  `danger_full_access` runs them unsandboxed; `[agy.limits] max_sandbox` allows them.
 - **`status` offers a follow-up only when one with the consultation's own settings would be
   accepted, and says why not otherwise,** such as a machine file that no longer loads or no longer
   allows the run's request environment; `status --json` names it in `follow_up_refused`.

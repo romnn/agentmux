@@ -26,6 +26,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{
     AccountAlias, AccountChoice, Delegate, Effort, Isolation, ModelId, Permissions,
 };
@@ -33,7 +34,7 @@ use agentmux::launch::ProcessLauncher;
 use agentmux::run::{Retention, RunError, RunId, RunStatus, RunStore, StartRequest, SteerError};
 use agentmux::transcript::Outcome;
 use agentmux::vendor::claude::{ClaudePermissionMode, ClaudePermissions, ClaudeTool};
-use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
+use agentmux::vendor::codex::CodexPermissions;
 use googletest::prelude::*;
 use serde_json::Value;
 
@@ -76,7 +77,7 @@ async fn a_live_codex_turn_is_steered_followed_up_and_cancelled() -> Result<()> 
             account: account.into(),
             isolation: Some(Isolation::Inherit),
             permissions: Permissions::Codex(CodexPermissions {
-                sandbox: Some(CodexSandbox::ReadOnly),
+                sandbox: Some(SandboxMode::ReadOnly),
                 network_access: None,
             }),
         },

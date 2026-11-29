@@ -2,11 +2,12 @@
 //! step that holds a consultation to them.
 //!
 //! `[codex.defaults]` and `[claude.defaults]` say what a consultation gets when its caller names
-//! nothing; `[codex.limits]` and `[claude.limits]` say what a caller may ask for at all.
+//! nothing; `[codex.limits]`, `[claude.limits]` and `[agy.limits]` say what a caller may ask for at
+//! all.
 //! Both are the owner's, so only a machine file may set them.
 //! Each key is one of the vendor CLI's own controls — Codex's sandbox modes and network switch,
-//! Claude's permission modes and tool lists — and whether the delegate loads the user's own
-//! configuration; agentmux adds no permission model of its own.
+//! Claude's permission modes and tool lists, the sandbox modes agentmux maps onto agy's settings —
+//! and whether the delegate loads the user's own configuration.
 //!
 //! A limit refuses; it never clamps.
 //! A request beyond one is refused before anything is written, naming the limit and the file, so
@@ -23,17 +24,24 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use strum::VariantArray as _;
 
+use crate::delegate::SandboxMode;
 use crate::delegate::{Isolation, Vendor};
 use crate::vendor::claude::{ClaudePermissionMode, ClaudePermissions, ClaudeTool};
-use crate::vendor::codex::{CodexPermissions, CodexSandbox};
+use crate::vendor::codex::CodexPermissions;
 
 use super::{Account, AccountAlias, ConfigError};
+
+/// The most an agy delegate may write when the machine file sets no `agy.limits.max_sandbox`.
+///
+/// Read-only, unlike Codex's: agy's write modes rest on settings agentmux pins rather than on a
+/// sandbox agy keeps itself, so the owner opts in to them.
+pub const BUILT_IN_MAX_AGY_SANDBOX: SandboxMode = SandboxMode::ReadOnly;
 
 /// The most a Codex delegate may write when the machine file sets no `codex.limits.max_sandbox`.
 ///
 /// Full access lifts the sandbox and its network restriction together, which is the owner's to
 /// allow, never a caller's.
-pub const BUILT_IN_MAX_SANDBOX: CodexSandbox = CodexSandbox::WorkspaceWrite;
+pub const BUILT_IN_MAX_SANDBOX: SandboxMode = SandboxMode::WorkspaceWrite;
 
 /// The oldest codex release whose `exec` is known to honour a permission profile defined and
 /// selected with `-c`, as `(major, minor, patch)`.
@@ -47,19 +55,21 @@ pub const PERMISSION_PROFILE_MIN_CODEX: (u64, u64, u64) = (0, 162, 1);
 /// cannot see the machine file and will retry from this text alone.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PermissionRefusal {
-    /// The sandbox mode exceeds `codex.limits.max_sandbox`.
+    /// The sandbox mode exceeds the vendor's `max_sandbox`.
     #[error(
-        "Cannot launch codex: sandbox=\"{}\" exceeds codex.limits.max_sandbox=\"{}\" {set_by}. \
-         Request {}. Only the owner can raise this limit.",
+        "Cannot launch {vendor}: sandbox=\"{}\" exceeds {vendor}.limits.max_sandbox=\"{}\" \
+         {set_by}. Request {}. Only the owner can raise this limit.",
         requested.config_name(),
         limit.config_name(),
         sandboxes_within(*limit)
     )]
     SandboxBeyondLimit {
+        /// The vendor whose limit it is.
+        vendor: Vendor,
         /// The mode asked for.
-        requested: CodexSandbox,
+        requested: SandboxMode,
         /// The most the limit allows.
-        limit: CodexSandbox,
+        limit: SandboxMode,
         /// Where the limit was set.
         set_by: LimitSource,
     },
@@ -78,7 +88,7 @@ pub enum PermissionRefusal {
         "Cannot launch codex: sandbox=\"danger_full_access\" gives commands unrestricted network, \
          which codex.limits.allow_network=false {set_by} forbids. Request {}. Only the owner can \
          change this limit.",
-        sandboxes_within(CodexSandbox::WorkspaceWrite)
+        sandboxes_within(SandboxMode::WorkspaceWrite)
     )]
     FullAccessNetworkForbidden {
         /// Where the limit was set.
@@ -187,8 +197,8 @@ fn describe_version(version: Option<&str>) -> String {
 }
 
 /// Every sandbox mode up to `limit`, most permissive first, as a refusal offers them.
-fn sandboxes_within(limit: CodexSandbox) -> String {
-    let allowed: Vec<String> = CodexSandbox::VARIANTS
+fn sandboxes_within(limit: SandboxMode) -> String {
+    let allowed: Vec<String> = SandboxMode::VARIANTS
         .iter()
         .rev()
         .filter(|sandbox| **sandbox <= limit)
@@ -225,7 +235,7 @@ pub struct CodexDefaults {
     pub ignore_user_config: Option<bool>,
     /// The sandbox mode; `read_only` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sandbox: Option<CodexSandbox>,
+    pub sandbox: Option<SandboxMode>,
     /// Whether commands may reach the network; left to Codex when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_access: Option<bool>,
@@ -239,7 +249,7 @@ pub struct CodexLimits {
     pub allow_user_config: Option<bool>,
     /// The most a delegate may write; [`BUILT_IN_MAX_SANDBOX`] when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_sandbox: Option<CodexSandbox>,
+    pub max_sandbox: Option<SandboxMode>,
     /// Whether a delegate's commands may reach the network; `true` when unset.
     ///
     /// `false` also switches the network off explicitly for a consultation that did not choose,
@@ -249,9 +259,7 @@ pub struct CodexLimits {
 }
 
 /// `[agy]` in a machine file: whether an agy consultation loads the user's configuration by
-/// default, and whether it may.
-///
-/// agy's permissions are fixed, so isolation is all its tables hold.
+/// default and whether it may, and the most its commands may write.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgyPolicy {
     /// What a consultation gets when its caller names nothing.
@@ -276,6 +284,39 @@ pub struct AgyLimits {
     /// Whether a delegate may run in the user's own home; `true` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_user_config: Option<bool>,
+    /// The most a delegate may write; [`BUILT_IN_MAX_AGY_SANDBOX`] when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_sandbox: Option<SandboxMode>,
+}
+
+impl AgyPolicy {
+    /// The most a delegate may write.
+    #[must_use]
+    pub fn max_sandbox(&self) -> SandboxMode {
+        self.limits.max_sandbox.unwrap_or(BUILT_IN_MAX_AGY_SANDBOX)
+    }
+
+    /// Whether the limits let a delegate run under `sandbox`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PermissionRefusal::SandboxBeyondLimit`] when `sandbox` exceeds `max_sandbox`.
+    pub fn hold(
+        &self,
+        sandbox: SandboxMode,
+        machine_file: Option<&Path>,
+    ) -> Result<(), PermissionRefusal> {
+        let limit = self.max_sandbox();
+        if sandbox > limit {
+            return Err(PermissionRefusal::SandboxBeyondLimit {
+                vendor: Vendor::Agy,
+                requested: sandbox,
+                limit,
+                set_by: LimitSource::of(self.limits.max_sandbox.is_some(), machine_file),
+            });
+        }
+        Ok(())
+    }
 }
 
 /// `[claude]` in a machine file: what a Claude consultation gets by default, and may ask for.
@@ -324,7 +365,7 @@ pub struct ClaudeLimits {
 impl CodexLimits {
     /// The most a delegate may write.
     #[must_use]
-    pub fn max_sandbox(&self) -> CodexSandbox {
+    pub fn max_sandbox(&self) -> SandboxMode {
         self.max_sandbox.unwrap_or(BUILT_IN_MAX_SANDBOX)
     }
 
@@ -389,6 +430,7 @@ impl CodexPolicy {
         let limit = self.limits.max_sandbox();
         if sandbox > limit {
             return Err(PermissionRefusal::SandboxBeyondLimit {
+                vendor: Vendor::Codex,
                 requested: sandbox,
                 limit,
                 set_by: LimitSource::of(self.limits.max_sandbox.is_some(), machine_file),
@@ -402,10 +444,10 @@ impl CodexPolicy {
                     set_by: network_limit(),
                 });
             }
-            (CodexSandbox::DangerFullAccess, Some(false)) => {
+            (SandboxMode::DangerFullAccess, Some(false)) => {
                 return Err(PermissionRefusal::FullAccessCannotDenyNetwork);
             }
-            (CodexSandbox::DangerFullAccess, None) if !allows_network => {
+            (SandboxMode::DangerFullAccess, None) if !allows_network => {
                 return Err(PermissionRefusal::FullAccessNetworkForbidden {
                     set_by: network_limit(),
                 });

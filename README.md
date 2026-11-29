@@ -556,14 +556,17 @@ disallowed_tools = ["Bash(git push *)"]
 
 [claude.limits]
 allowed_permission_modes = ["plan", "default", "acceptEdits", "dontAsk", "auto"]
+
+[agy.limits]
+max_sandbox = "workspace_write"  # unset: agy only reads
 ```
 
 Callers choose within those limits: `ignore_user_config`, `sandbox` and `network_access` for
-Codex, and `ignore_user_config`, `permission_mode`, `tools`, `allowed_tools` and
-`disallowed_tools` for Claude, as MCP parameters on `start` and `ask` or as `--ignore-user-config`,
-`--sandbox`, `--network-access`, `--permission-mode`, `--tools`, `--allowed-tools` and
-`--disallowed-tools`. A request beyond a limit is refused before anything is launched, naming the
-limit and the file, and never lowered to fit:
+Codex, `ignore_user_config`, `permission_mode`, `tools`, `allowed_tools` and `disallowed_tools`
+for Claude, and `ignore_user_config` and `sandbox` for agy, as MCP parameters on `start` and `ask`
+or as `--ignore-user-config`, `--sandbox`, `--network-access`, `--permission-mode`, `--tools`,
+`--allowed-tools` and `--disallowed-tools`. A request beyond a limit is refused before anything is
+launched, naming the limit and the file, and never lowered to fit:
 
 ```text
 Cannot launch codex: sandbox="danger_full_access" exceeds codex.limits.max_sandbox="workspace_write"
@@ -573,10 +576,10 @@ the owner can raise this limit.
 
 With no file, every vendor loads the user's configuration, Codex runs read-only with its network
 left to Codex's own configuration, and Claude runs in plan mode with the read-only tool list.
-`danger_full_access` and `bypassPermissions` can be asked for only when the machine file allows
-them, and a default its own limits refuse fails the load. `allow_network = false` also switches the
-network off for a consultation that did not choose, so the user's configuration cannot switch it
-on. Every limit is the machine file's alone; `agentmux accounts`, `quota` and the MCP server's
+`danger_full_access` and `bypassPermissions`, and any agy mode that writes, can be asked for only
+when the machine file allows them, and a default its own limits refuse fails the load.
+`allow_network = false` also switches the network off for a consultation that did not choose, so
+the user's configuration cannot switch it on. Every limit is the machine file's alone; `agentmux accounts`, `quota` and the MCP server's
 instructions list each vendor's defaults and limits.
 
 The transcript header names what a consultation started with, as `sandbox=read-only+network`, and
@@ -654,7 +657,8 @@ guarded by the variable alone.
 `--delegate agy` reaches Gemini models, and the others Google's subscription offers, through the
 Antigravity CLI, which is what a Google AI Pro or Ultra subscription runs on; `agy models` lists
 them. It differs from the other two in five ways; how it is isolated and how its permissions are
-pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md):
+pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
+[ADR 0041](adr/0041-agy-writes-through-its-terminal-sandbox.md):
 
 - **It always runs the project's own tooling.** agy runs the hooks, MCP servers and plugins of the
   project's `.agents` directory in both modes: agy 1.5.18 loads them from any directory it can
@@ -668,14 +672,30 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md):
   decides what is billed. A follow-up cannot change which of the two a consultation runs in,
   because its conversation is kept in that home. `[agy.defaults] ignore_user_config` and
   `[agy.limits] allow_user_config` work as they do for the other vendors.
-- **Its permissions are fixed.** Every launch passes `--settings` with agy's default execution mode,
-  the `request-review` tool preset, which headless agy turns into a denial, deny rules for
-  commands, file writes, MCP calls, browser actions and downloads, which win over any rule allowing
-  them, and `useG1Credits: false`, so a model whose quota is used up stops rather than spending AI
-  credits. Reading files is allowed, and fetching a URL asks, which headless agy denies.
+- **Its permissions are pinned per `sandbox` mode.** Every launch passes `--settings`, with deny
+  rules for MCP calls, browser actions and downloads, which win over any rule allowing them, and
+  `useG1Credits: false`, so a model whose quota is used up stops rather than spending AI credits.
+  `read_only`, the default, also denies every command and file write; reading files is allowed,
+  and fetching a URL asks, which headless agy denies. The two modes that write need the owner to
+  raise `[agy.limits] max_sandbox`, which is `read_only` unless set:
+  - `workspace_write` runs commands in agy's terminal sandbox (`--sandbox`, `accept-edits`,
+    `proceed-in-sandbox`), and a command asking to leave the sandbox is refused. agy documents
+    its own temporary and build-cache directories as writable there too; probed on Linux, the
+    working directory was writable, while `.git`, the home and `/tmp` were read-only and other
+    directories were not there. agy's own file tools may write the working directory, and not
+    its `.git`. Where the sandbox cannot start, every command is refused: where AppArmor
+    restricts unprivileged user namespaces, as Ubuntu does by default, it needs a profile granting
+    agy's binary `userns`. The sandbox hides your home, so building
+    with `cargo` needs `ignore_user_config: false`, and tools under hidden paths such as mise's
+    shims are not found. A hard link already in the working directory still writes through to its
+    target, and the project's own tooling still runs.
+  - `danger_full_access` runs every command outside any sandbox, even one your settings switch
+    on, so a command may write anywhere you can, agentmux's state directory included; agy's own
+    file tools still write only the working directory.
+
   `--settings` replaces your whole `permissions` table, so a delegate in your own home carries over
   the `deny` and `ask` rules of your `~/.gemini/antigravity-cli/settings.json`, and not its `allow`
-  rules; a file there that cannot be parsed refuses the launch. agy takes none of the `sandbox`,
+  rules; a file there that cannot be parsed refuses the launch. agy takes none of the
   `network_access`, `permission_mode` or tool-list options.
 - **One login, so at most one account.** agy keeps its login in the operating system's keyring,
   and reads no directory or credential an account could name. An `[accounts.agy.<alias>]` table

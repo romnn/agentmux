@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use agentmux::appserver::DriverPlan;
 use agentmux::config::{Account, Config, Defaults, Secret};
+use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{
     AccountAlias, AccountChoice, Billing, Delegate, DelegateError, Effort, Invocation, Isolation,
     ModelId, Permissions, SessionRef, TurnPlan, Vendor,
@@ -17,7 +18,7 @@ use agentmux::delegate::{
 use agentmux::run::{Retention, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher};
 use agentmux::vendor::claude::ClaudePermissions;
-use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
+use agentmux::vendor::codex::CodexPermissions;
 use googletest::prelude::*;
 
 fn model(id: &str) -> Result<ModelId> {
@@ -54,7 +55,7 @@ fn every_delegate() -> Result<Vec<Delegate>> {
             account: AccountChoice::Default,
             isolation: Some(Isolation::Isolated),
             permissions: Permissions::Codex(CodexPermissions {
-                sandbox: Some(CodexSandbox::ReadOnly),
+                sandbox: Some(SandboxMode::ReadOnly),
                 network_access: None,
             }),
         },
@@ -64,7 +65,7 @@ fn every_delegate() -> Result<Vec<Delegate>> {
             account: AccountChoice::Default,
             isolation: Some(Isolation::Isolated),
             permissions: Permissions::Codex(CodexPermissions {
-                sandbox: Some(CodexSandbox::WorkspaceWrite),
+                sandbox: Some(SandboxMode::WorkspaceWrite),
                 network_access: None,
             }),
         },
@@ -73,7 +74,9 @@ fn every_delegate() -> Result<Vec<Delegate>> {
             effort: Some(effort("low")?),
             account: AccountChoice::Default,
             isolation: Some(Isolation::Inherit),
-            permissions: Permissions::Agy,
+            permissions: Permissions::Agy {
+                sandbox: SandboxMode::ReadOnly,
+            },
         },
         Delegate {
             model: model("ollama/qwen3.6:27b-64k")?,
@@ -141,6 +144,7 @@ fn build_with(
         extra_env: &BTreeMap::new(),
         billing: None,
         read_dirs: &[],
+        cwd: Path::new("/work/project"),
     };
     delegate
         .invocation(&plan, &host_session_env(), config)
@@ -461,6 +465,7 @@ fn an_unknown_alias_lists_the_configured_ones() -> Result<()> {
         extra_env: &BTreeMap::new(),
         billing: None,
         read_dirs: &[],
+        cwd: Path::new("/work/project"),
     };
 
     let error = Delegate {
@@ -505,6 +510,7 @@ fn a_recorded_default_that_is_not_defined_names_the_file_that_chose_it() -> Resu
         extra_env: &BTreeMap::new(),
         billing: None,
         read_dirs: &[],
+        cwd: Path::new("/work/project"),
     };
 
     let error = Delegate {
@@ -540,6 +546,7 @@ fn an_account_directory_that_is_missing_is_refused_before_launch() -> Result<()>
         extra_env: &BTreeMap::new(),
         billing: None,
         read_dirs: &[],
+        cwd: Path::new("/work/project"),
     };
 
     let error = Delegate {
@@ -586,6 +593,7 @@ fn an_account_can_supply_credentials_instead_of_a_directory() -> Result<()> {
         extra_env: &BTreeMap::new(),
         billing: None,
         read_dirs: &[],
+        cwd: Path::new("/work/project"),
     };
     let mut host = host_session_env();
     host.insert("LOCAL_TOKEN".to_owned(), "not-a-real-key".to_owned());
@@ -596,7 +604,7 @@ fn an_account_can_supply_credentials_instead_of_a_directory() -> Result<()> {
         account: AccountChoice::Named(AccountAlias::parse("local").or_fail()?),
         isolation: None,
         permissions: Permissions::Codex(CodexPermissions {
-            sandbox: Some(CodexSandbox::ReadOnly),
+            sandbox: Some(SandboxMode::ReadOnly),
             network_access: None,
         }),
     }
@@ -628,7 +636,7 @@ fn a_codex_resume_passes_its_sandbox_as_config_not_as_a_flag() -> Result<()> {
         account: AccountChoice::Default,
         isolation: None,
         permissions: Permissions::Codex(CodexPermissions {
-            sandbox: Some(CodexSandbox::ReadOnly),
+            sandbox: Some(SandboxMode::ReadOnly),
             network_access: None,
         }),
     };
@@ -774,6 +782,7 @@ fn a_request_may_not_set_anything_that_redirects_the_consultation() -> Result<()
             extra_env: &requested,
             billing: None,
             read_dirs: &[],
+            cwd: Path::new("/work/project"),
         };
         let result = Delegate {
             model: model("claude-opus-5")?,
@@ -811,6 +820,7 @@ fn a_request_environment_reaches_the_delegate_when_listed() -> Result<()> {
         extra_env: &requested,
         billing: None,
         read_dirs: &[],
+        cwd: Path::new("/work/project"),
     };
 
     let invocation = Delegate {
@@ -848,6 +858,7 @@ fn a_request_value_with_a_nul_byte_is_refused_as_an_argument() -> Result<()> {
         extra_env: &requested,
         billing: None,
         read_dirs: &[],
+        cwd: Path::new("/work/project"),
     };
 
     let error = Delegate {
@@ -945,6 +956,7 @@ fn the_machine_account_and_request_layers_apply_in_that_order() -> Result<()> {
         extra_env: &requested,
         billing: None,
         read_dirs: &[],
+        cwd: Path::new("/work/project"),
     };
 
     let invocation = Delegate {
@@ -1038,6 +1050,7 @@ fn a_default_that_cannot_be_resolved_names_the_file_that_selected_it() -> Result
         extra_env: &BTreeMap::new(),
         billing: None,
         read_dirs: &[],
+        cwd: Path::new("/work/project"),
     };
 
     let error = Delegate {
@@ -1137,7 +1150,7 @@ fn a_codex_delegate_can_inherit_its_account_configuration() -> Result<()> {
         account: AccountChoice::Default,
         isolation,
         permissions: Permissions::Codex(CodexPermissions {
-            sandbox: Some(CodexSandbox::ReadOnly),
+            sandbox: Some(SandboxMode::ReadOnly),
             network_access: None,
         }),
     };
@@ -1282,6 +1295,7 @@ fn a_project_selected_account_does_not_widen_request_env() -> Result<()> {
         extra_env: &requested,
         billing: None,
         read_dirs: &[],
+        cwd: Path::new("/work/project"),
     };
     let delegate = Delegate {
         model: model("claude-opus-5")?,
@@ -1323,6 +1337,7 @@ fn build_invocation_with_request_env(
         extra_env: &requested,
         billing: None,
         read_dirs: &[],
+        cwd: Path::new("/work/project"),
     };
     delegate.invocation(&plan, &host_session_env(), config)
 }
@@ -1356,7 +1371,7 @@ fn delegate_on_account(vendor: Vendor, alias: &str) -> Result<Delegate> {
             account,
             isolation: None,
             permissions: Permissions::Codex(CodexPermissions {
-                sandbox: Some(CodexSandbox::ReadOnly),
+                sandbox: Some(SandboxMode::ReadOnly),
                 network_access: None,
             }),
         },
@@ -1365,7 +1380,9 @@ fn delegate_on_account(vendor: Vendor, alias: &str) -> Result<Delegate> {
             effort: None,
             account,
             isolation: None,
-            permissions: Permissions::Agy,
+            permissions: Permissions::Agy {
+                sandbox: SandboxMode::ReadOnly,
+            },
         },
         Vendor::Pi => Delegate {
             model: model("ollama/qwen3.6:27b-64k")?,
@@ -1451,13 +1468,16 @@ fn an_agy_delegate_withholds_cloud_credentials_the_machine_layer_forwarded() -> 
         extra_env: &BTreeMap::new(),
         billing: None,
         read_dirs: &[],
+        cwd: Path::new("/work/project"),
     };
     let delegate = Delegate {
         model: model("gemini-3.8-flash-low")?,
         effort: None,
         account: AccountChoice::CliLogin,
         isolation: Some(Isolation::Inherit),
-        permissions: Permissions::Agy,
+        permissions: Permissions::Agy {
+            sandbox: SandboxMode::ReadOnly,
+        },
     };
     let invocation = delegate.invocation(&plan, &host, &config).or_fail()?;
     for name in names {
@@ -1479,13 +1499,16 @@ fn an_isolated_agy_delegate_needs_a_run_store() -> Result<()> {
         extra_env: &requested,
         billing: None,
         read_dirs: &[],
+        cwd: Path::new("/work/project"),
     };
     let delegate = Delegate {
         model: model("gemini-3.8-flash-low")?,
         effort: None,
         account: AccountChoice::Default,
         isolation: Some(Isolation::Isolated),
-        permissions: Permissions::Agy,
+        permissions: Permissions::Agy {
+            sandbox: SandboxMode::ReadOnly,
+        },
     };
     assert_that!(
         delegate.invocation(&plan, &host_session_env(), &Config::default()),
@@ -1614,6 +1637,7 @@ fn request_env_cannot_smuggle_a_key_into_a_subscription_delegate() -> Result<()>
         extra_env: &requested,
         billing: None,
         read_dirs: &[],
+        cwd: Path::new("/work/project"),
     };
     let api_invocation = delegate_on_account(Vendor::Codex, "metered")?
         .invocation(&plan, &host, &config)
@@ -1763,7 +1787,7 @@ fn only_an_inheriting_codex_delegate_runs_over_the_app_server() -> Result<()> {
         ]
     );
     assert_that!(settings.model.as_str(), eq("gpt-6-astra"));
-    assert_that!(settings.sandbox, eq(CodexSandbox::ReadOnly));
+    assert_that!(settings.sandbox, eq(SandboxMode::ReadOnly));
     Ok(())
 }
 
@@ -1782,6 +1806,7 @@ fn build_invocation_with_billing(
         extra_env: &requested,
         billing,
         read_dirs: &[],
+        cwd: Path::new("/work/project"),
     };
     delegate.invocation(&plan, &host_session_env(), config)
 }
@@ -1877,6 +1902,11 @@ struct AgyMachine {
     home: tempfile::TempDir,
 }
 
+/// The directory an agy turn of an [`AgyMachine`] runs in, absolute on every platform.
+fn agy_workspace(machine: &AgyMachine) -> std::path::PathBuf {
+    machine.home.path().join("project")
+}
+
 impl AgyMachine {
     fn new() -> Result<Self> {
         Ok(Self {
@@ -1891,10 +1921,12 @@ impl AgyMachine {
         std::fs::write(dir.join("settings.json"), text).or_fail()
     }
 
-    /// The launch of an agy turn on the CLI's login, run under `isolation`.
+    /// The launch of an agy turn on the CLI's login, run under `isolation` and `sandbox`, on a
+    /// machine whose limits allow every sandbox mode.
     fn launch_with(
         &self,
         isolation: Isolation,
+        sandbox: SandboxMode,
         resume: Option<&SessionRef>,
         read_dirs: &[std::path::PathBuf],
     ) -> Result<std::result::Result<Invocation, DelegateError>> {
@@ -1907,15 +1939,18 @@ impl AgyMachine {
             extra_env: &BTreeMap::new(),
             billing: None,
             read_dirs,
+            cwd: &agy_workspace(self),
         };
         let delegate = Delegate {
             model: model("gemini-3.8-flash-low")?,
             effort: None,
             account: AccountChoice::CliLogin,
             isolation: Some(isolation),
-            permissions: Permissions::Agy,
+            permissions: Permissions::Agy { sandbox },
         };
-        Ok(delegate.invocation(&plan, &env, &Config::default()))
+        let mut config = Config::default();
+        config.agy.limits.max_sandbox = Some(SandboxMode::DangerFullAccess);
+        Ok(delegate.invocation(&plan, &env, &config))
     }
 
     /// The same, for a first turn.
@@ -1923,7 +1958,7 @@ impl AgyMachine {
         &self,
         isolation: Isolation,
     ) -> Result<std::result::Result<Invocation, DelegateError>> {
-        self.launch_with(isolation, None, &[])
+        self.launch_with(isolation, SandboxMode::ReadOnly, None, &[])
     }
 }
 
@@ -2009,6 +2044,7 @@ fn an_agy_follow_up_names_its_conversation_and_its_read_dirs() -> Result<()> {
     let invocation = machine
         .launch_with(
             Isolation::Inherit,
+            SandboxMode::ReadOnly,
             Some(&session),
             std::slice::from_ref(&read_dir),
         )?
@@ -2017,6 +2053,110 @@ fn an_agy_follow_up_names_its_conversation_and_its_read_dirs() -> Result<()> {
     let args = invocation.args();
     assert_that!(has_pair(args, "--conversation", session.as_str()), eq(true));
     assert_that!(has_pair(args, "--add-dir", "/state/runs/r0"), eq(true));
+    Ok(())
+}
+
+/// An agy delegate allowed to build runs its commands in agy's terminal sandbox, under the mode
+/// that mounts the working directory writable and denies a command leaving the sandbox; agy's own
+/// file tools write only the working directory, never its `.git`; and a directory it must read is
+/// granted by rule, since `--add-dir` would make it writable in the sandbox.
+#[gtest]
+fn an_agy_delegate_that_may_build_writes_only_its_working_directory() -> Result<()> {
+    let machine = AgyMachine::new()?;
+    machine.user_settings(PERMISSIVE_AGY_SETTINGS)?;
+    let workspace = agy_workspace(&machine).display().to_string();
+    let read_dir = machine.home.path().join("runs").join("r0");
+    let invocation = machine
+        .launch_with(
+            Isolation::Inherit,
+            SandboxMode::WorkspaceWrite,
+            None,
+            std::slice::from_ref(&read_dir),
+        )?
+        .or_fail()?;
+
+    let args = invocation.args();
+    assert_that!(args, contains(eq("--sandbox")));
+    assert_that!(args, not(contains(eq("--add-dir"))));
+    assert_that!(
+        agy_settings(args)?,
+        eq(&serde_json::json!({
+            "agentMode": "accept-edits",
+            "toolPermission": "proceed-in-sandbox",
+            "allowNonWorkspaceAccess": false,
+            "permissions": {
+                "allow": [
+                    format!("write_file({workspace}/)"),
+                    format!("read_file({}/)", read_dir.display()),
+                ],
+                "deny": [
+                    "mcp(*)",
+                    "execute_url(*)",
+                    "download_url(*)",
+                    format!("write_file({workspace}/.git/)"),
+                    "read_file(/work/project/barred.txt)",
+                ],
+                "ask": ["read_url(*)"],
+            },
+            "useG1Credits": false,
+        }))
+    );
+    Ok(())
+}
+
+/// An agy delegate given full access runs every command outside any sandbox, even one the user's
+/// own settings switch on, while agy's own file tools still write only the working directory.
+#[gtest]
+fn an_agy_delegate_with_full_access_runs_every_command_unsandboxed() -> Result<()> {
+    let machine = AgyMachine::new()?;
+    machine.user_settings(r#"{"enableTerminalSandbox": true}"#)?;
+    let workspace = agy_workspace(&machine).display().to_string();
+    let invocation = machine
+        .launch_with(Isolation::Inherit, SandboxMode::DangerFullAccess, None, &[])?
+        .or_fail()?;
+
+    let args = invocation.args();
+    assert_that!(args, not(contains(eq("--sandbox"))));
+    let settings = agy_settings(args)?;
+    assert_that!(
+        settings["toolPermission"],
+        eq(&serde_json::json!("request-review"))
+    );
+    assert_that!(
+        settings["enableTerminalSandbox"],
+        eq(&serde_json::json!(false))
+    );
+    assert_that!(
+        settings["permissions"]["allow"],
+        eq(&serde_json::json!([
+            format!("write_file({workspace}/)"),
+            "command(*)"
+        ]))
+    );
+    Ok(())
+}
+
+/// A path agy's rules cannot name refuses a delegate that may write, rather than granting
+/// whatever agy would read the rule as: one with a character the rule syntax gives a meaning, and
+/// a relative one, which agy would read below its workspace root.
+#[gtest]
+fn an_agy_delegate_that_may_write_refuses_a_path_its_rules_cannot_name() -> Result<()> {
+    let machine = AgyMachine::new()?;
+    let unnameable = machine.home.path().join("r0)");
+    for read_dir in [unnameable, std::path::PathBuf::from("runs").join("r0")] {
+        let launched = machine.launch_with(
+            Isolation::Inherit,
+            SandboxMode::WorkspaceWrite,
+            None,
+            std::slice::from_ref(&read_dir),
+        )?;
+        assert_that!(
+            launched,
+            err(matches_pattern!(DelegateError::AgyPathUnnameable {
+                path: eq(&read_dir)
+            }))
+        );
+    }
     Ok(())
 }
 

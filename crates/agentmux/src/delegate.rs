@@ -42,7 +42,7 @@ use crate::run::layout::TurnDir;
 use crate::vendor::claude::{
     self, ClaudePermissionMode, ClaudePermissions, ClaudeTool, claude_args,
 };
-use crate::vendor::codex::{self, CodexPermissions, CodexSandbox, codex_args};
+use crate::vendor::codex::{self, CodexPermissions, codex_args};
 use crate::vendor::{agy, opencode, pi};
 
 /// A delegate argument that could not be used.
@@ -64,16 +64,11 @@ pub enum DelegateError {
     #[error("cannot build the delegate environment: {0}")]
     Environment(String),
 
-    /// An option that belongs to one vendor was given for the other.
-    #[error(
-        "`{option}` belongs to the {owner} delegate, which is the only one that has it; drop it \
-         for a {vendor} consultation"
-    )]
+    /// An option the asked-for vendor does not have was given.
+    #[error("`{option}` is not an option of the {vendor} delegate; drop it")]
     NotForVendor {
         /// The option that was set.
         option: &'static str,
-        /// The vendor it belongs to.
-        owner: Vendor,
         /// The vendor that was asked for.
         vendor: Vendor,
     },
@@ -174,6 +169,18 @@ pub enum DelegateError {
         path: PathBuf,
         /// Why it could not be read or parsed.
         reason: String,
+    },
+
+    /// An agy delegate that may write was asked to run in, or read, a path agy's permission rules
+    /// cannot name.
+    #[error(
+        "cannot launch agy: an agy delegate that may write is granted {path} by a permission rule, \
+         and agy's rules cannot name a path that is relative, holds `(`, `)` or `*`, or is not \
+         UTF-8. Run it from another directory, or with sandbox=\"read_only\"."
+    )]
+    AgyPathUnnameable {
+        /// The path.
+        path: PathBuf,
     },
 
     /// A pi delegate was asked to skip the user's configuration, which pi cannot do.
@@ -584,7 +591,7 @@ pub struct PermissionOptions {
     /// Whether to skip the user's own configuration; see [`Isolation::from_spellings`].
     pub isolation: Option<Isolation>,
     /// The Codex sandbox mode.
-    pub sandbox: Option<CodexSandbox>,
+    pub sandbox: Option<SandboxMode>,
     /// Whether a Codex delegate's commands may reach the network.
     pub network_access: Option<bool>,
     /// The Claude permission mode.
@@ -598,45 +605,30 @@ pub struct PermissionOptions {
 }
 
 impl PermissionOptions {
-    /// The first option set that belongs to another vendor than `vendor`, by the name a caller
-    /// spells it, with the vendor it belongs to.
-    fn first_foreign(&self, vendor: Vendor) -> Option<(&'static str, Vendor)> {
+    /// The first option set that `vendor` does not have, by the name a caller spells it.
+    fn first_foreign(&self, vendor: Vendor) -> Option<&'static str> {
+        let codex: &[Vendor] = &[Vendor::Codex];
+        let claude: &[Vendor] = &[Vendor::Claude];
         [
-            ("sandbox", self.sandbox.is_some(), Vendor::Codex),
             (
-                "network_access",
-                self.network_access.is_some(),
-                Vendor::Codex,
+                "sandbox",
+                self.sandbox.is_some(),
+                &[Vendor::Codex, Vendor::Agy][..],
             ),
-            (
-                "permission_mode",
-                self.permission_mode.is_some(),
-                Vendor::Claude,
-            ),
-            ("tools", self.tools.is_some(), Vendor::Claude),
-            (
-                "allowed_tools",
-                self.allowed_tools.is_some(),
-                Vendor::Claude,
-            ),
-            (
-                "disallowed_tools",
-                self.disallowed_tools.is_some(),
-                Vendor::Claude,
-            ),
+            ("network_access", self.network_access.is_some(), codex),
+            ("permission_mode", self.permission_mode.is_some(), claude),
+            ("tools", self.tools.is_some(), claude),
+            ("allowed_tools", self.allowed_tools.is_some(), claude),
+            ("disallowed_tools", self.disallowed_tools.is_some(), claude),
         ]
         .into_iter()
-        .find_map(|(option, set, owner)| (set && owner != vendor).then_some((option, owner)))
+        .find_map(|(option, set, owners)| (set && !owners.contains(&vendor)).then_some(option))
     }
 
     /// Refuse an option that belongs to another vendor.
     fn refuse_foreign(&self, vendor: Vendor) -> Result<(), DelegateError> {
         match self.first_foreign(vendor) {
-            Some((option, owner)) => Err(DelegateError::NotForVendor {
-                option,
-                owner,
-                vendor,
-            }),
+            Some(option) => Err(DelegateError::NotForVendor { option, vendor }),
             None => Ok(()),
         }
     }
@@ -651,7 +643,9 @@ impl PermissionOptions {
         Ok(match vendor {
             Vendor::Claude => Permissions::Claude(self.claude()),
             Vendor::Codex => Permissions::Codex(self.codex()),
-            Vendor::Agy => Permissions::Agy,
+            Vendor::Agy => Permissions::Agy {
+                sandbox: self.sandbox.unwrap_or_default(),
+            },
             Vendor::Pi => Permissions::Pi,
             Vendor::Opencode => Permissions::Opencode,
         })
@@ -726,14 +720,76 @@ impl std::fmt::Display for Billing {
     }
 }
 
+/// How much of the filesystem a delegate's commands may write, for the CLIs that sandbox them:
+/// Codex, and agy.
+///
+/// A consultation is a second opinion, so `ReadOnly` is the default.
+/// `WorkspaceWrite` exists because a delegate asked to produce a large artefact cannot deliver it
+/// through a read-only sandbox — a read-only delegate told to write its report to a path completes
+/// the work, fails the write, and reports the failure instead of the findings — and because a
+/// delegate may be asked to build.
+/// `DangerFullAccess` lifts the sandbox altogether; a launch may ask for it only when the machine
+/// file raises the vendor's `max_sandbox` to it.
+/// What each mode lets a vendor do is that vendor's: see `vendor::codex::codex_args` and
+/// `vendor::agy`.
+///
+/// Ordered from least to most access, which is the order `max_sandbox` compares in.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    VariantArray,
+)]
+#[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxMode {
+    /// Commands may read files and write none.
+    #[default]
+    ReadOnly,
+    /// Commands may also write inside the working directory, and for Codex the roots it adds to
+    /// it, such as its temporary directories.
+    WorkspaceWrite,
+    /// No sandbox at all: commands may write anywhere and reach any network.
+    DangerFullAccess,
+}
+
+impl SandboxMode {
+    /// The value Codex uses for this mode, both as `--sandbox` and as `sandbox_mode`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::WorkspaceWrite => "workspace-write",
+            Self::DangerFullAccess => "danger-full-access",
+        }
+    }
+
+    /// The name agentmux's configuration, its MCP tools and its refusals use for this mode.
+    #[must_use]
+    pub fn config_name(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::WorkspaceWrite => "workspace_write",
+            Self::DangerFullAccess => "danger_full_access",
+        }
+    }
+}
+
 /// What a delegate may do, which is particular to its CLI: each variant is a vendor, carrying
 /// that vendor's own permissions.
 ///
 /// It is also where the roster of vendors is spelled, once: [`Vendor`] is derived from it, and
 /// `Vendor::VARIANTS` is what `quota`, `accounts` and the server's roster fan out over, so a
 /// vendor cannot be added here and left out there.
-/// agy, pi and opencode have no permission options: every launch runs under the fixed policy
-/// their modules describe.
+/// pi and opencode have no permission options: every launch runs under the fixed policy their
+/// modules describe.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, strum::EnumDiscriminants)]
 #[serde(tag = "vendor", rename_all = "snake_case")]
 #[strum_discriminants(
@@ -753,7 +809,12 @@ pub enum Permissions {
     /// The `codex` CLI from `OpenAI`.
     Codex(CodexPermissions),
     /// Google's Antigravity CLI, `agy`.
-    Agy,
+    Agy {
+        /// What its commands may write, which `vendor::agy` maps onto agy's own settings;
+        /// read-only in a record from before it was kept.
+        #[serde(default)]
+        sandbox: SandboxMode,
+    },
     /// The pi coding agent, `pi`, which reaches the providers its own configuration names.
     Pi,
     /// The `opencode` CLI, which reaches the providers it finds without the user's
@@ -1033,7 +1094,9 @@ impl Delegate {
             Permissions::Codex(recorded) => {
                 Permissions::Codex(recorded.overridden_by(options.codex()))
             }
-            Permissions::Agy => Permissions::Agy,
+            Permissions::Agy { sandbox } => Permissions::Agy {
+                sandbox: options.sandbox.unwrap_or(sandbox),
+            },
             Permissions::Pi => Permissions::Pi,
             Permissions::Opencode => Permissions::Opencode,
         };
@@ -1080,9 +1143,9 @@ impl Delegate {
                 Permissions::Claude(config.claude.fill(&permissions))
             }
             Permissions::Codex(permissions) => Permissions::Codex(config.codex.fill(permissions)),
-            Permissions::Agy => Permissions::Agy,
-            Permissions::Pi => Permissions::Pi,
-            Permissions::Opencode => Permissions::Opencode,
+            permissions @ (Permissions::Agy { .. } | Permissions::Pi | Permissions::Opencode) => {
+                permissions
+            }
         };
         self
     }
@@ -1113,7 +1176,10 @@ impl Delegate {
             Permissions::Codex(permissions) => {
                 *permissions = config.codex.hold(*permissions, config.source.as_deref())?;
             }
-            Permissions::Agy | Permissions::Pi | Permissions::Opencode => {}
+            Permissions::Agy { sandbox } => {
+                config.agy.hold(*sandbox, config.source.as_deref())?;
+            }
+            Permissions::Pi | Permissions::Opencode => {}
         }
         Ok(held)
     }
@@ -1131,7 +1197,9 @@ impl Delegate {
         let permissions = match permissions {
             Permissions::Claude(permissions) => permissions.describe(),
             Permissions::Codex(permissions) => format!(" sandbox={}", permissions.describe()),
-            Permissions::Agy | Permissions::Pi | Permissions::Opencode => String::new(),
+            // agy's mode stays out: this line is in the transcript's header, which an earlier
+            // patch release must render byte for byte alike.
+            Permissions::Agy { .. } | Permissions::Pi | Permissions::Opencode => String::new(),
         };
         format!(
             "{} {model} effort={}{permissions} account={}{}",
@@ -1170,8 +1238,12 @@ pub struct TurnPlan<'a> {
     /// Directories outside the working directory the delegate must be able to read.
     ///
     /// Claude and agy read only their working directory unless granted more, so each is passed
-    /// as `--add-dir`; Codex's sandboxes read everywhere and need nothing.
+    /// as `--add-dir`, or as a read rule for an agy delegate that may write; Codex's sandboxes
+    /// read everywhere and need nothing.
     pub read_dirs: &'a [PathBuf],
+    /// The directory the delegate runs in, which an agy delegate that may write is allowed to
+    /// write.
+    pub cwd: &'a Path,
 }
 
 /// The delegate CLI's own handle on a conversation, so a later turn can continue it.
@@ -1610,9 +1682,9 @@ impl Delegate {
             Permissions::Codex(permissions) => {
                 codex_args(model, effort, *permissions, plan, isolation)
             }
-            Permissions::Agy => {
-                agy::native_args(model, effort, plan, isolation, &mut env, store_root)?
-            }
+            Permissions::Agy { sandbox } => agy::native_args(
+                model, effort, plan, isolation, *sandbox, &mut env, store_root,
+            )?,
             Permissions::Pi => pi::native_args(isolation)?,
             Permissions::Opencode => opencode::native_args(isolation, billing, &mut env)?,
         };
@@ -1639,7 +1711,7 @@ impl Delegate {
             Permissions::Codex(permissions) => {
                 codex::prepare(self, *permissions, invocation, request)
             }
-            Permissions::Agy => Ok(agy::prepare(invocation)),
+            Permissions::Agy { .. } => Ok(agy::prepare(invocation)),
             Permissions::Pi => pi::prepare(self, invocation, request),
             Permissions::Opencode => opencode::prepare(self, invocation, request),
         }
@@ -2271,8 +2343,8 @@ mod tests {
     use strum::VariantArray as _;
 
     use super::{
-        AccountAlias, AccountChoice, CodexPermissions, CodexSandbox, Delegate, Isolation, ModelId,
-        Permissions, Vendor,
+        AccountAlias, AccountChoice, CodexPermissions, Delegate, Isolation, ModelId, Permissions,
+        SandboxMode, Vendor,
     };
 
     /// The roster derived from the permissions keeps every vendor's name, in its order, as records
@@ -2320,7 +2392,7 @@ mod tests {
             account: AccountChoice::CliLogin,
             isolation: Some(Isolation::Isolated),
             permissions: Permissions::Codex(CodexPermissions {
-                sandbox: Some(CodexSandbox::ReadOnly),
+                sandbox: Some(SandboxMode::ReadOnly),
                 network_access: Some(false),
             }),
         };
@@ -2340,13 +2412,16 @@ mod tests {
             effort: None,
             account: AccountChoice::Named(AccountAlias::parse("personal").or_fail()?),
             isolation: None,
-            permissions: Permissions::Agy,
+            permissions: Permissions::Agy {
+                sandbox: SandboxMode::ReadOnly,
+            },
         };
         assert_that!(
             serde_json::to_value(&agy).or_fail()?,
             eq(&json!({
                 "vendor": "agy",
                 "model": "gemini-3.8-flash-low",
+                "sandbox": "read_only",
                 "account": "personal",
             }))
         );

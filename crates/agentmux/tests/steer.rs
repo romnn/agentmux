@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use agentmux::appserver::DriverPlan;
+use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{
     AccountChoice, Billing, Delegate, Effort, Isolation, ModelId, Permissions,
 };
@@ -25,7 +26,7 @@ use agentmux::run::{
 use agentmux::testing::{Script, ScriptedLauncher, fixtures};
 use agentmux::transcript::{Outcome, TurnState};
 use agentmux::vendor::claude::ClaudePermissions;
-use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
+use agentmux::vendor::codex::CodexPermissions;
 use googletest::prelude::*;
 
 /// Where a test pretends the agentmux executable lives.
@@ -56,7 +57,7 @@ fn codex(isolation: Isolation) -> Result<Delegate> {
         account: AccountChoice::Default,
         isolation: Some(isolation),
         permissions: Permissions::Codex(CodexPermissions {
-            sandbox: Some(CodexSandbox::WorkspaceWrite),
+            sandbox: Some(SandboxMode::WorkspaceWrite),
             network_access: None,
         }),
     })
@@ -189,7 +190,7 @@ fn an_inheriting_codex_turn_is_launched_through_the_driver() -> Result<()> {
         plan.settings.args,
         contains(eq("model_reasoning_effort=\"high\""))
     );
-    assert_that!(plan.settings.sandbox, eq(CodexSandbox::WorkspaceWrite));
+    assert_that!(plan.settings.sandbox, eq(SandboxMode::WorkspaceWrite));
     assert_that!(plan.resume_thread_id, none());
     assert_that!(plan.billing, eq(Billing::Subscription));
     assert_that!(plan.cwd, eq(&request.cwd));

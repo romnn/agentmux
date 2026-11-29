@@ -1,5 +1,5 @@
-//! Google's Antigravity CLI, `agy`: its fixed permission policy, the home an isolated one runs
-//! in, and the arguments and input it runs with.
+//! Google's Antigravity CLI, `agy`: the permission policy each sandbox mode pins, the home an
+//! isolated one runs in, and the arguments and input it runs with.
 
 pub mod fold;
 pub mod quota;
@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 use crate::accounting::{ReadSpend, Scope, Tokens};
 use crate::delegate::{
-    DelegateError, Effort, Invocation, Isolation, ModelId, PreparedLaunch, TurnPlan,
+    DelegateError, Effort, Invocation, Isolation, ModelId, PreparedLaunch, SandboxMode, TurnPlan,
 };
 use crate::run::LaunchMode;
 use crate::transcript::Usage;
@@ -23,20 +23,22 @@ use crate::transcript::Usage;
 /// The store owns it: nothing but agy writes there, and nothing else should.
 const HOME_IN_STORE: &str = "agy-home";
 
-/// agy's own arguments for one turn under `isolation`, with `env` pointed at the home an isolated
-/// delegate runs in, the one the run store at `store_root` keeps for it.
+/// agy's own arguments for one turn under `isolation` and `sandbox`, with `env` pointed at the
+/// home an isolated delegate runs in, the one the run store at `store_root` keeps for it.
 ///
 /// # Errors
 ///
 /// Returns [`DelegateError::AgyHomeUnknown`] for an isolated delegate without a run store,
-/// [`DelegateError::Environment`] when its home cannot be made, and
+/// [`DelegateError::Environment`] when its home cannot be made,
 /// [`DelegateError::AgySettingsUnreadable`] when agy's own settings file in the home the delegate
-/// runs in cannot be read.
+/// runs in cannot be read, and [`DelegateError::AgyPathUnnameable`] when a delegate that may write
+/// would be granted a path agy's rules cannot name.
 pub(crate) fn native_args(
     model: &ModelId,
     effort: Option<&Effort>,
     plan: &TurnPlan<'_>,
     isolation: Isolation,
+    sandbox: SandboxMode,
     env: &mut BTreeMap<String, String>,
     store_root: Option<&Path>,
 ) -> Result<Vec<String>, DelegateError> {
@@ -50,7 +52,7 @@ pub(crate) fn native_args(
         })?;
     }
     // Built from the complete environment, whose home is where agy reads its own settings.
-    Ok(agy_args(model, effort, plan, &agy_user_rules(env)?))
+    agy_args(model, effort, plan, sandbox, &agy_user_rules(env)?)
 }
 
 /// How a run store launches `invocation`, agy's own CLI for one turn: directly, reading its
@@ -118,8 +120,12 @@ pub(crate) fn config_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
 ///   `--print` takes the prompt as its value, which stream-json input leaves empty.
 /// - `--conversation` on a resume.
 /// - `--model` on every turn, and `--effort` only when one was named, as for the other CLIs.
+/// - `--sandbox` under [`SandboxMode::WorkspaceWrite`], which runs commands in agy's terminal
+///   sandbox.
 /// - `--settings`, always: the permission policy [`agy_settings`] builds.
-/// - `--add-dir`, once for each directory the turn must read outside its working directory.
+/// - `--add-dir`, once for each directory the turn must read outside its working directory, for a
+///   read-only delegate only: it makes the directory writable inside the terminal sandbox, so a
+///   delegate that may write is granted a read rule instead.
 ///
 /// agy has no argument that skips the user's settings, hooks or MCP servers, so the run store
 /// runs an isolated delegate with `HOME` set to a home it keeps for agy instead, which holds none
@@ -131,8 +137,9 @@ fn agy_args(
     model: &ModelId,
     effort: Option<&Effort>,
     plan: &TurnPlan<'_>,
+    sandbox: SandboxMode,
     user_rules: &AgyPermissionRules,
-) -> Vec<String> {
+) -> Result<Vec<String>, DelegateError> {
     let mut args: Vec<String> = [
         "--print=",
         "--input-format",
@@ -152,53 +159,121 @@ fn agy_args(
         args.push("--effort".to_owned());
         args.push(effort.as_str().to_owned());
     }
-    args.push("--settings".to_owned());
-    args.push(agy_settings(user_rules));
-    for dir in plan.read_dirs {
-        args.push("--add-dir".to_owned());
-        args.push(dir.to_string_lossy().into_owned());
+    if sandbox == SandboxMode::WorkspaceWrite {
+        args.push("--sandbox".to_owned());
     }
-    args
+    args.push("--settings".to_owned());
+    args.push(agy_settings(sandbox, plan, user_rules)?);
+    if sandbox == SandboxMode::ReadOnly {
+        for dir in plan.read_dirs {
+            args.push("--add-dir".to_owned());
+            args.push(dir.to_string_lossy().into_owned());
+        }
+    }
+    Ok(args)
 }
 
-/// What an agy delegate may never do, as rules of agy's own: run a command, write a file, call an
-/// MCP tool, drive a browser or download a file.
-pub(crate) const AGY_DENY_RULES: [&str; 5] = [
-    "command(*)",
-    "write_file(*)",
-    "mcp(*)",
-    "execute_url(*)",
-    "download_url(*)",
-];
+/// What an agy delegate may never do, as rules of agy's own: call an MCP tool, drive a browser or
+/// download a file.
+const AGY_ALWAYS_DENIED: [&str; 3] = ["mcp(*)", "execute_url(*)", "download_url(*)"];
 
-/// The settings every agy launch overrides, as the one JSON object `--settings` takes.
+/// The settings every agy launch overrides under `sandbox`, as the one JSON object `--settings`
+/// takes.
 ///
-/// - `agentMode: ""` selects agy's default execution mode, which headless agy otherwise replaces
-///   with `auto` where its terminal sandbox is available; `--mode` has no value that names it.
-/// - `toolPermission: "request-review"` sends every call that needs approval to a review, which
-///   headless agy denies, whatever preset the user chose.
-/// - `permissions.deny` names [`AGY_DENY_RULES`], which win over any rule allowing the same call,
-///   in every mode.
-/// - `useG1Credits: false` keeps a model whose quota is used up from going on at the price of the
-///   account's AI credits, which a subscription consultation must not spend.
+/// Every mode sets `useG1Credits: false`, which keeps a model whose quota is used up from going on
+/// at the price of the account's AI credits, which a subscription consultation must not spend,
+/// and denies [`AGY_ALWAYS_DENIED`].
+/// A deny rule wins over any rule allowing the same call.
+///
+/// - [`SandboxMode::ReadOnly`]: `agentMode: ""`, agy's default execution mode, which headless agy
+///   otherwise replaces with `auto` where its terminal sandbox is available; `toolPermission:
+///   "request-review"`, which sends every call that needs approval to a review headless agy
+///   denies; and deny rules for every command and file write.
+/// - [`SandboxMode::WorkspaceWrite`]: `agentMode: "accept-edits"`, under which agy's terminal
+///   sandbox mounts the working directory writable, and `toolPermission: "proceed-in-sandbox"`,
+///   which runs commands in that sandbox and asks, so denies, before one leaves it.
+///   `auto` mounts it writable too, but lets a reviewing model approve leaving the sandbox.
+/// - [`SandboxMode::DangerFullAccess`]: `agentMode: ""` and `toolPermission: "request-review"`
+///   with every command allowed, and `enableTerminalSandbox: false`, without which a user's
+///   saved setting would still run commands in a sandbox that mounts the working directory
+///   read-only.
+///
+/// Both write modes allow native file writes inside the working directory and deny them in its
+/// `.git`, grant reads of `plan.read_dirs` by rule, and set `allowNonWorkspaceAccess: false` so the
+/// user's settings cannot open the rest of the disk to agy's own file tools.
 ///
 /// `--settings` replaces the user's whole `permissions` object rather than merging its lists, so
 /// the user's own `deny` and `ask` rules are carried over beside these.
 /// Their `allow` rules are not, since those only widen what a delegate may do.
-/// Reading files and fetching a URL stay at agy's own defaults: a read is allowed, and a fetch
-/// asks, which headless agy denies.
-fn agy_settings(user_rules: &AgyPermissionRules) -> String {
-    let deny: Vec<&str> = AGY_DENY_RULES
-        .into_iter()
-        .chain(user_rules.deny.iter().map(String::as_str))
-        .collect();
-    serde_json::json!({
-        "agentMode": "",
-        "toolPermission": "request-review",
-        "permissions": {"deny": deny, "ask": user_rules.ask},
-        "useG1Credits": false,
-    })
-    .to_string()
+/// A read-only delegate reads files and fetches URLs at agy's own defaults: a read is allowed, and
+/// a fetch asks, which headless agy denies.
+fn agy_settings(
+    sandbox: SandboxMode,
+    plan: &TurnPlan<'_>,
+    user_rules: &AgyPermissionRules,
+) -> Result<String, DelegateError> {
+    let user_deny = user_rules.deny.iter().cloned();
+    let settings = if sandbox == SandboxMode::ReadOnly {
+        let deny: Vec<String> = ["command(*)", "write_file(*)"]
+            .into_iter()
+            .chain(AGY_ALWAYS_DENIED)
+            .map(str::to_owned)
+            .chain(user_deny)
+            .collect();
+        serde_json::json!({
+            "agentMode": "",
+            "toolPermission": "request-review",
+            "permissions": {"deny": deny, "ask": user_rules.ask},
+            "useG1Credits": false,
+        })
+    } else {
+        let cwd = rule_path(plan.cwd)?;
+        let mut allow = vec![format!("write_file({cwd}/)")];
+        for dir in plan.read_dirs {
+            allow.push(format!("read_file({}/)", rule_path(dir)?));
+        }
+        let (agent_mode, tool_permission) = if sandbox == SandboxMode::WorkspaceWrite {
+            ("accept-edits", "proceed-in-sandbox")
+        } else {
+            allow.push("command(*)".to_owned());
+            ("", "request-review")
+        };
+        let deny: Vec<String> = AGY_ALWAYS_DENIED
+            .into_iter()
+            .map(str::to_owned)
+            .chain([format!("write_file({cwd}/.git/)")])
+            .chain(user_deny)
+            .collect();
+        let mut settings = serde_json::json!({
+            "agentMode": agent_mode,
+            "toolPermission": tool_permission,
+            "allowNonWorkspaceAccess": false,
+            "permissions": {"allow": allow, "deny": deny, "ask": user_rules.ask},
+            "useG1Credits": false,
+        });
+        if let (SandboxMode::DangerFullAccess, Some(settings)) = (sandbox, settings.as_object_mut())
+        {
+            settings.insert("enableTerminalSandbox".to_owned(), false.into());
+        }
+        settings
+    };
+    Ok(settings.to_string())
+}
+
+/// `path` as an agy permission rule names it, without a trailing `/`.
+///
+/// # Errors
+///
+/// Returns [`DelegateError::AgyPathUnnameable`] for a path that is relative, which agy would read
+/// below its workspace root rather than below the directory it was launched in, that holds a
+/// character agy's rule syntax gives a meaning, or that is not UTF-8.
+fn rule_path(path: &Path) -> Result<&str, DelegateError> {
+    path.to_str()
+        .filter(|text| path.is_absolute() && !text.contains(['(', ')', '*']))
+        .map(|text| text.trim_end_matches('/'))
+        .ok_or_else(|| DelegateError::AgyPathUnnameable {
+            path: path.to_path_buf(),
+        })
 }
 
 /// The part of agy's own `settings.json` that `--settings` would otherwise drop.
