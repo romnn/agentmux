@@ -298,8 +298,7 @@ pub struct PermissionArgs {
 
     /// How much the delegate's commands may write, for `--delegate codex` or `agy`.
     /// Omitted, the machine's default, or `read-only`.
-    /// `danger-full-access` is refused unless the machine allows it, and so is any mode that
-    /// writes for agy.
+    /// `danger-full-access` is refused unless the machine allows it.
     #[arg(long, value_enum)]
     pub sandbox: Option<SandboxMode>,
 

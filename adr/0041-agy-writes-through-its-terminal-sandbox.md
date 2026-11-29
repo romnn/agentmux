@@ -46,9 +46,11 @@ Probes of agy 1.5.20 on Linux, with each overlay passed through `--settings`, es
 **An agy delegate has a `sandbox` mode, the one Codex has.**
 `Permissions::Agy` carries a `SandboxMode`, which a record written before it reads as `read_only`,
 and the request's `sandbox` (`--sandbox`) chooses it, as for Codex.
-`[agy.limits] max_sandbox` caps it, `read_only` unless the machine file sets it
-(`BUILT_IN_MAX_AGY_SANDBOX`): agentmux's guarantee rests on settings it pins, not on a sandbox agy
-keeps itself, so the owner opts in.
+`[agy.limits] max_sandbox` caps it, `workspace_write` unless the machine file sets it
+(`BUILT_IN_MAX_SANDBOX`, Codex's): a consultation reads unless its caller asks for more, and only
+the owner allows full access.
+The guarantee rests on settings agentmux pins rather than on a sandbox agy keeps itself, measured on
+Linux with agy 1.5.20 and not on macOS.
 There is no `[agy.defaults]` sandbox: a consultation writes only when its caller asks.
 The limit is held before every turn, and a follow-up may change the mode within it, as for Codex.
 
