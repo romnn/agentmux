@@ -6,7 +6,7 @@
 //! supervisor died is repaired.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,11 +19,16 @@ use agentmux::transcript::{Outcome, TurnState};
 use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
 use googletest::prelude::*;
 
-fn env() -> BTreeMap<String, String> {
-    [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect()
+/// The host environment of a store kept in `dir`, with a home beside the store that the scripted
+/// CLIs can save their sessions in, as a follow-up needs.
+fn env(dir: &Path) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("PATH".to_owned(), "/usr/bin".to_owned()),
+        (
+            "HOME".to_owned(),
+            dir.join("home").to_string_lossy().into_owned(),
+        ),
+    ])
 }
 
 fn codex() -> Result<Delegate> {
@@ -48,7 +53,7 @@ struct Harness {
 fn harness(scripts: impl IntoIterator<Item = Script>) -> Result<Harness> {
     let dir = tempfile::tempdir().or_fail()?;
     let launcher = Arc::new(ScriptedLauncher::new(scripts));
-    let store = RunStore::open(dir.path(), launcher.clone(), env()).or_fail()?;
+    let store = RunStore::open(dir.path(), launcher.clone(), env(dir.path())).or_fail()?;
     Ok(Harness {
         store: Arc::new(store),
         launcher,

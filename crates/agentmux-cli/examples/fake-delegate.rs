@@ -13,7 +13,8 @@
 //! input open.
 //! Started as agy is, with `--print=`, it reads to the end of its input and refuses anything but
 //! the one stream-json record agy takes, as agy itself would.
-//! It then writes the configured stream and stderr, waits until the configured release file
+//! It then writes the configured stream and stderr, saves the session that stream announces
+//! where the CLI it plays keeps its sessions, waits until the configured release file
 //! exists, its directory has gone or [`LONGEST_WAIT`] has passed, writes what it was told to write
 //! last, and exits with the configured status.
 //! A configuration can give later runs, such as a resumed turn, something else to do.
@@ -169,6 +170,12 @@ fn run() -> Result<u8, String> {
         .flush()
         .map_err(|err| format!("cannot flush stdout: {err}"))?;
     eprint!("{}", config.stderr);
+    // Saved where the CLI it plays keeps its sessions, as that CLI does, so a follow-up finds it.
+    let env = std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .collect();
+    let cwd = std::env::current_dir().map_err(|err| format!("cannot read its directory: {err}"))?;
+    agentmux::testing::save_announced_session(&env, &cwd, &config.stdout);
 
     // A release file whose directory has gone belongs to a test that has finished, which is
     // released too, so a fake never outlives the test that started it.

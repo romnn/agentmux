@@ -8,7 +8,7 @@
 //! afterwards, is checked without a process.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agentmux::delegate::{
@@ -30,11 +30,16 @@ const OVERLOADED: &str = indoc::indoc! {r#"
     {"type":"turn.failed","error":{"message":"Selected model is at capacity. Please try a different model."}}
 "#};
 
-fn env() -> BTreeMap<String, String> {
-    [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect()
+/// The host environment of a store kept in `dir`, with a home beside the store that the scripted
+/// CLIs can save their sessions in, as a follow-up needs.
+fn env(dir: &Path) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("PATH".to_owned(), "/usr/bin".to_owned()),
+        (
+            "HOME".to_owned(),
+            dir.join("home").to_string_lossy().into_owned(),
+        ),
+    ])
 }
 
 fn request() -> Result<StartRequest> {
@@ -62,7 +67,7 @@ fn request() -> Result<StartRequest> {
 struct Harness {
     store: RunStore,
     launcher: Arc<ScriptedLauncher>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 /// A store whose every turn is launched under a supervisor that the launcher plays as a process
@@ -72,13 +77,13 @@ fn supervised(delegates: impl IntoIterator<Item = Script>) -> Result<Harness> {
     let mut scripts = vec![Script::running("")];
     scripts.extend(delegates);
     let launcher = Arc::new(ScriptedLauncher::new(scripts));
-    let store = RunStore::open(dir.path(), launcher.clone(), env())
+    let store = RunStore::open(dir.path(), launcher.clone(), env(dir.path()))
         .or_fail()?
         .with_supervisor("/opt/agentmux/bin/agentmux");
     Ok(Harness {
         store,
         launcher,
-        _dir: dir,
+        dir,
     })
 }
 
@@ -95,10 +100,11 @@ impl Harness {
     /// at `launch`, and record it.
     fn admit(&self, run_id: &RunId, number: u32, launch: usize) -> Result<()> {
         let dir = self.turn_dir(run_id, number);
+        // In the delegate's environment, so the scripted CLI saves its session where it would.
         let invocation = Invocation::for_launcher_test(
             "codex",
             Vec::new(),
-            BTreeMap::new(),
+            env(self.dir.path()),
             Billing::Subscription,
         );
         let launched = self
@@ -271,7 +277,7 @@ fn the_last_allowed_resume_failing_overloaded_ends_the_run() -> Result<()> {
 fn an_unsupervised_store_never_schedules_a_resume() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
     let launcher = Arc::new(ScriptedLauncher::new([Script::completed(OVERLOADED)]));
-    let store = RunStore::open(dir.path(), launcher, env()).or_fail()?;
+    let store = RunStore::open(dir.path(), launcher, env(dir.path())).or_fail()?;
     let status = store.start(&request()?).or_fail()?;
 
     assert_that!(
@@ -294,7 +300,7 @@ fn the_supervisor_plan_names_the_driver_only_when_codex_turns_are_driven() -> Re
     for (codex_exec, expected) in [(false, Some("/opt/agentmux/bin/agentmux")), (true, None)] {
         let dir = tempfile::tempdir().or_fail()?;
         let launcher = Arc::new(ScriptedLauncher::new([Script::running("")]));
-        let store = RunStore::open(dir.path(), launcher, env())
+        let store = RunStore::open(dir.path(), launcher, env(dir.path()))
             .or_fail()?
             .with_supervisor("/opt/agentmux/bin/agentmux")
             .with_driver("/opt/agentmux/bin/agentmux");

@@ -9,7 +9,7 @@
 //! a consultation nobody can collect.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agentmux::delegate::{AccountChoice, Delegate, Effort, ModelId, Permissions, Vendor};
@@ -20,11 +20,16 @@ use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
 use googletest::prelude::*;
 use strum::VariantArray as _;
 
-fn env() -> BTreeMap<String, String> {
-    [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect()
+/// The host environment of a store kept in `dir`, with a home beside the store that the scripted
+/// CLIs can save their sessions in, as a follow-up needs.
+fn env(dir: &Path) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("PATH".to_owned(), "/usr/bin".to_owned()),
+        (
+            "HOME".to_owned(),
+            dir.join("home").to_string_lossy().into_owned(),
+        ),
+    ])
 }
 
 fn claude() -> Result<Delegate> {
@@ -70,7 +75,7 @@ fn a_denied_vendor_is_never_spawned() -> Result<()> {
     let launcher = Arc::new(ScriptedLauncher::new([Script::completed(
         fixtures::CLAUDE_HAPPY,
     )]));
-    let store = RunStore::open(dir.path(), launcher.clone(), env())
+    let store = RunStore::open(dir.path(), launcher.clone(), env(dir.path()))
         .or_fail()?
         .with_denied_vendors([Vendor::Claude]);
 
@@ -99,7 +104,7 @@ fn the_vendor_that_was_not_denied_still_runs() -> Result<()> {
     let launcher = Arc::new(ScriptedLauncher::new([Script::completed(
         fixtures::CODEX_HAPPY,
     )]));
-    let store = RunStore::open(dir.path(), launcher.clone(), env())
+    let store = RunStore::open(dir.path(), launcher.clone(), env(dir.path()))
         .or_fail()?
         .with_denied_vendors([Vendor::Claude]);
 
@@ -123,11 +128,11 @@ fn a_follow_up_cannot_reach_a_denied_vendor() -> Result<()> {
         Script::completed(fixtures::CODEX_HAPPY),
         Script::completed(fixtures::CODEX_HAPPY),
     ]));
-    let terminal = RunStore::open(dir.path(), launcher.clone(), env()).or_fail()?;
+    let terminal = RunStore::open(dir.path(), launcher.clone(), env(dir.path())).or_fail()?;
     let started = terminal.start(&request(codex()?, "review this"))?;
     assert_that!(started.resumable, eq(true));
 
-    let server = RunStore::open(dir.path(), launcher.clone(), env())
+    let server = RunStore::open(dir.path(), launcher.clone(), env(dir.path()))
         .or_fail()?
         .with_denied_vendors([Vendor::Codex]);
     let refused = server.follow_up(&started.run_id, "and now?");
@@ -155,7 +160,12 @@ fn a_follow_up_cannot_reach_a_denied_vendor() -> Result<()> {
 #[gtest]
 fn a_store_denies_nothing_until_it_is_told_to() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
-    let store = RunStore::open(dir.path(), Arc::new(ScriptedLauncher::new([])), env()).or_fail()?;
+    let store = RunStore::open(
+        dir.path(),
+        Arc::new(ScriptedLauncher::new([])),
+        env(dir.path()),
+    )
+    .or_fail()?;
 
     assert_that!(store.denied_vendors(), is_empty());
     assert_that!(

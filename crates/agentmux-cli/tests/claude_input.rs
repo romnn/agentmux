@@ -84,6 +84,15 @@ impl Machine {
         .into_iter()
         .map(|(name, value)| (name.to_owned(), value))
         .collect();
+        // The scripts announce their session without saving it, which Claude would have done
+        // where a follow-up looks for it.
+        agentmux::testing::save_announced_session(
+            &host_env,
+            &root.path().join("project"),
+            &indoc::formatdoc! {r#"
+                {{"type":"system","subtype":"init","session_id":"{SESSION}"}}
+            "#},
+        );
         let store = RunStore::open(
             root.path().join("state"),
             Arc::new(ProcessLauncher::new()),

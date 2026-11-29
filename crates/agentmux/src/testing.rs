@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::delegate::Invocation;
+use crate::delegate::{Invocation, Vendor};
 use crate::launch::{
     ExitStatus, LaunchError, LaunchInput, LaunchSpec, Launched, Launcher, Liveness,
 };
@@ -394,6 +394,7 @@ impl Launcher for ScriptedLauncher {
             path: spec.stderr.to_owned(),
             source,
         })?;
+        save_announced_session(spec.invocation.env(), spec.cwd, &script.events);
 
         launches.push(RecordedLaunch {
             program: spec.invocation.program().to_owned(),
@@ -458,6 +459,44 @@ impl Launcher for ScriptedLauncher {
                 signal: Some(15),
             })
         })
+    }
+}
+
+/// Save the session `events` announce where the CLI that wrote them, run in `cwd` with `env`,
+/// keeps it, as the real CLI does, so that a follow-up finds it.
+///
+/// Each vendor's own fold decides whether `events` announce one of its sessions.
+/// Best effort: a home the test cannot write keeps nothing, which a follow-up then finds gone.
+pub fn save_announced_session(env: &BTreeMap<String, String>, cwd: &Path, events: &str) {
+    for vendor in [Vendor::Claude, Vendor::Codex, Vendor::Agy] {
+        let session = crate::stream::fold(vendor, 0, "", events).session;
+        let store = vendor
+            .config_dir(env)
+            .and_then(|dir| vendor.session_store(&cwd.join(dir)));
+        if let (Some(session), Some(store)) = (session, store)
+            && let Some(path) = saved_session(vendor, &store, session.as_str())
+        {
+            path.parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&path, ""))
+                .ok();
+        }
+    }
+}
+
+/// Where a scripted `vendor` CLI saves `session` in its session store `store`: the shape the real
+/// CLI gives the file, in a project or day of its own; `None` for pi, which keeps no store.
+#[must_use]
+pub fn saved_session(vendor: Vendor, store: &Path, session: &str) -> Option<PathBuf> {
+    match vendor {
+        Vendor::Claude => Some(store.join("scripted").join(format!("{session}.jsonl"))),
+        Vendor::Codex => Some(
+            store
+                .join("2026/01/01")
+                .join(format!("rollout-2026-01-01T00-00-00-{session}.jsonl")),
+        ),
+        Vendor::Agy => Some(store.join(format!("{session}.db"))),
+        Vendor::Pi => None,
     }
 }
 

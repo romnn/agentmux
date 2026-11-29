@@ -811,22 +811,17 @@ impl Vendor {
     /// `session`, so that a resume finds it.
     ///
     /// Only reads the store.
-    /// A store that is not there holds nothing when the configuration directory it belongs to is
-    /// there: the store was deleted or moved.
-    /// When that directory is not there either, the CLI was never set up where agentmux looked,
-    /// which says nothing about the session, as for the probe of whether the store can be written.
+    /// A store that is not there holds nothing, whether it or its whole configuration directory
+    /// was deleted: a login kept elsewhere, such as in the operating system's keyring, survives
+    /// that, and the CLI still runs.
     ///
     /// # Errors
     ///
-    /// Returns the error of any part of the search that cannot be read, a missing configuration
-    /// directory's included, which leaves the answer unknown, and
-    /// [`std::io::ErrorKind::Unsupported`] for pi, which has no store.
+    /// Returns the error of any part of the search that cannot be read, which leaves the answer
+    /// unknown, and [`std::io::ErrorKind::Unsupported`] for pi, which has no store.
     pub(crate) fn holds_session(self, store: &Path, session: &SessionRef) -> std::io::Result<bool> {
         if !store.try_exists()? {
-            return match store.parent() {
-                Some(config_dir) if config_dir.try_exists()? => Ok(false),
-                _ => Err(std::io::ErrorKind::NotFound.into()),
-            };
+            return Ok(false);
         }
         let id = session.as_str();
         match self {

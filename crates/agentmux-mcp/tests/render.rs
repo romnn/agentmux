@@ -6,7 +6,7 @@
 //! is what a client receives.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agentmux::delegate::{AccountChoice, Delegate, Effort, Isolation, ModelId, Permissions};
@@ -17,6 +17,18 @@ use agentmux::vendor::claude::ClaudePermissions;
 use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
 use chrono::Utc;
 use googletest::prelude::*;
+
+/// The host environment of a store kept in `dir`, with a home beside the store that the scripted
+/// CLIs can save their sessions in, as a follow-up needs.
+fn env(dir: &Path) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("PATH".to_owned(), "/usr/bin".to_owned()),
+        (
+            "HOME".to_owned(),
+            dir.join("home").to_string_lossy().into_owned(),
+        ),
+    ])
+}
 
 /// Drive one scripted consultation and return the status a tool would render.
 fn consult(events: &str) -> Result<(RunStore, RunStatus, tempfile::TempDir)> {
@@ -58,10 +70,7 @@ fn consult_with(
     delegate: Delegate,
 ) -> Result<(RunStore, RunStatus, tempfile::TempDir)> {
     let dir = tempfile::tempdir().or_fail()?;
-    let env: BTreeMap<String, String> = [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect();
+    let env = env(dir.path());
     let store = RunStore::open(
         dir.path(),
         Arc::new(ScriptedLauncher::new([Script::completed(events)])),
@@ -120,10 +129,7 @@ fn a_session_the_filter_keeps_refusing_is_pointed_at_a_fresh_one() -> Result<()>
         {"type":"turn.failed","error":{"message":"This content was flagged for possible cybersecurity risk"}}
     "#};
     let dir = tempfile::tempdir().or_fail()?;
-    let env: BTreeMap<String, String> = [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect();
+    let env = env(dir.path());
     let launcher = ScriptedLauncher::new([
         Script::completed(flagged),
         Script::completed(flagged),
@@ -322,10 +328,7 @@ fn a_long_failure_detail_does_not_break_the_header() -> Result<()> {
 #[gtest]
 fn the_hook_warning_lands_above_the_transcript() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
-    let env: BTreeMap<String, String> = [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect();
+    let env = env(dir.path());
     let store = RunStore::open(
         dir.path(),
         Arc::new(ScriptedLauncher::new([Script::completed(
@@ -397,10 +400,7 @@ fn a_finished_transcript_offers_the_follow_up() -> Result<()> {
 #[gtest]
 fn a_running_consultation_hands_back_a_usable_cursor() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
-    let env: BTreeMap<String, String> = [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect();
+    let env = env(dir.path());
     let store = RunStore::open(
         dir.path(),
         Arc::new(ScriptedLauncher::new([Script::running(
@@ -955,10 +955,7 @@ fn earlier_failures_do_not_read_as_the_newest_turns_state() -> Result<()> {
         {"type":"turn.failed","error":{"message":"ERROR: This content was flagged for possible cybersecurity risk"}}
     "#};
     let dir = tempfile::tempdir().or_fail()?;
-    let env: BTreeMap<String, String> = [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect();
+    let env = env(dir.path());
     let store = RunStore::open(
         dir.path(),
         Arc::new(ScriptedLauncher::new([

@@ -94,7 +94,11 @@ fn harness(scripts: impl IntoIterator<Item = Script>) -> Result<Harness> {
     let launcher = std::sync::Arc::new(ScriptedLauncher::new(scripts));
     let env = BTreeMap::from([
         ("PATH".to_owned(), "/usr/bin".to_owned()),
-        ("HOME".to_owned(), "/home/dev".to_owned()),
+        // A home beside the store that the scripted CLIs can save their sessions in.
+        (
+            "HOME".to_owned(),
+            dir.path().join("home").to_string_lossy().into_owned(),
+        ),
     ]);
     let store = RunStore::open(dir.path(), launcher.clone(), env)
         .or_fail()?

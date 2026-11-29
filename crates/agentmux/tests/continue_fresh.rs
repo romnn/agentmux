@@ -28,10 +28,14 @@ struct Harness {
 fn harness(scripts: impl IntoIterator<Item = Script>) -> Result<Harness> {
     let dir = tempfile::tempdir().or_fail()?;
     let launcher = Arc::new(ScriptedLauncher::new(scripts));
-    let env = [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect();
+    // A home beside the store that the scripted CLIs can save their sessions in.
+    let env = BTreeMap::from([
+        ("PATH".to_owned(), "/usr/bin".to_owned()),
+        (
+            "HOME".to_owned(),
+            dir.path().join("home").to_string_lossy().into_owned(),
+        ),
+    ]);
     let store = RunStore::open(dir.path(), launcher.clone(), env).or_fail()?;
     Ok(Harness {
         store,

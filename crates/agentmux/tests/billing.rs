@@ -346,14 +346,16 @@ async fn a_follow_up_keeps_the_pricing_its_consultation_started_on() -> Result<(
 
     let mut test_environment = billing_test_environment()?;
     let profile = test_environment.root.path().join("home/.claude-work");
-    // The session the first turn announces, saved where the account's Claude keeps it.
-    let project_store = profile.join("projects/-project");
-    std::fs::create_dir_all(&project_store).or_fail()?;
-    std::fs::write(
-        project_store.join("85ff2d6a-ec24-47cf-a4f8-486a5bb06814.jsonl"),
-        "",
-    )
-    .or_fail()?;
+    std::fs::create_dir_all(&profile).or_fail()?;
+    // The session the first turn announces, where the account's Claude would have saved it.
+    agentmux::testing::save_announced_session(
+        &BTreeMap::from([(
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            profile.to_string_lossy().into_owned(),
+        )]),
+        &profile,
+        agentmux::testing::fixtures::CLAUDE_HAPPY,
+    );
     test_environment.configure(&format!(
         indoc::indoc! {r#"
             [accounts.claude.work]

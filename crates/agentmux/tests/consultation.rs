@@ -59,7 +59,13 @@ struct Harness {
 fn harness(scripts: impl IntoIterator<Item = Script>) -> Result<Harness> {
     let dir = tempfile::tempdir().or_fail()?;
     let launcher = Arc::new(ScriptedLauncher::new(scripts));
-    let store = RunStore::open(dir.path(), launcher.clone(), env()).or_fail()?;
+    // A home the scripted CLIs can save their sessions in, as a follow-up needs.
+    let mut host = env();
+    host.insert(
+        "HOME".to_owned(),
+        dir.path().join("home").to_string_lossy().into_owned(),
+    );
+    let store = RunStore::open(dir.path(), launcher.clone(), host).or_fail()?;
     Ok(Harness {
         store,
         launcher,
@@ -1734,7 +1740,7 @@ fn an_inheriting_account_is_recorded_and_stays_recorded() -> Result<()> {
     let home = tempfile::tempdir().or_fail()?;
     let config_path = home.path().join("agentmux.toml");
     let account_dir = home.path().join(".claude-personal");
-    save_claude_session(&account_dir)?;
+    std::fs::create_dir_all(&account_dir).or_fail()?;
     let write_config = |inherit: bool| -> Result<()> {
         agentmux::testing::write_config_file(
             &config_path,
@@ -1933,10 +1939,8 @@ fn a_rollout_is_found_where_the_requests_environment_sent_the_child() -> Result<
     let codex_home = home.path().join("elsewhere");
     let day = codex_home.join("sessions/2026/09/07");
     std::fs::create_dir_all(&day)?;
-    let rollout =
-        day.join("rollout-2026-09-07T01-53-34-01a0784a-915b-7d92-a381-b53d765296c4.jsonl");
     std::fs::write(
-        &rollout,
+        day.join("rollout-2026-09-07T01-53-34-01a0784a-915b-7d92-a381-b53d765296c4.jsonl"),
         indoc::indoc! {r#"
             {"type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":53.0,"window_minutes":10080,"resets_at":1789303382}}}}
         "#},
@@ -1975,7 +1979,7 @@ fn a_rollout_is_found_where_the_requests_environment_sent_the_child() -> Result<
     assert_that!(status.resumable, eq(true));
 
     // It was cached as it was found: with the rollout gone, the next read still has it.
-    std::fs::remove_file(&rollout)?;
+    std::fs::remove_dir_all(&codex_home)?;
     let again = store.status(&started.run_id).or_fail()?;
     assert_that!(again.usage_window, some(eq(&window)));
     // And the follow-up is neither offered nor launched, refused for that same store.
@@ -2583,16 +2587,6 @@ fn a_failure_whose_detail_quotes_stderr_does_not_repeat_it() -> Result<()> {
 }
 
 /// A store whose home is `home`, ready to launch one happy Claude consultation.
-/// Save the session [`fixtures::CLAUDE_HAPPY`] announces in Claude's configuration directory
-/// `config_dir`, where Claude keeps it, and return its transcript.
-fn save_claude_session(config_dir: &Path) -> Result<PathBuf> {
-    let project = config_dir.join("projects/-work-project");
-    std::fs::create_dir_all(&project)?;
-    let transcript = project.join("85ff2d6a-ec24-47cf-a4f8-486a5bb06814.jsonl");
-    std::fs::write(&transcript, "")?;
-    Ok(transcript)
-}
-
 fn store_with_home(home: &Path) -> Result<Harness> {
     let dir = tempfile::tempdir().or_fail()?;
     let mut host = env();
@@ -2664,7 +2658,7 @@ fn a_follow_up_launched_from_a_confined_shell_is_caught_too() -> Result<()> {
 
     let home = tempfile::tempdir().or_fail()?;
     let projects = home.path().join(".claude/projects");
-    save_claude_session(&home.path().join(".claude"))?;
+    std::fs::create_dir_all(&projects)?;
     let dir = tempfile::tempdir().or_fail()?;
     let mut host = env();
     host.insert(
@@ -2741,12 +2735,24 @@ fn a_session_store_that_does_not_exist_yet_is_probed_where_the_cli_would_create_
 #[gtest]
 fn a_missing_configuration_directory_raises_nothing() -> Result<()> {
     let home = tempfile::tempdir().or_fail()?;
-    let harness = store_with_home(home.path())?;
+    let dir = tempfile::tempdir().or_fail()?;
+    let mut host = env();
+    host.insert(
+        "HOME".to_owned(),
+        home.path().to_string_lossy().into_owned(),
+    );
+    // A CLI that announces no session and so saves none, so anything under the home would be the
+    // probe's.
+    let store = RunStore::open(
+        dir.path(),
+        Arc::new(ScriptedLauncher::new([Script::completed("")])),
+        host,
+    )
+    .or_fail()?;
 
-    let started = harness.store.start(&request(claude()?, "q"))?;
+    let started = store.start(&request(claude()?, "q"))?;
 
     assert_that!(started.unsaved_session_store, none());
-    assert_that!(started.resumable, eq(true));
     assert_that!(home.path().join(".claude").exists(), eq(false));
     Ok(())
 }
@@ -2756,14 +2762,14 @@ fn a_missing_configuration_directory_raises_nothing() -> Result<()> {
 fn a_session_store_agentmux_can_write_raises_nothing_and_keeps_nothing() -> Result<()> {
     let home = tempfile::tempdir().or_fail()?;
     let projects = home.path().join(".claude/projects");
-    save_claude_session(&home.path().join(".claude"))?;
+    std::fs::create_dir_all(&projects)?;
     let harness = store_with_home(home.path())?;
 
     let started = harness.store.start(&request(claude()?, "q"))?;
 
     assert_that!(started.unsaved_session_store, none());
     assert_that!(started.resumable, eq(true));
-    // Only the project of the session saved above is there.
+    // Only the project the scripted CLI saved its session in is there.
     assert_that!(std::fs::read_dir(&projects)?.count(), eq(1));
     Ok(())
 }
@@ -2777,7 +2783,7 @@ fn a_session_store_agentmux_can_write_raises_nothing_and_keeps_nothing() -> Resu
 #[gtest]
 fn a_session_its_vendor_no_longer_holds_is_not_followed_up() -> Result<()> {
     let home = tempfile::tempdir().or_fail()?;
-    let transcript = save_claude_session(&home.path().join(".claude"))?;
+    let projects = home.path().join(".claude/projects");
     let harness = store_with_home(home.path())?;
 
     // Saved where Claude keeps it, the session is offered for a follow-up.
@@ -2785,6 +2791,12 @@ fn a_session_its_vendor_no_longer_holds_is_not_followed_up() -> Result<()> {
     assert_that!(started.resumable, eq(true));
 
     // Gone, it is neither offered nor resumed, and the refusal points to `continue_fresh`.
+    let transcript = agentmux::testing::saved_session(
+        Vendor::Claude,
+        &projects,
+        "85ff2d6a-ec24-47cf-a4f8-486a5bb06814",
+    )
+    .or_fail()?;
     std::fs::remove_file(&transcript)?;
     assert_that!(harness.store.status(&started.run_id)?.resumable, eq(false));
     assert_that!(
@@ -2792,7 +2804,7 @@ fn a_session_its_vendor_no_longer_holds_is_not_followed_up() -> Result<()> {
         err(matches_pattern!(RunError::NotResumable(eq(
             &NotResumable::SessionUnavailable {
                 run_id: started.run_id.clone(),
-                store: home.path().join(".claude/projects"),
+                store: projects.clone(),
             }
         ))))
     );

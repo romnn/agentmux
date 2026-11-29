@@ -516,12 +516,14 @@ mod tests {
     #[tokio::test]
     async fn an_earlier_plan_settles_and_resumes_over_the_app_server() -> Result<()> {
         let dir = tempfile::tempdir().or_fail()?;
+        // A home the scripted codex saves the overloaded turn's rollout in.
         let home = tempfile::tempdir().or_fail()?;
-        let day = home.path().join(".codex/sessions/2026/09/07");
-        std::fs::create_dir_all(&day).or_fail()?;
-        let rollout =
-            day.join("rollout-2026-09-07T01-53-34-01a0784a-915b-7d92-a381-b53d765296c4.jsonl");
-        std::fs::write(&rollout, "").or_fail()?;
+        let rollout = crate::testing::saved_session(
+            crate::delegate::Vendor::Codex,
+            &home.path().join(".codex/sessions"),
+            "01a0784a-915b-7d92-a381-b53d765296c4",
+        )
+        .or_fail()?;
         let env: BTreeMap<String, String> = [
             ("PATH".to_owned(), "/usr/bin".to_owned()),
             ("HOME".to_owned(), home.path().display().to_string()),
