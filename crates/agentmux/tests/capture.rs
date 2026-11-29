@@ -1690,11 +1690,12 @@ fn a_running_opencode_turn_takes_input_and_hands_on_its_streaming_answer() -> Re
 
 /// A failed opencode turn fails with opencode's message, after its retries and a failed tool call,
 /// which stay in the turn as notes, and its spend counts a failed step and a compaction too; an
-/// interruption fails the turn with its reason.
+/// interruption the turn ended with fails it with its reason.
 #[gtest]
 fn a_failed_opencode_turn_keeps_its_notes_and_its_spend() {
     let failed = indoc::indoc! {r#"
         {"type":"session.execution.started","data":{"sessionID":"s"}}
+        {"type":"agentmux.question.taken"}
         {"type":"session.tool.input.started","data":{"sessionID":"s","id":"c1","name":"read"}}
         {"type":"session.tool.failed","data":{"sessionID":"s","id":"c1","error":{"type":"permission.rejected","message":"Permission denied: external_directory"},"executed":false}}
         {"type":"agentmux.steer","text":"Also B."}
@@ -1704,6 +1705,7 @@ fn a_failed_opencode_turn_keeps_its_notes_and_its_spend() {
         {"type":"session.retry.scheduled","data":{"sessionID":"s","attempt":1,"at":0,"error":{"type":"provider","message":"overloaded"}}}
         {"type":"session.step.failed","data":{"sessionID":"s","error":{"type":"provider","message":"bad port"}}}
         {"type":"session.execution.failed","data":{"sessionID":"s","error":{"type":"provider","message":"Connection error: bad port"}}}
+        {"type":"agentmux.turn.ended"}
     "#};
     let Fold { turn, .. } = stream::fold(Vendor::Opencode, 0, "q", failed);
 
@@ -1741,7 +1743,9 @@ fn a_failed_opencode_turn_keeps_its_notes_and_its_spend() {
 
     let interrupted = indoc::indoc! {r#"
         {"type":"session.execution.started","data":{"sessionID":"s"}}
+        {"type":"agentmux.question.taken"}
         {"type":"session.execution.interrupted","data":{"sessionID":"s","reason":"inactivity"}}
+        {"type":"agentmux.turn.ended"}
     "#};
     let Fold { turn, .. } = stream::fold(Vendor::Opencode, 0, "q", interrupted);
     assert_that!(
@@ -1751,4 +1755,26 @@ fn a_failed_opencode_turn_keeps_its_notes_and_its_spend() {
             ..
         })
     );
+}
+
+/// Only the driver's records end an opencode turn or open it to steers: a run that ended before
+/// opencode took the question, and an interruption the caller's cancellation caused, leave the
+/// turn unsettled for the store to decide.
+#[gtest]
+fn an_opencode_terminal_the_driver_did_not_end_the_turn_with_ends_nothing() {
+    let before_the_question = indoc::indoc! {r#"
+        {"type":"session.execution.started","data":{"sessionID":"s"}}
+        {"type":"session.execution.succeeded","data":{"sessionID":"s"}}
+    "#};
+    let Fold { turn, input, .. } = stream::fold(Vendor::Opencode, 0, "q", before_the_question);
+    expect_that!(turn.outcome, eq(&Outcome::Running));
+    expect_that!(input, eq(TurnInput::Pending));
+
+    let cancelled = indoc::indoc! {r#"
+        {"type":"session.execution.started","data":{"sessionID":"s"}}
+        {"type":"agentmux.question.taken"}
+        {"type":"session.execution.interrupted","data":{"sessionID":"s","reason":"user"}}
+    "#};
+    let Fold { turn, .. } = stream::fold(Vendor::Opencode, 0, "q", cancelled);
+    expect_that!(turn.outcome, eq(&Outcome::Running));
 }

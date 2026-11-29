@@ -2,14 +2,22 @@
 //!
 //! Changes when opencode changes the events `GET /api/event` sends.
 //!
-//! The capture is every event of the turn's session, as opencode sent it, and two records of the
-//! driver's own: `session`, once opencode has opened the session a follow-up continues, and
-//! `agentmux.steer`, for each steer opencode took.
+//! The capture is every event of the turn's session, as opencode sent it, and records of the
+//! driver's own:
+//!
+//! - `session`, once opencode has opened the session a follow-up continues;
+//! - `agentmux.question.taken`, once opencode took the question, which opens the turn to steers;
+//! - `agentmux.steer`, for each steer opencode took;
+//! - `agentmux.turn.ended`, once the terminal event before it ended the turn.
+//!
+//! The driver alone knows which events are the question's, so the fold goes by its records: a
+//! terminal event without `agentmux.turn.ended` after it ends nothing, which leaves an execution
+//! the caller's cancellation interrupted to the store's record of the cancellation.
 //!
 //! # What this parser knows that opencode does not document
 //!
-//! - **One terminal event ends a turn:** `session.execution.succeeded`, `failed` or
-//!   `interrupted`, once per busy period, however many steps and steers it covered.
+//! - **One terminal event ends each busy period:** `session.execution.succeeded`, `failed` or
+//!   `interrupted`, however many steps and steers it covered.
 //! - **A failed provider call does not fail the turn** while opencode retries it, saying so in
 //!   `session.retry.scheduled`.
 //! - **What opencode spent is reported per step**, in `session.step.ended` or `failed`, and by a
@@ -34,11 +42,15 @@ enum Event {
     /// The driver's: the session opencode opened.
     #[serde(rename = "session")]
     Session { id: String },
+    /// The driver's: opencode took the question.
+    #[serde(rename = "agentmux.question.taken")]
+    QuestionTaken {},
     /// The driver's: a steer opencode took into the turn.
     #[serde(rename = "agentmux.steer")]
     Steer { text: String },
-    #[serde(rename = "session.execution.started")]
-    Started {},
+    /// The driver's: the terminal event before it ended the turn.
+    #[serde(rename = "agentmux.turn.ended")]
+    TurnEnded {},
     #[serde(rename = "session.execution.succeeded")]
     Succeeded {},
     #[serde(rename = "session.execution.failed")]
@@ -69,6 +81,7 @@ enum Event {
     /// The events with nothing to fold.
     #[serde(
         rename = "session.created",
+        alias = "session.execution.started",
         alias = "session.agent.selected",
         alias = "session.model.selected",
         alias = "session.moved",
@@ -222,6 +235,8 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
     let mut streaming: Option<String> = None;
     // Each tool call's tool, by the call's id, for a failure that names only the call.
     let mut tools: HashMap<String, String> = HashMap::new();
+    // How the latest busy period ended, which ends the turn once the driver says it was the turn's.
+    let mut ending: Option<Outcome> = None;
 
     for line in complete_lines(events) {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
@@ -234,19 +249,24 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
             continue;
         };
         if let Some(outcome) = outcome_of(&event, &usage.unwrap_or_default()) {
-            input = TurnInput::Closed;
-            turn.outcome = outcome;
-            // Nothing may follow a terminal event, so the rendered transcript only grows at its
-            // end.
-            break;
+            ending = Some(outcome);
+            continue;
         }
         match event {
             Event::Session { id } => session = SessionRef::parse(&id).ok().or(session),
-            Event::Steer { text } => turn.messages.push(Message::steer(text)),
-            Event::Started {} => {
+            Event::QuestionTaken {} => {
                 if input == TurnInput::Pending {
                     input = TurnInput::Open;
                 }
+            }
+            Event::Steer { text } => turn.messages.push(Message::steer(text)),
+            Event::TurnEnded {} => {
+                input = TurnInput::Closed;
+                if let Some(outcome) = ending.take() {
+                    turn.outcome = outcome;
+                }
+                // Nothing may follow the end, so the rendered transcript only grows at its end.
+                break;
             }
             Event::StepStarted { data } => {
                 turn.resolved_model

@@ -91,16 +91,26 @@ variants or `default`; either mistake fails naming what opencode offers.
 A first turn creates the session under an id agentmux picks, with a title, so no model call names
 it, and with read-only rules: deny everything, then allow `read`, `grep` and `glob`.
 A follow-up gets the session its plan names, and fails when opencode has none.
-All of it is done within the setup deadline, and a cancellation stops it at the next request.
+All of it is done within the setup deadline, and a cancellation stops it at the next request; a
+question the setup left no time for is not sent.
 
-**The capture is the session's events, and the driver adds two records of its own.**
+**The capture is the session's events, and the driver records what it decided from them.**
 Every event of the turn's session is kept as opencode sent it, deltas included, so an answer the
 turn ended in the middle of is still recovered; other sessions' events are dropped.
-`{"type":"session","id":…}` is written as soon as the session is verified, before the question, so
-a turn whose stream breaks later still names a session to continue.
-`agentmux.steer` records a steer opencode took.
-A stream that ends or loses its framing before the terminal event fails the turn as an incomplete
-capture.
+Only the driver knows which events are the question's, so it writes records of its own, and the
+fold goes by them rather than by opencode's events:
+
+- `{"type":"session","id":…}`, as soon as the session is verified and before the question, so a
+  turn whose stream breaks later still names a session to continue;
+- `agentmux.question.taken`, once opencode took the question, which opens the turn to steers;
+- `agentmux.steer`, for a steer opencode took;
+- `agentmux.turn.ended`, after the terminal event that ended the turn, whose outcome the fold
+  reads from it.
+
+A stream that ends before the terminal event, or loses its framing, fails the turn as an incomplete
+capture; so does an event without a `type`, or whose `data.sessionID` is no string, which could
+have been the turn's.
+An event with no `data.sessionID` names no session and is dropped.
 A `permission.asked`, which with explicit rules only a plugin can raise, is rejected.
 
 **Steers are queued with ids of the driver's, which a follow-up cleans up.**
@@ -118,8 +128,9 @@ Before its question, a follow-up deletes every parked inbox item with the driver
 nothing a plugin queued, so no steer of an earlier turn reaches a later one.
 A cancellation before the question sends nothing more; after it, the driver interrupts the
 execution once opencode took the question, and waits within the grace for the terminal event.
-The capture keeps that event; an execution the interrupt ended ends as the store records the
-cancellation, and one that ended on its own first ends as opencode says.
+The capture keeps that event, but an execution the interrupt ended gets no
+`agentmux.turn.ended`, so it ends as the store records the cancellation; one that ended on its own
+first ends as opencode says.
 
 **Spend is every step's and compaction's usage, once; quota is unavailable.**
 A turn counts `session.step.ended`, `session.step.failed`, `session.compaction.ended` and

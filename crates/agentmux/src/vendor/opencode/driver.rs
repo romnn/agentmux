@@ -23,8 +23,9 @@
 //!   close stdin, wait for exit, stop what it left running
 //! ```
 //!
-//! Every event of the turn's session goes into the capture as it arrives; [`super::fold`] reads
-//! it.
+//! Every event of the turn's session goes into the capture as it arrives, and the driver adds what
+//! it decided from them, `agentmux.question.taken` and `agentmux.turn.ended`, which
+//! [`super::fold`] goes by.
 //! Every message id the driver issues carries [`MESSAGE_PREFIX`], so a follow-up deletes only the
 //! steers an earlier turn of the driver's left parked, and nothing a plugin queued.
 //! A steer is sent with `resume: false`, so one the turn ends without taking stays parked instead
@@ -685,6 +686,13 @@ impl TurnDriver<'_> {
     fn prompt(&mut self, question: &str) -> Result<(), Stop> {
         let path = format!("/api/session/{}/prompt", self.plan.session.id.as_str());
         let prompt = json!({"id": self.question_id, "text": question});
+        // A question the setup left no time for is not sent, so there is nothing to wait for.
+        if self.deadline_passed() && !self.notice_cancellation() {
+            return Err(Stop::Failed(format!(
+                "opencode did not finish the setup within {:?}",
+                self.timeouts.setup_response
+            )));
+        }
         let sent = self.request("POST", &path, Some(&prompt));
         self.prompted = true;
         self.deadline = Some(Instant::now() + self.timeouts.setup_response);
@@ -783,17 +791,25 @@ impl TurnDriver<'_> {
     ///
     /// Returns how the turn ended once its terminal event arrived.
     fn handle_event(&mut self, data: &str) -> Result<Option<DriverOutcome>, Stop> {
-        let event: Value = serde_json::from_str(data).map_err(|err| {
-            format!(
-                "opencode's event stream lost its framing ({err}), so its capture is incomplete"
-            )
-        })?;
-        let session = self.plan.session.id.as_str();
-        if event.pointer("/data/sessionID").and_then(Value::as_str) != Some(session) {
+        let lost = |why: &str| {
+            Stop::Failed(format!(
+                "opencode's event stream lost its framing ({why}), so its capture is incomplete"
+            ))
+        };
+        let event: Value = serde_json::from_str(data).map_err(|err| lost(&err.to_string()))?;
+        // An event that names no session belongs to none, but one whose session or type cannot be
+        // read could be the turn's.
+        let owner = event.pointer("/data/sessionID");
+        let Some(kind) = event.get("type").and_then(Value::as_str) else {
+            return Err(lost("an event without a type"));
+        };
+        if owner.is_some_and(|owner| !owner.is_string()) {
+            return Err(lost("an event whose session is no string"));
+        }
+        if owner.and_then(Value::as_str) != Some(self.plan.session.id.as_str()) {
             return Ok(None);
         }
         self.record(data)?;
-        let kind = text(&event, "type");
         match kind {
             "session.inbox.delivered" => {
                 let inbox_id = event.pointer("/data/inboxID").and_then(Value::as_str);
@@ -802,6 +818,7 @@ impl TurnDriver<'_> {
                     if !self.cancelled {
                         self.deadline = None;
                     }
+                    self.record(&json!({"type": "agentmux.question.taken"}).to_string())?;
                 } else if let Some(at) = self
                     .steers
                     .iter()
@@ -814,7 +831,8 @@ impl TurnDriver<'_> {
             // With every tool allowed or denied by a rule, only a plugin can ask.
             "permission.asked" => {
                 let path = format!(
-                    "/api/session/{session}/permission/{}/reply",
+                    "/api/session/{}/permission/{}/reply",
+                    self.plan.session.id.as_str(),
                     event
                         .pointer("/data/id")
                         .and_then(Value::as_str)
@@ -834,13 +852,13 @@ impl TurnDriver<'_> {
                     ));
                 }
                 self.ended = true;
-                // An execution the cancellation interrupted ends as the store records it.
-                let cancelled = kind == "session.execution.interrupted" && self.cancelled;
-                return Ok(Some(if cancelled {
-                    DriverOutcome::Cancelled
-                } else {
-                    DriverOutcome::TurnEnded
-                }));
+                // An execution the cancellation interrupted gets no end of the driver's, so the
+                // store's record of the cancellation decides it.
+                if kind == "session.execution.interrupted" && self.cancelled {
+                    return Ok(Some(DriverOutcome::Cancelled));
+                }
+                self.record(&json!({"type": "agentmux.turn.ended"}).to_string())?;
+                return Ok(Some(DriverOutcome::TurnEnded));
             }
             _ => {}
         }

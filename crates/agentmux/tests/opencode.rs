@@ -5,6 +5,8 @@
 //! running turn from outside through the files the run store uses.
 //! The happy path is the recorded capture's, which the conformance suite and the fold tests read;
 //! these are the races and refusals no real run reproduces on demand.
+//! Where how the run store settles the turn is the point, its capture is played through the
+//! scripted launcher into a store.
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -14,9 +16,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-use agentmux::delegate::{Billing, Effort, ModelId, SessionRef};
+use agentmux::delegate::{
+    Billing, Delegate, Effort, ModelId, PermissionOptions, SessionRef, Vendor,
+};
 use agentmux::driver::mailbox::{Mailbox, SteerReply};
 use agentmux::driver::{DriverOutcome, DriverTimeouts};
+use agentmux::run::{Retention, RunId, RunStore, StartRequest};
+use agentmux::stream::{self, TurnInput};
+use agentmux::testing::ScriptedLauncher;
+use agentmux::transcript::Outcome;
 use agentmux::vendor::opencode::driver::{OpencodePlan, OpencodeSession, drive_with};
 use googletest::prelude::*;
 use serde_json::{Value, json};
@@ -244,6 +252,37 @@ impl Server {
     }
 }
 
+/// A run store whose one opencode consultation is still running a turn that wrote `capture`, and
+/// that consultation, as a turn the driver is running looks to the store.
+fn running_in_a_store(capture: &str) -> Result<(RunStore, RunId, tempfile::TempDir)> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let launcher =
+        std::sync::Arc::new(ScriptedLauncher::new([agentmux::testing::Script::running(
+            capture,
+        )]));
+    let store = RunStore::open(dir.path(), launcher, std::collections::BTreeMap::new())
+        .or_fail()?
+        .with_driver("/opt/agentmux");
+    let started = store.start(&StartRequest {
+        delegate: Delegate::from_parts(
+            Vendor::Opencode,
+            "ollama/qwen",
+            None,
+            None,
+            PermissionOptions::default(),
+        )
+        .or_fail()?,
+        question: "q".to_owned(),
+        cwd: dir.path().to_path_buf(),
+        retention: Retention::Ttl,
+        env: std::collections::BTreeMap::new(),
+        billing: None,
+        force_codex_exec: false,
+        label: None,
+    })?;
+    Ok((store, started.run_id, dir))
+}
+
 /// The request at the start of `connection`.
 fn read_request(connection: &TcpStream) -> Option<Request> {
     let mut reader = BufReader::new(connection);
@@ -368,9 +407,13 @@ fn a_cancel_during_the_setup_sends_nothing_more() -> Result<()> {
 }
 
 /// A cancellation once the question runs interrupts it, and the interruption ends the turn as the
-/// store records a cancellation; the capture keeps the interruption opencode reported.
+/// store records a cancellation: cancelled, said so in the transcript, and not continued.
+/// The capture keeps the interruption opencode reported, and the driver ends nothing with it.
+///
+/// Paused time skips the wait the store gives a driver to leave on its own.
 #[gtest]
-fn a_cancel_interrupts_the_running_question() -> Result<()> {
+#[tokio::test(start_paused = true)]
+async fn a_cancel_interrupts_the_running_question() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
     let plan = plan(dir.path())?;
     let marker = dir.path().join("cancelling");
@@ -405,6 +448,46 @@ fn a_cancel_interrupts_the_running_question() -> Result<()> {
             "session.execution.interrupted",
             &json!({"reason": "user"})
         ))]
+    );
+    expect_that!(driven.captured("agentmux.turn.ended"), is_empty());
+
+    let (store, id, _dir) = running_in_a_store(&driven.capture)?;
+    let cancelled = store.cancel(&id).await?;
+    expect_that!(cancelled.outcome, eq(&Outcome::Cancelled));
+    expect_that!(cancelled.resumable, eq(false));
+    expect_that!(
+        store.page(&id, 0, usize::MAX)?.text,
+        contains_substring("_Turn 1 cancelled.")
+    );
+    expect_that!(store.follow_up(&id, "and now?").map(drop), err(anything()));
+    Ok(())
+}
+
+/// A question that ends on its own while the caller cancels has won the race, and completes.
+#[gtest]
+#[tokio::test(start_paused = true)]
+async fn a_question_that_ends_before_the_interrupt_completes() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let marker = dir.path().join("cancelling");
+    let mut set_up = set_up_then(|_, _| (404, Value::Null));
+    let script: Script = Box::new(move |request, events| {
+        let answer = set_up(request, events);
+        if request.path.ends_with("/prompt") {
+            let _ = std::fs::write(&marker, "");
+            let _ = events.send(event("session.execution.succeeded", &json!({})));
+        }
+        answer
+    });
+
+    let driven = run(&plan, script)?;
+
+    expect_that!(driven.outcome, eq(&DriverOutcome::TurnEnded));
+    let (store, id, _dir) = running_in_a_store(&driven.capture)?;
+    let cancelled = store.cancel(&id).await?;
+    expect_that!(
+        cancelled.outcome,
+        matches_pattern!(Outcome::Completed { .. })
     );
     Ok(())
 }
@@ -458,6 +541,36 @@ fn a_terminal_before_the_question_is_taken_does_not_complete_the_turn() -> Resul
         matches_pattern!(DriverOutcome::Failed(contains_substring(
             "before it took the question"
         )))
+    );
+    // The capture keeps the run's events, and neither opens the turn to steers nor ends it.
+    let folded = stream::fold(Vendor::Opencode, 0, "q", &driven.capture);
+    expect_that!(driven.captured("session.execution.succeeded"), len(eq(1)));
+    expect_that!(folded.turn.outcome, eq(&Outcome::Running));
+    expect_that!(folded.input, eq(TurnInput::Pending));
+    Ok(())
+}
+
+/// An event of the stream whose session cannot be read could have been the turn's, so it fails
+/// the turn as an incomplete capture rather than being dropped.
+#[gtest]
+fn an_event_whose_session_cannot_be_read_fails_the_turn() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let mut set_up = set_up_then(|_, _| (404, Value::Null));
+    let script: Script = Box::new(move |request, events| {
+        let answer = set_up(request, events);
+        if request.path.ends_with("/prompt") {
+            let _ = events.send(json!({"type": "session.text.delta", "data": {"sessionID": 7}}));
+            let _ = events.send(event("session.execution.succeeded", &json!({})));
+        }
+        answer
+    });
+
+    let driven = run(&plan, script)?;
+
+    expect_that!(
+        driven.outcome,
+        matches_pattern!(DriverOutcome::Failed(contains_substring("incomplete")))
     );
     Ok(())
 }
