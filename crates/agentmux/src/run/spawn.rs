@@ -699,6 +699,12 @@ impl RunStore {
         if let Permissions::Pi = delegate.permissions {
             return None;
         }
+        // A record from before isolation was pinned could only have run isolated, as the
+        // follow-up reads it.
+        let delegate = Delegate {
+            isolation: delegate.isolation.or(Some(Isolation::Isolated)),
+            ..delegate.clone()
+        };
         let config = crate::config::Config::load(&self.host_env, &meta.cwd).ok()?;
         let Admitted {
             delegate,
