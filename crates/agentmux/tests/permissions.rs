@@ -1038,6 +1038,128 @@ fn a_running_consultation_is_refused_before_a_foreign_option() -> Result<()> {
     Ok(())
 }
 
+/// A delegate that may write its working directory is refused one that holds where agentmux
+/// reads its machine file or its state directory, at the start and on a follow-up that would
+/// start writing there; one that only reads is not.
+#[gtest]
+fn a_writer_is_refused_a_working_directory_holding_agentmuxs_policy() -> Result<()> {
+    let machine = Machine::new("", ScriptedLauncher::new(codex_turns(3)))?;
+    let writer = codex(Some(SandboxMode::WorkspaceWrite), None)?;
+    let in_dir = |delegate: &Delegate, cwd: &Path| StartRequest {
+        cwd: cwd.to_path_buf(),
+        ..machine.request(delegate.clone())
+    };
+
+    // The home holds the machine file, and the state directory's parent holds the store.
+    assert_that!(
+        machine.store.start(&in_dir(&writer, machine.home.path())),
+        err(matches_pattern!(RunError::WorkingDirectoryHoldsPolicy {
+            what: eq(&"where agentmux reads its machine file"),
+            ..
+        }))
+    );
+    let store_parent = machine.store.root().parent().or_fail()?.to_path_buf();
+    assert_that!(
+        machine.store.start(&in_dir(&writer, &store_parent)),
+        err(matches_pattern!(RunError::WorkingDirectoryHoldsPolicy {
+            what: eq(&"agentmux's state directory"),
+            ..
+        }))
+    );
+
+    // Reading there is fine, and so is writing a project beside the machine file.
+    let reader = machine
+        .store
+        .start(&in_dir(&codex(None, None)?, machine.home.path()))?;
+    assert_that!(
+        machine.store.start(&machine.request(writer)),
+        ok(anything())
+    );
+
+    // A follow-up that would start writing where the reader ran is refused before it launches.
+    let refused = machine.store.follow_up_with(
+        &reader.run_id,
+        "now write it",
+        PermissionOptions {
+            sandbox: Some(SandboxMode::WorkspaceWrite),
+            ..PermissionOptions::default()
+        },
+        None,
+    );
+    assert_that!(
+        refused,
+        err(matches_pattern!(RunError::WorkingDirectoryHoldsPolicy {
+            what: eq(&"where agentmux reads its machine file"),
+            ..
+        }))
+    );
+    Ok(())
+}
+
+/// A symlink on the way to the machine file counts where the link is: a writer in the checkout
+/// holding one could replace it, and with it the file the next turn reads. That holds for a link
+/// in the path's directories, for one a link outside the checkout leads to, and for a link through
+/// a directory the checkout could create.
+#[cfg(unix)]
+#[gtest]
+fn a_writer_is_refused_a_checkout_holding_a_link_to_the_machine_file() -> Result<()> {
+    let outside = tempfile::tempdir().or_fail()?;
+    let checkout = tempfile::tempdir().or_fail()?;
+    let file = outside.path().join("agentmux.toml");
+    agentmux::testing::write_config_file(&file, "").or_fail()?;
+    // A directory link in the checkout, and a file link outside it leading to one in it.
+    std::os::unix::fs::symlink(outside.path(), checkout.path().join("policy")).or_fail()?;
+    std::os::unix::fs::symlink(&file, checkout.path().join("current.toml")).or_fail()?;
+    let entry = outside.path().join("entry.toml");
+    std::os::unix::fs::symlink(checkout.path().join("current.toml"), &entry).or_fail()?;
+    // A fallback in a home of its own, linked through a directory the checkout does not have
+    // yet: creating it would activate the link, whatever its `..` would leave once it exists.
+    let home = tempfile::tempdir().or_fail()?;
+    let through_missing = checkout.path().join("generated").join("..").join("..");
+    std::os::unix::fs::symlink(
+        through_missing.join("policy.toml"),
+        home.path().join("agentmux.toml"),
+    )
+    .or_fail()?;
+
+    for (name, config) in [
+        (
+            "AGENTMUX_CONFIG",
+            checkout.path().join("policy").join("agentmux.toml"),
+        ),
+        ("AGENTMUX_CONFIG", entry),
+        ("HOME", home.path().to_path_buf()),
+    ] {
+        let state = tempfile::tempdir().or_fail()?;
+        let env = BTreeMap::from([
+            ("PATH".to_owned(), "/usr/bin".to_owned()),
+            (name.to_owned(), config.to_string_lossy().into_owned()),
+        ]);
+        let launcher = Arc::new(ScriptedLauncher::new(codex_turns(1)));
+        let store = RunStore::open(state.path(), launcher, env)?;
+        let started = store.start(&StartRequest {
+            delegate: codex(Some(SandboxMode::WorkspaceWrite), None)?,
+            question: "q".to_owned(),
+            cwd: checkout.path().to_path_buf(),
+            retention: Retention::Ttl,
+            env: BTreeMap::new(),
+            billing: None,
+            force_codex_exec: false,
+            label: None,
+        });
+        assert_that!(
+            started,
+            err(matches_pattern!(RunError::WorkingDirectoryHoldsPolicy {
+                what: eq(&"where agentmux reads its machine file"),
+                ..
+            })),
+            "{}",
+            config.display()
+        );
+    }
+    Ok(())
+}
+
 /// The plan the app-server driver of `delegate`'s first turn runs under, launched by a store with
 /// a driver on a machine with no configuration, where a consultation loads the user's settings.
 fn driver_plan(delegate: Delegate) -> Result<DriverPlan> {
@@ -1051,7 +1173,7 @@ fn driver_plan(delegate: Delegate) -> Result<DriverPlan> {
     let started = store.start(&StartRequest {
         delegate,
         question: "q".to_owned(),
-        cwd: state.path().to_path_buf(),
+        cwd: PathBuf::from("/work/project"),
         retention: Retention::Ttl,
         env: BTreeMap::new(),
         billing: None,
@@ -1131,6 +1253,8 @@ struct Machine {
 impl Machine {
     fn new(text: &str, launcher: ScriptedLauncher) -> Result<Self> {
         let home = tempfile::tempdir().or_fail()?;
+        // Consultations run in a project in the home, which itself holds the machine file.
+        std::fs::create_dir_all(home.path().join("project")).or_fail()?;
         let state = tempfile::tempdir().or_fail()?;
         let config_path = home.path().join("agentmux.toml");
         agentmux::testing::write_config_file(&config_path, text).or_fail()?;
@@ -1167,7 +1291,7 @@ impl Machine {
         StartRequest {
             delegate,
             question: "q".to_owned(),
-            cwd: self.home.path().to_path_buf(),
+            cwd: self.home.path().join("project"),
             retention: Retention::Ttl,
             env: BTreeMap::new(),
             billing: None,

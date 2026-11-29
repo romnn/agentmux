@@ -1023,6 +1023,19 @@ impl Config {
         Ok(self)
     }
 
+    /// Every path a machine file is read from: the one [`CONFIG_PATH_ENV`] names, or else each of
+    /// [`Self::machine_paths`], since a file created at any of them would be read.
+    #[must_use]
+    pub(crate) fn machine_file_locations(host_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
+        match host_env
+            .get(CONFIG_PATH_ENV)
+            .filter(|value| !value.is_empty())
+        {
+            Some(explicit) => vec![PathBuf::from(explicit)],
+            None => Self::machine_paths(host_env),
+        }
+    }
+
     /// Read the machine file: the explicit one, or the first found at [`Self::machine_paths`].
     fn read_machine(host_env: &BTreeMap<String, String>) -> Result<Self, ConfigError> {
         // An exported-but-empty variable means unset, as it does for the state directory: a shell

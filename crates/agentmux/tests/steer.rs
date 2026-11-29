@@ -94,12 +94,12 @@ fn harness(scripts: impl IntoIterator<Item = Script>) -> Result<Harness> {
 }
 
 impl Harness {
-    /// A consultation of `delegate` about a project in the harness's own directory.
-    fn request(&self, delegate: Delegate) -> StartRequest {
+    /// A consultation of `delegate` about a project outside the harness's store.
+    fn request(delegate: Delegate) -> StartRequest {
         StartRequest {
             delegate,
             question: "Review the auth module.".to_owned(),
-            cwd: self.dir.path().join("project"),
+            cwd: PathBuf::from("/work/project"),
             retention: Retention::Ttl,
             env: BTreeMap::new(),
             billing: None,
@@ -173,7 +173,7 @@ fn an_inheriting_codex_turn_is_launched_through_the_driver() -> Result<()> {
     "#};
     let harness = harness([Script::completed(first), Script::running(RUNNING_CAPTURE)])?;
 
-    let request = harness.request(codex(Isolation::Inherit)?);
+    let request = Harness::request(codex(Isolation::Inherit)?);
     let started = harness.store.start(&request)?;
     let launch = harness.launcher.launches().into_iter().next().or_fail()?;
 
@@ -193,7 +193,7 @@ fn an_inheriting_codex_turn_is_launched_through_the_driver() -> Result<()> {
     assert_that!(plan.settings.sandbox, eq(SandboxMode::WorkspaceWrite));
     assert_that!(plan.resume_thread_id, none());
     assert_that!(plan.billing, eq(Billing::Subscription));
-    assert_that!(plan.cwd, eq(&request.cwd));
+    assert_that!(plan.cwd, eq(&std::path::absolute(&request.cwd).or_fail()?));
     // The status reports the pricing the turn runs on.
     assert_that!(started.billing, some(eq(Billing::Subscription)));
 
@@ -228,7 +228,7 @@ async fn a_consultation_started_without_a_driver_stays_on_exec() -> Result<()> {
     let started = exec_only.start(&StartRequest {
         delegate: codex(Isolation::Inherit)?,
         question: "q".to_owned(),
-        cwd: dir.path().join("project"),
+        cwd: PathBuf::from("/work/project"),
         retention: Retention::Ttl,
         env: BTreeMap::new(),
         billing: None,
@@ -275,7 +275,7 @@ async fn a_consultation_started_by_an_exec_store_with_a_driver_stays_on_exec() -
     let started = exec_store.start(&StartRequest {
         delegate: codex(Isolation::Inherit)?,
         question: "q".to_owned(),
-        cwd: dir.path().join("project"),
+        cwd: PathBuf::from("/work/project"),
         retention: Retention::Ttl,
         env: BTreeMap::new(),
         billing: None,
@@ -313,7 +313,7 @@ async fn a_driven_consultation_followed_up_by_an_exec_store_runs_over_exec() -> 
     let harness = harness([Script::completed(fixtures::CODEX_HAPPY)])?;
     let started = harness
         .store
-        .start(&harness.request(codex(Isolation::Inherit)?))?;
+        .start(&Harness::request(codex(Isolation::Inherit)?))?;
     harness
         .store
         .wait_until_terminal(&started.run_id, Duration::from_secs(5))
@@ -355,7 +355,7 @@ async fn a_consultation_that_asks_for_exec_runs_over_exec_throughout() -> Result
         Script::completed(fixtures::CODEX_HAPPY),
         Script::running(RUNNING_CAPTURE),
     ])?;
-    let mut request = harness.request(codex(Isolation::Inherit)?);
+    let mut request = Harness::request(codex(Isolation::Inherit)?);
     request.force_codex_exec = true;
 
     let started = harness.store.start(&request)?;
@@ -385,7 +385,7 @@ async fn a_steer_is_delivered_through_the_turns_mailbox() -> Result<()> {
     let harness = harness([Script::running(RUNNING_CAPTURE)])?;
     let started = harness
         .store
-        .start(&harness.request(codex(Isolation::Inherit)?))?;
+        .start(&Harness::request(codex(Isolation::Inherit)?))?;
     assert_that!(started.steerable, eq(true));
 
     let driver = spawn_steer_responder(harness.plan(0)?.mailbox_dir(), SteerReply::Accepted);
@@ -409,7 +409,7 @@ async fn a_refused_steer_says_why() -> Result<()> {
     let harness = harness([Script::running(RUNNING_CAPTURE)])?;
     let started = harness
         .store
-        .start(&harness.request(codex(Isolation::Inherit)?))?;
+        .start(&Harness::request(codex(Isolation::Inherit)?))?;
     let driver = spawn_steer_responder(
         harness.plan(0)?.mailbox_dir(),
         SteerReply::Rejected {
@@ -448,7 +448,7 @@ async fn a_steer_the_driver_could_not_confirm_says_so() -> Result<()> {
     let harness = harness([Script::running(RUNNING_CAPTURE)])?;
     let started = harness
         .store
-        .start(&harness.request(codex(Isolation::Inherit)?))?;
+        .start(&Harness::request(codex(Isolation::Inherit)?))?;
     let driver = spawn_steer_responder(
         harness.plan(0)?.mailbox_dir(),
         SteerReply::Unconfirmed {
@@ -486,7 +486,7 @@ async fn a_claimed_steer_that_is_never_answered_is_unconfirmed() -> Result<()> {
         let harness = harness([Script::running(RUNNING_CAPTURE)])?;
         let started = harness
             .store
-            .start(&harness.request(codex(Isolation::Inherit)?))?;
+            .start(&Harness::request(codex(Isolation::Inherit)?))?;
         let mailbox = Mailbox::new(harness.plan(0)?.mailbox_dir());
         let launcher = Arc::clone(&harness.launcher);
         let driver = tokio::spawn(async move {
@@ -531,7 +531,7 @@ async fn a_turn_being_cancelled_takes_no_steer() -> Result<()> {
     let harness = harness([Script::running(RUNNING_CAPTURE)])?;
     let started = harness
         .store
-        .start(&harness.request(codex(Isolation::Inherit)?))?;
+        .start(&Harness::request(codex(Isolation::Inherit)?))?;
     std::fs::write(harness.plan(0)?.cancel_marker_path(), "").or_fail()?;
 
     assert_that!(harness.store.status(&started.run_id)?.steerable, eq(false));
@@ -571,7 +571,7 @@ async fn a_turn_not_yet_running_takes_no_steer() -> Result<()> {
         let harness = harness([Script::running(capture)])?;
         let started = harness
             .store
-            .start(&harness.request(codex(Isolation::Inherit)?))?;
+            .start(&Harness::request(codex(Isolation::Inherit)?))?;
 
         assert_that!(started.steerable, eq(false), "{case}");
         assert_that!(
@@ -603,7 +603,7 @@ async fn a_steer_the_turn_outlives_is_withdrawn_unsent() -> Result<()> {
     let harness = harness([Script::running(RUNNING_CAPTURE)])?;
     let started = harness
         .store
-        .start(&harness.request(codex(Isolation::Inherit)?))?;
+        .start(&Harness::request(codex(Isolation::Inherit)?))?;
     let mailbox = harness.plan(0)?.mailbox_dir();
 
     // The turn's child goes away while the message waits, unclaimed, in the mailbox.
@@ -654,7 +654,7 @@ async fn a_turn_that_cannot_be_steered_says_why() -> Result<()> {
     // configuration.
     let isolated = harness
         .store
-        .start(&harness.request(codex(Isolation::Isolated)?))?;
+        .start(&Harness::request(codex(Isolation::Isolated)?))?;
     assert_that!(
         harness
             .launcher
@@ -670,7 +670,7 @@ async fn a_turn_that_cannot_be_steered_says_why() -> Result<()> {
     );
 
     // Claude reads its question once.
-    let claude = harness.store.start(&harness.request(claude()?))?;
+    let claude = harness.store.start(&Harness::request(claude()?))?;
     assert_that!(
         harness.store.steer(&claude.run_id, "x").await,
         err(displays_as(contains_substring("claude --print")))
@@ -679,7 +679,7 @@ async fn a_turn_that_cannot_be_steered_says_why() -> Result<()> {
     // A finished consultation points at the follow-up instead.
     let finished = harness
         .store
-        .start(&harness.request(codex(Isolation::Isolated)?))?;
+        .start(&Harness::request(codex(Isolation::Isolated)?))?;
     assert_that!(
         harness.store.steer(&finished.run_id, "x").await,
         err(matches_pattern!(RunError::Steer(matches_pattern!(
@@ -713,7 +713,7 @@ async fn a_store_without_a_driver_launches_codex_over_exec() -> Result<()> {
     let started = store.start(&StartRequest {
         delegate: codex(Isolation::Inherit)?,
         question: "q".to_owned(),
-        cwd: dir.path().join("project"),
+        cwd: PathBuf::from("/work/project"),
         retention: Retention::Ttl,
         env: BTreeMap::new(),
         billing: None,
@@ -746,7 +746,7 @@ async fn a_cancelled_driver_is_given_its_whole_stop_budget_before_any_signal() -
     let harness = harness([Script::running(RUNNING_CAPTURE)])?;
     let started = harness
         .store
-        .start(&harness.request(codex(Isolation::Inherit)?))?;
+        .start(&Harness::request(codex(Isolation::Inherit)?))?;
     let marker = harness.plan(0)?.cancel_marker_path();
 
     let launcher = Arc::clone(&harness.launcher);
@@ -775,7 +775,7 @@ async fn a_cancelled_driver_that_never_leaves_is_signalled() -> Result<()> {
     let harness = harness([Script::running(RUNNING_CAPTURE)])?;
     let started = harness
         .store
-        .start(&harness.request(codex(Isolation::Inherit)?))?;
+        .start(&Harness::request(codex(Isolation::Inherit)?))?;
 
     let cancel_started_at = tokio::time::Instant::now();
     let cancelled = harness.store.cancel(&started.run_id).await?;
@@ -805,7 +805,7 @@ async fn a_cancel_after_a_completed_turn_waits_for_driver_cleanup() -> Result<()
     let harness = harness([Script::running(ended)])?;
     let started = harness
         .store
-        .start(&harness.request(codex(Isolation::Inherit)?))?;
+        .start(&Harness::request(codex(Isolation::Inherit)?))?;
     assert_that!(started.outcome.is_terminal(), eq(true));
 
     let launcher = Arc::clone(&harness.launcher);
@@ -902,7 +902,7 @@ fn launched_claude(store: &RunStore) -> Result<serde_json::Value> {
     let started = store.start(&StartRequest {
         delegate: claude()?,
         question: "q".to_owned(),
-        cwd: store.root().join("project"),
+        cwd: PathBuf::from("/work/project"),
         retention: Retention::Ttl,
         env: BTreeMap::new(),
         billing: None,
@@ -950,7 +950,7 @@ impl ClaudeTurn {
         };
         let run_id = harness
             .store
-            .start(&harness.request(self::claude()?))?
+            .start(&Harness::request(self::claude()?))?
             .run_id;
         let turn_dir = harness
             .dir

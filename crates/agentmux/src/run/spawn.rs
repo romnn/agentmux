@@ -293,6 +293,11 @@ impl RunStore {
             delegate,
             rewritten_from,
         } = Self::pin_defaults(&request.delegate, &config, admission)?;
+        let continues = match admission {
+            Admission::New => None,
+            Admission::Continuing(id) => Some(id),
+        };
+        self.refuse_writable_policy(&delegate, &cwd, continues)?;
         let opencode_provider = config.opencode.selected_by(&delegate)?;
         // Refused before anything is written: a key the request carries would be recorded.
         if let Some(NamedProvider { id, provider }) = &opencode_provider
@@ -565,6 +570,7 @@ impl RunStore {
         }
         let ran_with = delegate.isolation;
         let delegate = delegate.with_options(overrides)?.held_to_limits(&config)?;
+        self.refuse_writable_policy(&delegate, &meta.cwd, meta.continues.as_ref())?;
         match delegate.permissions {
             // Isolation decides which home agy runs in, and so where its conversation is kept.
             Permissions::Agy { .. } if delegate.isolation != ran_with => {
@@ -771,6 +777,56 @@ impl RunStore {
             config_dir.as_deref(),
             session,
         )?)
+    }
+
+    /// Refuse a `delegate` that may write its working directory `cwd` when a directory it may
+    /// write holds agentmux's machine file, where one would be read, or its state directory.
+    ///
+    /// Those directories are `cwd`, and the prior run's directory a continuation of `continues` is
+    /// granted for a Claude delegate, whose `--add-dir` it may edit as it edits `cwd`.
+    /// Every symlink on the way to the machine file or the state directory counts where the link
+    /// is, which a writer could replace, and where it points.
+    /// What a CLI makes writable besides is not seen: the temporary directories Codex's
+    /// `workspace_write` adds, and its configuration's `writable_roots`.
+    pub(super) fn refuse_writable_policy(
+        &self,
+        delegate: &Delegate,
+        cwd: &Path,
+        continues: Option<&RunId>,
+    ) -> Result<(), RunError> {
+        if !delegate.writes_working_directory() {
+            return Ok(());
+        }
+        let mut writable = vec![cwd.to_path_buf()];
+        if delegate.vendor() == Vendor::Claude {
+            writable.extend(continues.map(|id| self.run_dir(id)));
+        }
+        let store = resolved(&self.root);
+        let store_links = locations(&self.root);
+        let machine_files: Vec<PathBuf> =
+            crate::config::Config::machine_file_locations(&self.host_env)
+                .iter()
+                .flat_map(|path| locations(path))
+                .collect();
+        for dir in writable.iter().map(|dir| resolved(dir)) {
+            let refusal = |held: &Path, what| RunError::WorkingDirectoryHoldsPolicy {
+                vendor: delegate.vendor(),
+                cwd: dir.clone(),
+                held: held.to_path_buf(),
+                what,
+            };
+            // Inside the store too: there a delegate rewrites runs' records.
+            if dir.starts_with(&store) {
+                return Err(refusal(&store, "agentmux's state directory"));
+            }
+            if let Some(held) = store_links.iter().find(|path| path.starts_with(&dir)) {
+                return Err(refusal(held, "agentmux's state directory"));
+            }
+            if let Some(held) = machine_files.iter().find(|path| path.starts_with(&dir)) {
+                return Err(refusal(held, "where agentmux reads its machine file"));
+            }
+        }
+        Ok(())
     }
 
     /// Refuse a launch for the reasons that belong to this process rather than to any run.
@@ -1261,4 +1317,87 @@ pub(super) fn can_create_files_in(store: &Path) -> bool {
             std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
         ),
     }
+}
+
+/// `path` resolved as the kernel resolves it, a component at a time, following every symlink it
+/// crosses, those inside a link's target too.
+///
+/// Returns where it leads and where each link it crossed is: a link can be replaced where it is,
+/// which changes where the path leads without touching where it led.
+/// From the first component that does not exist, the rest is kept as written, `..` included,
+/// since what it leads to is decided only once that component is created.
+/// Both are canonical as far as they exist, so that two spellings of one place compare equal.
+/// After 40 links, as many as Linux follows, the rest is kept as written.
+fn resolve(path: &Path) -> (PathBuf, Vec<PathBuf>) {
+    let mut pending: std::collections::VecDeque<PathBuf> = path
+        .components()
+        .map(|part| PathBuf::from(part.as_os_str()))
+        .collect();
+    let mut current = PathBuf::new();
+    let mut links = Vec::new();
+    while let Some(part) = pending.pop_front() {
+        if part.has_root() || part.as_os_str() == std::path::Component::CurDir.as_os_str() {
+            current.push(part);
+            continue;
+        }
+        if part.as_os_str() == std::path::Component::ParentDir.as_os_str() {
+            current.pop();
+            continue;
+        }
+        let next = current.join(&part);
+        match std::fs::read_link(&next) {
+            Ok(target) if links.len() < 40 => {
+                links.push(canonical(&current).join(&part));
+                if target.is_absolute() {
+                    current = PathBuf::new();
+                }
+                for part in target.components().rev() {
+                    pending.push_front(PathBuf::from(part.as_os_str()));
+                }
+            }
+            // Missing only when the filesystem says so: a component whose metadata is denied
+            // still counts as there.
+            Err(_)
+                if std::fs::symlink_metadata(&next)
+                    .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                current = next;
+                current.extend(pending.drain(..));
+                break;
+            }
+            _ => current = next,
+        }
+    }
+    (canonical(&current), links)
+}
+
+/// `path` canonical as far as it exists, with the rest appended as written.
+fn canonical(path: &Path) -> PathBuf {
+    let mut existing = path;
+    let mut rest = Vec::new();
+    loop {
+        if let Ok(real) = existing.canonicalize() {
+            return rest.iter().rev().fold(real, |path, part| path.join(part));
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                existing = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+/// Where `path` leads, its symlinks followed.
+fn resolved(path: &Path) -> PathBuf {
+    resolve(path).0
+}
+
+/// Every place a write would change what `path` leads to: where it leads, and where each link on
+/// the way is.
+fn locations(path: &Path) -> Vec<PathBuf> {
+    let (leads_to, mut links) = resolve(path);
+    links.push(leads_to);
+    links
 }
