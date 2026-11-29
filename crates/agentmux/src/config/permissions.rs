@@ -31,16 +31,12 @@ use crate::vendor::codex::CodexPermissions;
 
 use super::{Account, AccountAlias, ConfigError};
 
-/// The most an agy delegate may write when the machine file sets no `agy.limits.max_sandbox`.
+/// The most a Codex or agy delegate may write when the machine file sets no `max_sandbox` for its
+/// vendor.
 ///
-/// Read-only, unlike Codex's: agy's write modes rest on settings agentmux pins rather than on a
-/// sandbox agy keeps itself, so the owner opts in to them.
-pub const BUILT_IN_MAX_AGY_SANDBOX: SandboxMode = SandboxMode::ReadOnly;
-
-/// The most a Codex delegate may write when the machine file sets no `codex.limits.max_sandbox`.
-///
-/// Full access lifts the sandbox and its network restriction together, which is the owner's to
-/// allow, never a caller's.
+/// Full access lifts the sandbox, and for Codex its network restriction with it, which is the
+/// owner's to allow, never a caller's.
+/// A consultation still reads only unless its caller asks for more.
 pub const BUILT_IN_MAX_SANDBOX: SandboxMode = SandboxMode::WorkspaceWrite;
 
 /// The oldest codex release whose `exec` is known to honour a permission profile defined and
@@ -284,7 +280,7 @@ pub struct AgyLimits {
     /// Whether a delegate may run in the user's own home; `true` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_user_config: Option<bool>,
-    /// The most a delegate may write; [`BUILT_IN_MAX_AGY_SANDBOX`] when unset.
+    /// The most a delegate may write; [`BUILT_IN_MAX_SANDBOX`] when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_sandbox: Option<SandboxMode>,
 }
@@ -293,7 +289,7 @@ impl AgyPolicy {
     /// The most a delegate may write.
     #[must_use]
     pub fn max_sandbox(&self) -> SandboxMode {
-        self.limits.max_sandbox.unwrap_or(BUILT_IN_MAX_AGY_SANDBOX)
+        self.limits.max_sandbox.unwrap_or(BUILT_IN_MAX_SANDBOX)
     }
 
     /// Whether the limits let a delegate run under `sandbox`.

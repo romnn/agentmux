@@ -183,8 +183,7 @@ pub struct PermissionParams {
     /// delegate told to write its report completes the work, fails the write, and reports the
     /// failure instead of the findings.
     /// `danger_full_access` lifts the sandbox and is refused unless this machine allows it.
-    /// An `agy` delegate may write only where this machine allows it, `read_only` otherwise;
-    /// `workspace_write` runs its commands in agy's terminal sandbox.
+    /// For an `agy` delegate, `workspace_write` runs its commands in agy's terminal sandbox.
     #[serde(default)]
     #[schemars(schema_with = "sandbox_schema")]
     pub sandbox: Option<SandboxMode>,

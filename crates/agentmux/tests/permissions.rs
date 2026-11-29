@@ -882,8 +882,8 @@ fn claude_permissions_reach_the_cli() -> Result<()> {
     Ok(())
 }
 
-/// An agy delegate may write only once the machine file raises `agy.limits.max_sandbox`, whose
-/// built-in value is read-only, unlike Codex's.
+/// An agy delegate may build within agentmux's own limit, as a Codex one may, and run unconfined
+/// only once the machine file raises `agy.limits.max_sandbox`.
 #[gtest]
 fn an_agy_delegate_writes_only_where_the_owner_allows_it() -> Result<()> {
     let agy = |sandbox| -> Result<Delegate> {
@@ -896,30 +896,29 @@ fn an_agy_delegate_writes_only_where_the_owner_allows_it() -> Result<()> {
         })
     };
 
-    let refused = build(&agy(SandboxMode::WorkspaceWrite)?, &Config::default(), None)
-        .err()
-        .or_fail()?;
+    assert_that!(
+        build(&agy(SandboxMode::WorkspaceWrite)?, &Config::default(), None),
+        ok(anything())
+    );
+    let refused = build(
+        &agy(SandboxMode::DangerFullAccess)?,
+        &Config::default(),
+        None,
+    )
+    .err()
+    .or_fail()?;
     assert_that!(
         refused.to_string(),
         contains_substring(
-            "Cannot launch agy: sandbox=\"workspace_write\" exceeds \
-             agy.limits.max_sandbox=\"read_only\""
+            "Cannot launch agy: sandbox=\"danger_full_access\" exceeds \
+             agy.limits.max_sandbox=\"workspace_write\""
         )
     );
 
-    let config = machine("[agy.limits]\nmax_sandbox = \"workspace_write\"\n")?;
+    let config = machine("[agy.limits]\nmax_sandbox = \"danger_full_access\"\n")?;
     assert_that!(
-        build(&agy(SandboxMode::WorkspaceWrite)?, &config, None),
+        build(&agy(SandboxMode::DangerFullAccess)?, &config, None),
         ok(anything())
-    );
-    let refused = build(&agy(SandboxMode::DangerFullAccess)?, &config, None)
-        .err()
-        .or_fail()?;
-    assert_that!(
-        refused.to_string(),
-        contains_substring(format!(
-            "exceeds agy.limits.max_sandbox=\"workspace_write\" in {MACHINE_FILE}"
-        ))
     );
     Ok(())
 }

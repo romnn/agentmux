@@ -558,7 +558,7 @@ disallowed_tools = ["Bash(git push *)"]
 allowed_permission_modes = ["plan", "default", "acceptEdits", "dontAsk", "auto"]
 
 [agy.limits]
-max_sandbox = "workspace_write"  # unset: agy only reads
+max_sandbox = "danger_full_access"  # unset: "workspace_write", as for Codex
 ```
 
 Callers choose within those limits: `ignore_user_config`, `sandbox` and `network_access` for
@@ -576,8 +576,8 @@ the owner can raise this limit.
 
 With no file, every vendor loads the user's configuration, Codex runs read-only with its network
 left to Codex's own configuration, and Claude runs in plan mode with the read-only tool list.
-`danger_full_access` and `bypassPermissions`, and any agy mode that writes, can be asked for only
-when the machine file allows them, and a default its own limits refuse fails the load.
+`danger_full_access` and `bypassPermissions` can be asked for only when the machine file allows
+them, and a default its own limits refuse fails the load.
 `allow_network = false` also switches the network off for a consultation that did not choose, so
 the user's configuration cannot switch it on. Every limit is the machine file's alone; `agentmux accounts`, `quota` and the MCP server's
 instructions list each vendor's defaults and limits.
@@ -676,8 +676,8 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   rules for MCP calls, browser actions and downloads, which win over any rule allowing them, and
   `useG1Credits: false`, so a model whose quota is used up stops rather than spending AI credits.
   `read_only`, the default, also denies every command and file write; reading files is allowed,
-  and fetching a URL asks, which headless agy denies. The two modes that write need the owner to
-  raise `[agy.limits] max_sandbox`, which is `read_only` unless set:
+  and fetching a URL asks, which headless agy denies. The two modes that write are asked for with
+  `sandbox`, within `[agy.limits] max_sandbox`, which is `workspace_write` unless set:
   - `workspace_write` runs commands in agy's terminal sandbox (`--sandbox`, `accept-edits`,
     `proceed-in-sandbox`), and a command asking to leave the sandbox is refused. agy documents
     its own temporary and build-cache directories as writable there too; probed on Linux, the
