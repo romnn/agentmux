@@ -51,6 +51,9 @@ pub enum Warning<'a> {
         steerable: bool,
         /// Whether a reply can reach the delegate in a new turn, through a follow-up.
         resumable: bool,
+        /// Whether the delegate's session would be refused a follow-up with the consultation's
+        /// own settings, which another follow-up may still get past.
+        follow_up_refused: bool,
     },
     /// A turn left processes running when it ended, which agentmux signalled to stop, so work in
     /// them may be incomplete.
@@ -60,7 +63,8 @@ pub enum Warning<'a> {
         /// Where it would have been saved.
         store: &'a Path,
     },
-    /// The delegate's session would be refused a follow-up, for the reason given.
+    /// A follow-up of the delegate's session with the consultation's own settings would be
+    /// refused, for the reason given.
     FollowUpRefused {
         /// Why, as the follow-up would say it.
         reason: &'a str,
@@ -113,6 +117,7 @@ impl RunStatus {
                 questions: &self.delegate_questions,
                 steerable: self.steerable,
                 resumable: self.resumable,
+                follow_up_refused: self.follow_up_refused.is_some(),
             });
         }
         warnings.extend(self.left_running.iter().map(Warning::LeftRunning));

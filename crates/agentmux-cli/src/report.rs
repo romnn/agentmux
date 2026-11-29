@@ -141,7 +141,8 @@ fn warning_lines(warning: &Warning<'_>) -> Vec<String> {
         )],
         Warning::FollowUpRefused { reason } => {
             vec![format!(
-                "  WARNING     a follow-up would be refused: {reason}"
+                "  WARNING     a follow-up with the consultation's own settings would be refused: \
+                 {reason}"
             )]
         }
         Warning::BrokeContinuity => vec![

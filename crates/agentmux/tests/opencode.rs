@@ -793,6 +793,41 @@ fn a_follow_up_into_a_missing_session_fails() -> Result<()> {
     Ok(())
 }
 
+/// A follow-up the machine file now refuses is not offered, and `status` says why, as the
+/// follow-up itself would: first a request variable the file no longer allows, then a file that no
+/// longer parses.
+#[gtest]
+fn a_follow_up_the_machine_file_refuses_is_not_offered() -> Result<()> {
+    let (store, _launcher, dir) =
+        store_configured("[launch]\nrequest_env = [\"REVIEW_MODE\"]\n", &[])?;
+    let run_id = start_opencode(
+        &store,
+        dir.path(),
+        "ollama/qwen",
+        None,
+        &[("REVIEW_MODE", "strict")],
+    )?
+    .or_fail()?;
+    let offered = store.status(&run_id).or_fail()?;
+    assert_that!(offered.resumable, eq(true));
+    assert_that!(offered.follow_up_refused, none());
+
+    for config in ["[launch]\nrequest_env = []\n", "[launch\n"] {
+        agentmux::testing::write_config_file(dir.path().join("agentmux.toml"), config).or_fail()?;
+
+        let status = store.status(&run_id).or_fail()?;
+        let refusal = store
+            .follow_up(&run_id, "and now?")
+            .err()
+            .or_fail()?
+            .to_string();
+
+        expect_that!(status.resumable, eq(false), "{config}");
+        expect_that!(status.follow_up_refused, some(eq(&refusal)), "{config}");
+    }
+    Ok(())
+}
+
 /// A store whose machine file says `config`, whose host environment holds `host` beside the path
 /// to that file, and whose every turn plays opencode's recorded capture; the launcher records what
 /// each turn's driver was started with.

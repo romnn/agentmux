@@ -176,19 +176,15 @@ pub fn warnings(status: &RunStatus) -> String {
                 questions,
                 steerable,
                 resumable,
-            } => out.push_str(&status_asked_warning(questions, steerable, resumable)),
+                follow_up_refused,
+            } => out.push_str(&status_asked_warning(
+                questions,
+                steerable,
+                resumable,
+                follow_up_refused,
+            )),
             Warning::LeftRunning(left_running) => out.push_str(&left_running_warning(left_running)),
-            Warning::SessionNotSaved { store: session_store_path } => {
-                out.push_str(&indoc::formatdoc! {"
-                    warning:    this consultation cannot be followed up: {fact}.
-                                Launching from an agent's sandboxed shell does that, because the delegate
-                                inherits the sandbox. The answer is unaffected; for a follow-up, start a
-                                new consultation through the agentmux MCP server, which runs outside the
-                                sandbox.
-                    ",
-                    fact = describe_unsaved_session_store(session_store_path),
-                });
-            }
+            Warning::SessionNotSaved { store } => out.push_str(&session_not_saved_warning(store)),
             Warning::FollowUpRefused { reason } => out.push_str(&follow_up_refused_warning(reason)),
             Warning::BrokeContinuity => out.push_str(
                 "warning:    a follow-up did not resume the earlier session.\n\
@@ -259,28 +255,50 @@ enum ReplyPath {
 
 impl ReplyPath {
     /// The way a status says a reply can go: the running turn first, then a follow-up.
-    fn of(steerable: bool, resumable: bool) -> Self {
+    fn of(steerable: bool, resumable: bool, follow_up_refused: bool) -> Self {
         if steerable {
             Self::Steer
         } else if resumable {
             Self::FollowUp
+        } else if follow_up_refused {
+            Self::FollowUpIfResumable
         } else {
             Self::Nowhere
         }
     }
 }
 
+/// The status warning for a session the delegate could not save in `store`.
+fn session_not_saved_warning(store: &std::path::Path) -> String {
+    indoc::formatdoc! {"
+        warning:    this consultation cannot be followed up: {fact}.
+                    Launching from an agent's sandboxed shell does that, because the delegate
+                    inherits the sandbox. The answer is unaffected; for a follow-up, start a
+                    new consultation through the agentmux MCP server, which runs outside the
+                    sandbox.
+        ",
+        fact = describe_unsaved_session_store(store),
+    }
+}
+
 /// The status warning for a follow-up that would be refused for `reason`.
 fn follow_up_refused_warning(reason: &str) -> String {
-    format!("warning:    a follow-up would be refused: {reason}\n")
+    format!(
+        "warning:    a follow-up with the consultation's own settings would be refused: {reason}\n"
+    )
 }
 
 /// The `asked:` block of a status, which summarises the questions and names the way a reply can
 /// go.
-fn status_asked_warning(questions: &[TurnQuestion], steerable: bool, resumable: bool) -> String {
+fn status_asked_warning(
+    questions: &[TurnQuestion],
+    steerable: bool,
+    resumable: bool,
+    follow_up_refused: bool,
+) -> String {
     asked_warning(
         questions,
-        ReplyPath::of(steerable, resumable),
+        ReplyPath::of(steerable, resumable, follow_up_refused),
         QuestionDetail::Summary,
     )
 }
@@ -1009,4 +1027,23 @@ pub(crate) fn blocked_models(rules: &[ModelRules<'_>]) -> Option<String> {
             blocked.join("; ")
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use googletest::prelude::*;
+
+    use super::ReplyPath;
+
+    /// A follow-up refused with the consultation's own settings may still get through with other
+    /// settings, so the reply is conditional rather than impossible.
+    #[gtest]
+    fn a_refused_follow_up_leaves_a_conditional_reply() {
+        expect_that!(
+            ReplyPath::of(false, false, true),
+            eq(ReplyPath::FollowUpIfResumable)
+        );
+        expect_that!(ReplyPath::of(false, false, false), eq(ReplyPath::Nowhere));
+        expect_that!(ReplyPath::of(false, true, false), eq(ReplyPath::FollowUp));
+    }
 }

@@ -140,11 +140,13 @@ pub struct RunStatus {
     pub stderr_path: PathBuf,
     /// The size of the rendered transcript, which is also the cursor a `tail` would end at.
     pub transcript_bytes: u64,
-    /// Whether a follow-up would be accepted: the delegate announced a resumable session, and the
-    /// follow-up passes every check it makes before it launches.
+    /// Whether a follow-up with the consultation's own settings would be accepted: the delegate
+    /// announced a resumable session, and such a follow-up passes every check it makes before it
+    /// launches.
     pub resumable: bool,
-    /// Why a follow-up of the session the delegate announced would be refused, such as a machine
-    /// file that no longer loads, or `None` when it would be accepted or there is no such session.
+    /// Why a follow-up of the session the delegate announced, with the consultation's own
+    /// settings, would be refused, such as a machine file that no longer loads; `None` when it
+    /// would be accepted or there is no such session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub follow_up_refused: Option<String>,
     /// Whether `steer` can reach the newest turn: it is running and takes input now, as a Codex
