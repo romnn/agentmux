@@ -409,6 +409,10 @@ impl LockedRun<'_> {
         let supervised = read_json::<SupervisorRecord>(&dir.supervisor())?.is_some_and(|record| {
             is_this_process(record.launched) || !self.store.child_has_gone(record.launched)
         });
+        // Asked before the store is read: nobody resumes a turn whose supervisor has gone.
+        if !supervised {
+            return Ok(());
+        }
         // The store asked is the one this turn ran with, which is where its resume, run in this
         // turn's environment, looks; read from its record, so the decision does not depend on
         // which process settles the turn.
@@ -418,7 +422,7 @@ impl LockedRun<'_> {
                 RunStore::refuse_unheld_session(meta, config_dir.as_deref(), &session)
             })
             .is_ok();
-        if !supervised || !resumable {
+        if !resumable {
             return Ok(());
         }
         let delay = TimeDelta::from_std(plan.policy.delay_before(attempt)).unwrap_or_default();
