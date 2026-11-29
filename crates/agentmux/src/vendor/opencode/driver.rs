@@ -122,6 +122,8 @@ impl OpencodePlan {
         [
             ("HOME", below("")),
             ("USERPROFILE", below("")),
+            ("APPDATA", below("appdata")),
+            ("LOCALAPPDATA", below("localappdata")),
             ("XDG_CONFIG_HOME", below("config")),
             ("XDG_DATA_HOME", below("data")),
             ("XDG_STATE_HOME", below("state")),

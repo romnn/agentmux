@@ -1546,7 +1546,7 @@ impl Delegate {
                 agy::native_args(model, effort, plan, isolation, &mut env, store_root)?
             }
             Permissions::Pi => pi::native_args(isolation)?,
-            Permissions::Opencode => opencode::native_args(isolation, &mut env)?,
+            Permissions::Opencode => opencode::native_args(isolation, billing, &mut env)?,
         };
         Ok(Invocation::of_delegate(self.vendor(), args, env, billing))
     }

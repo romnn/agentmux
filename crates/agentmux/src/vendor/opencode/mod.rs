@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 
 use crate::accounting::{ReadSpend, Scope, Tokens};
 use crate::delegate::{
-    Delegate, DelegateError, DriverPlan, Invocation, Isolation, LaunchRequest, PreparedLaunch,
-    SessionRef, Vendor,
+    Billing, Delegate, DelegateError, DriverPlan, Invocation, Isolation, LaunchRequest,
+    PreparedLaunch, SessionRef, Vendor,
 };
 use crate::run::LaunchMode;
 use crate::transcript::Usage;
@@ -21,6 +21,10 @@ use driver::{OpencodePlan, OpencodeSession};
 
 /// opencode's own arguments for one turn under `isolation`, with every `OPENCODE_*` name removed
 /// from `env`: the driver sets the ones the server runs with over every other layer.
+///
+/// Under [`Billing::Subscription`], `GOOGLE_CLOUD_PROJECT` is removed too, because opencode's
+/// Vertex plugin bills that project.
+/// agy reads it as well, so it is not among the billing names every vendor shares.
 ///
 /// `serve --stdio` announces a loopback port of the system's choosing on stdout and lives as long
 /// as its stdin is open.
@@ -31,12 +35,17 @@ use driver::{OpencodePlan, OpencodeSession};
 /// configuration: opencode's database holds the user's logins beside its sessions.
 pub(crate) fn native_args(
     isolation: Isolation,
+    billing: Billing,
     env: &mut BTreeMap<String, String>,
 ) -> Result<Vec<String>, DelegateError> {
     if isolation.inherits() {
         return Err(DelegateError::OpencodeInherits);
     }
-    env.retain(|name, _| !name.to_ascii_uppercase().starts_with("OPENCODE_"));
+    env.retain(|name, _| {
+        let upper = name.to_ascii_uppercase();
+        let vertex_project = billing == Billing::Subscription && upper == "GOOGLE_CLOUD_PROJECT";
+        !(upper.starts_with("OPENCODE_") || vertex_project)
+    });
     Ok(
         ["serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"]
             .map(str::to_owned)

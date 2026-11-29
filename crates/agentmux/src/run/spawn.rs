@@ -744,6 +744,16 @@ fn write_driver_plan(turn: &TurnDir, plan: &DriverPlan) -> Result<(), RunError> 
 }
 
 impl RunStore {
+    /// What `invocation`, the CLI of a `vendor` delegate, says its version is.
+    ///
+    /// opencode is never asked: it sets up its home before it reads `--version`, so it would write
+    /// into the user's own, and its driver checks the release in the consultation's home instead.
+    fn cli_version(&self, vendor: Vendor, invocation: &Invocation, cwd: &Path) -> Option<String> {
+        (vendor != Vendor::Opencode)
+            .then(|| self.launcher.version(invocation, cwd))
+            .flatten()
+    }
+
     /// Everything between claiming a turn directory and recording the running child in it.
     ///
     /// The turn's delegate was held to the machine file's limits by the caller that admitted it;
@@ -796,7 +806,7 @@ impl RunStore {
         // as its ancestor, and the platform default can differ between the two environments.
         invocation.set_state_dir_env(Self::STATE_DIR_ENV, &self.root);
         // Asked of the delegate's own CLI before its vendor can put a driver in its place.
-        let cli_version = self.launcher.version(&invocation, &meta.cwd);
+        let cli_version = self.cli_version(admitted.vendor(), &invocation, &meta.cwd);
         // Asked after the version probe, which can take seconds, because an upgrade during it
         // would otherwise launch the new build with the plan this one writes; the caller gives
         // the claimed turn back.

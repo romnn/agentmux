@@ -2127,8 +2127,9 @@ fn a_pi_turn_carries_no_credential_into_its_launch() -> Result<()> {
 
 /// An opencode turn always runs isolated and driven: loading the user's configuration and a store
 /// without a driver are both refused.
-/// Its launch carries no credential, and no `OPENCODE_*` name of any layer's, not even one the
-/// machine forwards: the driver sets every one opencode runs with.
+/// Its launch carries no credential, no Vertex project, and no `OPENCODE_*` name of any layer's,
+/// not even one the machine forwards: the driver sets every one opencode runs with.
+/// opencode is never asked its version, which would run it in the user's own home.
 #[gtest]
 fn an_opencode_turn_runs_isolated_without_an_opencode_name_of_its_own() -> Result<()> {
     let state = tempfile::tempdir().or_fail()?;
@@ -2137,6 +2138,7 @@ fn an_opencode_turn_runs_isolated_without_an_opencode_name_of_its_own() -> Resul
         "OPENCODE_DB",
         "GITLAB_TOKEN",
         "OPENAI_API_KEY",
+        "GOOGLE_CLOUD_PROJECT",
     ];
     let config = state.path().join("agentmux.toml");
     std::fs::write(
@@ -2198,12 +2200,17 @@ fn an_opencode_turn_runs_isolated_without_an_opencode_name_of_its_own() -> Resul
     );
     store.start(&request(None))?;
     let launch = launcher.launches().into_iter().next().or_fail()?;
-    let plan = std::fs::read_to_string(launch.args.get(1).or_fail()?).or_fail()?;
+    let plan_path = Path::new(launch.args.get(1).or_fail()?);
+    let plan = std::fs::read_to_string(plan_path).or_fail()?;
     let written = format!("{:?} {plan} {:?}", launch.args, launch.env);
     expect_that!(written, not(contains_substring("sentinel")));
     expect_that!(
         launch.env.keys().collect::<Vec<_>>(),
         not(contains(starts_with("OPENCODE_")))
     );
+    // The scripted launcher would have named a version, had the store asked for one.
+    let record = std::fs::read_to_string(plan_path.with_file_name("invocation.json")).or_fail()?;
+    let record: serde_json::Value = serde_json::from_str(&record).or_fail()?;
+    expect_that!(record.get("cli_version"), none());
     Ok(())
 }
