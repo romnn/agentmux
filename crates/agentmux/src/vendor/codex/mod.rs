@@ -5,7 +5,7 @@ pub mod fold;
 pub mod quota;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
@@ -142,6 +142,59 @@ pub(crate) fn config_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .or_else(|| Some(crate::config::home_dir(env)?.join(".codex")))
+}
+
+/// Whether Codex's session store `sessions` holds a rollout of the thread `thread_id`.
+///
+/// Rollouts are filed under `sessions/YYYY/MM/DD/`, under every name codex resumes a thread
+/// from: `rollout-<timestamp>-<thread_id>.jsonl`, compressed to `.jsonl.zst`, or with the
+/// rollout's own id after the thread's as `<thread_id>_<rollout_id>` once `thread/revert` started
+/// one.
+/// `archived_sessions/` is not searched, because codex refuses to resume an archived thread.
+///
+/// # Errors
+///
+/// Returns the error of a directory or an entry that cannot be read, so a search that could not
+/// look everywhere is never taken for a miss.
+pub(crate) fn holds_rollout(sessions: &Path, thread_id: &str) -> std::io::Result<bool> {
+    fn walk(dir: &Path, thread_id: &str, depth: usize) -> std::io::Result<bool> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            // The entry's own type costs no further call on the common platforms, so a miss over
+            // thousands of rollouts stays cheap.
+            // Only a symlink is followed, such as a day moved to another disk and linked back.
+            let mut file_type = entry.file_type()?;
+            if file_type.is_symlink() {
+                file_type = std::fs::metadata(&path)?.file_type();
+            }
+            if file_type.is_dir() {
+                if depth < 4 && walk(&path, thread_id, depth + 1)? {
+                    return Ok(true);
+                }
+            } else if file_type.is_file()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| is_rollout_of(name, thread_id))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    walk(sessions, thread_id, 0)
+}
+
+/// Whether `name` is the name of a rollout of the thread `thread_id`, as codex parses one:
+/// `rollout-`, a `YYYY-MM-DDThh-mm-ss` timestamp, `-`, the thread id with an optional
+/// `_<rollout_id>`, then `.jsonl` with an optional `.zst`.
+fn is_rollout_of(name: &str, thread_id: &str) -> bool {
+    let name = name.strip_suffix(".zst").unwrap_or(name);
+    name.strip_prefix("rollout-")
+        .and_then(|name| name.strip_suffix(".jsonl"))
+        .and_then(|name| name.get("YYYY-MM-DDThh-mm-ss-".len()..))
+        .is_some_and(|ids| ids.split_once('_').map_or(ids, |(thread, _)| thread) == thread_id)
 }
 
 /// How much of the filesystem a Codex delegate's commands may write.
@@ -463,4 +516,67 @@ pub fn codex_supports_permission_profiles(cli_version: Option<&str>) -> bool {
     cli_version
         .and_then(release_of)
         .is_some_and(|release| release >= crate::config::PERMISSION_PROFILE_MIN_CODEX)
+}
+
+#[cfg(test)]
+mod tests {
+    use googletest::prelude::*;
+
+    use super::holds_rollout;
+
+    const THREAD: &str = "01a0784a-915b-7d92-a381-b53d765296c4";
+
+    /// A thread's rollout is found under every name codex resumes it from, and another thread's
+    /// is not taken for it.
+    #[gtest]
+    fn a_rollout_is_found_under_every_name_codex_resumes_it_from() -> Result<()> {
+        let sessions = tempfile::tempdir().or_fail()?;
+        let day = sessions.path().join("2026/09/07");
+        std::fs::create_dir_all(&day).or_fail()?;
+        for name in [
+            // Compressed
+            format!("rollout-2026-09-07T01-53-34-{THREAD}.jsonl.zst"),
+            // Started by `thread/revert`, with a rollout id of its own
+            format!(
+                "rollout-2026-09-07T01-53-34-{THREAD}_019a0000-0000-7000-8000-000000000000.jsonl"
+            ),
+        ] {
+            let rollout = day.join(name);
+            std::fs::write(&rollout, "").or_fail()?;
+            expect_that!(holds_rollout(sessions.path(), THREAD).or_fail()?, eq(true));
+            std::fs::remove_file(&rollout).or_fail()?;
+        }
+
+        // Another thread's rollout, even one that carries this thread's id as its rollout id.
+        std::fs::write(
+            day.join(format!(
+                "rollout-2026-09-07T01-53-34-019a0000-0000-7000-8000-000000000000_{THREAD}.jsonl"
+            )),
+            "",
+        )
+        .or_fail()?;
+        expect_that!(holds_rollout(sessions.path(), THREAD).or_fail()?, eq(false));
+        Ok(())
+    }
+
+    /// A directory the search cannot list leaves the answer unknown rather than a miss.
+    #[cfg(unix)]
+    #[gtest]
+    fn a_directory_that_cannot_be_listed_is_not_a_miss() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let sessions = tempfile::tempdir().or_fail()?;
+        let day = sessions.path().join("2026/09/07");
+        std::fs::create_dir_all(&day).or_fail()?;
+        std::fs::set_permissions(&day, std::fs::Permissions::from_mode(0o000)).or_fail()?;
+        // Root lists through any mode bits, so there would be no refusal to observe.
+        let refused = std::fs::read_dir(&day).is_err();
+        let found = holds_rollout(sessions.path(), THREAD);
+        // Restored whatever happened above, or the temporary directory cannot be removed.
+        std::fs::set_permissions(&day, std::fs::Permissions::from_mode(0o755)).or_fail()?;
+        if refused {
+            expect_that!(found, err(anything()));
+        }
+        Ok(())
+    }
 }

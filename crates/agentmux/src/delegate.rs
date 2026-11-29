@@ -807,24 +807,32 @@ impl Vendor {
         }
     }
 
-    /// Whether the session store `store` still holds `session`, so that a resume finds it.
+    /// Whether the session store `store`, as [`Vendor::session_store`] names it, still holds
+    /// `session`, so that a resume finds it.
     ///
     /// Only reads the store.
-    /// A store that is not there at all is no evidence the session is gone: the CLI never wrote
-    /// where agentmux looked.
+    /// A store that is not there holds nothing when the configuration directory it belongs to is
+    /// there: the store was deleted or moved.
+    /// When that directory is not there either, the CLI was never set up where agentmux looked,
+    /// which says nothing about the session, as for the probe of whether the store can be written.
     ///
     /// # Errors
     ///
-    /// Returns the error of any part of the search that cannot be read, `store` itself included,
-    /// which leaves the answer unknown; and [`std::io::ErrorKind::Unsupported`] for pi, which has
-    /// no store.
+    /// Returns the error of any part of the search that cannot be read, a missing configuration
+    /// directory's included, which leaves the answer unknown, and
+    /// [`std::io::ErrorKind::Unsupported`] for pi, which has no store.
     pub(crate) fn holds_session(self, store: &Path, session: &SessionRef) -> std::io::Result<bool> {
-        std::fs::metadata(store)?;
+        if !store.try_exists()? {
+            return match store.parent() {
+                Some(config_dir) if config_dir.try_exists()? => Ok(false),
+                _ => Err(std::io::ErrorKind::NotFound.into()),
+            };
+        }
         let id = session.as_str();
         match self {
             Self::Claude => claude::holds_session(store, id),
-            Self::Codex => Ok(codex::quota::find_rollout(store, id)?.is_some()),
-            Self::Agy => store.join(format!("{id}.db")).try_exists(),
+            Self::Codex => codex::holds_rollout(store, id),
+            Self::Agy => crate::vendor::is_file(&store.join(format!("{id}.db"))),
             Self::Pi => Err(std::io::ErrorKind::Unsupported.into()),
         }
     }

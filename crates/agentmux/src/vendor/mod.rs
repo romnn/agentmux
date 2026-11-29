@@ -10,3 +10,18 @@ pub mod claude;
 pub mod codex;
 pub mod opencode;
 pub mod pi;
+
+use std::path::Path;
+
+/// Whether `path` is a regular file, following a symlink, and `false` when nothing is there.
+///
+/// # Errors
+///
+/// Returns any other error reading it, which leaves the answer unknown.
+pub(crate) fn is_file(path: &Path) -> std::io::Result<bool> {
+    match std::fs::metadata(path) {
+        Ok(metadata) => Ok(metadata.is_file()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}

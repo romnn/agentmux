@@ -149,7 +149,7 @@ pub(crate) fn holds_session(projects: &Path, session: &str) -> std::io::Result<b
     let transcript = format!("{session}.jsonl");
     for entry in std::fs::read_dir(projects)? {
         let entry = entry?;
-        if entry.file_type()?.is_dir() && entry.path().join(&transcript).try_exists()? {
+        if entry.file_type()?.is_dir() && super::is_file(&entry.path().join(&transcript))? {
             return Ok(true);
         }
     }
