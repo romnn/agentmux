@@ -1098,7 +1098,8 @@ fn a_writer_is_refused_a_working_directory_holding_agentmuxs_policy() -> Result<
 
 /// A symlink on the way to the machine file counts where the link is: a writer in the checkout
 /// holding one could replace it, and with it the file the next turn reads. That holds for a link
-/// in the path's directories, and for one a link outside the checkout leads to.
+/// in the path's directories, for one a link outside the checkout leads to, and for a link through
+/// a directory the checkout could create.
 #[cfg(unix)]
 #[gtest]
 fn a_writer_is_refused_a_checkout_holding_a_link_to_the_machine_file() -> Result<()> {
@@ -1111,15 +1112,28 @@ fn a_writer_is_refused_a_checkout_holding_a_link_to_the_machine_file() -> Result
     std::os::unix::fs::symlink(&file, checkout.path().join("current.toml")).or_fail()?;
     let entry = outside.path().join("entry.toml");
     std::os::unix::fs::symlink(checkout.path().join("current.toml"), &entry).or_fail()?;
+    // A fallback in a home of its own, linked through a directory the checkout does not have
+    // yet: creating it would activate the link, whatever its `..` would leave once it exists.
+    let home = tempfile::tempdir().or_fail()?;
+    let through_missing = checkout.path().join("generated").join("..").join("..");
+    std::os::unix::fs::symlink(
+        through_missing.join("policy.toml"),
+        home.path().join("agentmux.toml"),
+    )
+    .or_fail()?;
 
-    for config in [checkout.path().join("policy").join("agentmux.toml"), entry] {
+    for (name, config) in [
+        (
+            "AGENTMUX_CONFIG",
+            checkout.path().join("policy").join("agentmux.toml"),
+        ),
+        ("AGENTMUX_CONFIG", entry),
+        ("HOME", home.path().to_path_buf()),
+    ] {
         let state = tempfile::tempdir().or_fail()?;
         let env = BTreeMap::from([
             ("PATH".to_owned(), "/usr/bin".to_owned()),
-            (
-                "AGENTMUX_CONFIG".to_owned(),
-                config.to_string_lossy().into_owned(),
-            ),
+            (name.to_owned(), config.to_string_lossy().into_owned()),
         ]);
         let launcher = Arc::new(ScriptedLauncher::new(codex_turns(1)));
         let store = RunStore::open(state.path(), launcher, env)?;

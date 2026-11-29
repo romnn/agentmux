@@ -1320,10 +1320,13 @@ pub(super) fn can_create_files_in(store: &Path) -> bool {
 }
 
 /// `path` resolved as the kernel resolves it, a component at a time, following every symlink it
-/// crosses, those inside a link's target too, and keeping as written what does not exist yet.
+/// crosses, those inside a link's target too.
 ///
 /// Returns where it leads and where each link it crossed is: a link can be replaced where it is,
 /// which changes where the path leads without touching where it led.
+/// From the first component that does not exist, the rest is kept as written, `..` included,
+/// since what it leads to is decided only once that component is created.
+/// Both are canonical as far as they exist, so that two spellings of one place compare equal.
 /// After 40 links, as many as Linux follows, the rest is kept as written.
 fn resolve(path: &Path) -> (PathBuf, Vec<PathBuf>) {
     let mut pending: std::collections::VecDeque<PathBuf> = path
@@ -1342,9 +1345,14 @@ fn resolve(path: &Path) -> (PathBuf, Vec<PathBuf>) {
             continue;
         }
         let next = current.join(&part);
+        let Ok(metadata) = std::fs::symlink_metadata(&next) else {
+            current = next;
+            current.extend(pending.drain(..));
+            break;
+        };
         match std::fs::read_link(&next) {
-            Ok(target) if links.len() < 40 => {
-                links.push(next);
+            Ok(target) if metadata.file_type().is_symlink() && links.len() < 40 => {
+                links.push(canonical(&current).join(&part));
                 if target.is_absolute() {
                     current = PathBuf::new();
                 }
@@ -1355,7 +1363,25 @@ fn resolve(path: &Path) -> (PathBuf, Vec<PathBuf>) {
             _ => current = next,
         }
     }
-    (current, links)
+    (canonical(&current), links)
+}
+
+/// `path` canonical as far as it exists, with the rest appended as written.
+fn canonical(path: &Path) -> PathBuf {
+    let mut existing = path;
+    let mut rest = Vec::new();
+    loop {
+        if let Ok(real) = existing.canonicalize() {
+            return rest.iter().rev().fold(real, |path, part| path.join(part));
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                existing = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
 }
 
 /// Where `path` leads, its symlinks followed.
