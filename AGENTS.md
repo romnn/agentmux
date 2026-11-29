@@ -80,6 +80,13 @@ place.
 A pull request with a user-facing change (a new feature, a fix users can notice, or a behavior or
 breaking change) adds one bullet under `## Unreleased` in `CHANGELOG.md`: a bold one-line
 statement, optionally followed by one short sentence naming the command, flag, tool or config key.
-A move of the codex pin gets one too. CI, tooling, tests, refactors and dependency bumps get no
-entry. A release moves the Unreleased entries under the new `## vX.Y.Z` heading before the
-bump, which commits `CHANGELOG.md` through `.bumpversion.toml`.
+A move of the codex pin gets one too. Lead a breaking change with `**Breaking:**`. CI, tooling,
+tests, refactors and dependency bumps get no entry. A release moves the Unreleased entries under the
+new `## vX.Y.Z` heading before the bump, which commits `CHANGELOG.md` through `.bumpversion.toml`.
+
+## Versions
+
+The README's "Versioning" section is the promise to users: the surfaces a patch release keeps
+working. A change that breaks one of them, or changes behavior users have to adapt to, is breaking:
+its changelog entry leads with `**Breaking:**`, and any such entry makes the release a minor one.
+No crate is published, so the library crates make no promise of their own.

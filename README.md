@@ -957,6 +957,19 @@ can stop a delegate but its signal reaches only the delegate process: a turn run
 `codex app-server` holds its descendants in a job that ends with the driver, while a directly
 launched CLI's tool subprocesses are not contained.
 
+### Versioning
+
+agentmux stays at `0.x`. A patch release (`0.1.0` → `0.1.1`) needs no change on your side; a minor
+release (`0.1.1` → `0.2.0`) may need one, and [`CHANGELOG.md`](CHANGELOG.md) marks each such change
+**Breaking**. A patch keeps working:
+
+- the `agentmux` command line: its subcommands, flags, exit codes and `--json` output;
+- the MCP server's tools: their names, parameters and results;
+- the machine and project config files, and the `AGENTMUX_CONFIG`, `AGENTMUX_STATE_DIR` and
+  `AGENTMUX_LOG` variables;
+- the consultations on disk: a release reads every run an earlier release of the same minor version
+  wrote, and an MCP server still running the previous patch can go on reading them.
+
 ### License
 
 MIT — see [LICENSE](LICENSE).
