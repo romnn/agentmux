@@ -1144,8 +1144,9 @@ refused.
 A `codex` delegate over the app-server can ask you a question mid-turn, and does not wait for the
 answer: it carries on under an assumption of its own, or polls for a reply. The
 transcript shows each as `### assistant (question)`, and `status`, `list` and `wait` say what was
-asked. agentmux does not track whether a question was answered; reply with `steer` while the turn
-runs, or `follow_up` once it has settled. To hear of one while a reply can still reach the turn,
+asked; `list` counts only those no steer or follow-up has followed. agentmux does not track whether
+a question was answered; reply with `steer` while the turn runs, or `follow_up` once it has
+settled. To hear of one while a reply can still reach the turn,
 pass `or_delegate_question: true` to `wait`, or `--or-delegate-question` to `agentmux wait`,
 which then also returns when the running turn asks something, exiting 12; rearm it with
 `delegate_questions_seen` (or `--delegate-questions-seen`) set to the number of the last question

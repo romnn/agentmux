@@ -578,6 +578,7 @@ impl RunStore {
             ),
             earlier_failures: state.transcript.earlier_failures(),
             delegate_questions: TurnQuestion::of_turns(&state.transcript.turns),
+            unreplied_delegate_questions: TurnQuestion::unreplied(&state.transcript.turns),
             left_running: TurnLeftRunning::of_turns(&state.transcript.turns),
             quota,
             // The newest window wins: an earlier turn's reading is stale the moment another
@@ -717,6 +718,7 @@ impl RunStore {
                 .iter()
                 .map(|turn| turn.delegate_questions.len())
                 .sum(),
+            unreplied_delegate_questions: TurnQuestion::unreplied(&state.transcript.turns),
             created_at: meta.created_at,
             question,
             billing,

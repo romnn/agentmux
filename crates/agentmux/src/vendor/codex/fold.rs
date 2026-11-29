@@ -229,6 +229,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
             Ok(CaptureEvent::Exec(event)) => *event,
             Ok(CaptureEvent::Steer { text }) => {
                 turn.messages.push(Message::steer(text));
+                turn.questions_before_last_steer = Some(turn.delegate_questions.len());
                 continue;
             }
             Ok(CaptureEvent::Question(asked)) => {

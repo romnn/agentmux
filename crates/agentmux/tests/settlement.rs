@@ -894,6 +894,54 @@ async fn a_question_in_an_ended_turn_waits_for_its_settlement() -> Result<()> {
     Ok(())
 }
 
+/// A question counts as unreplied until a steer the capture recorded or a follow-up follows it,
+/// while `status` keeps listing every question.
+#[gtest]
+fn a_steer_or_follow_up_after_a_question_leaves_it_replied() -> Result<()> {
+    let capture = format!(
+        "{STARTED}{}{}\n{}{}\n",
+        question_line("call_1", &["A?", "B?"]),
+        r#"{"type":"agentmux.steer","text":"yes to both"}"#,
+        question_line("call_2", &["C?"]),
+        r#"{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}"#,
+    );
+    let harness = harness([
+        Script::running(capture),
+        Script::running(fixtures::CODEX_HAPPY),
+    ])?;
+    let started = harness.store.start(&request("q")?)?;
+    let counts = || -> Result<(usize, usize, usize)> {
+        let status = harness.store.status(&started.run_id)?;
+        let listed = harness
+            .store
+            .list(10, &agentmux::run::ListFilter::default())?;
+        let summary = listed.first().or_fail()?;
+        assert_that!(
+            summary.delegate_questions,
+            eq(status.delegate_questions.len())
+        );
+        assert_that!(
+            summary.unreplied_delegate_questions,
+            eq(status.unreplied_delegate_questions)
+        );
+        Ok((
+            status.delegate_questions.len(),
+            status.unreplied_delegate_questions,
+            summary.unreplied_delegate_questions,
+        ))
+    };
+
+    // The steer came after A and B, not after C.
+    assert_that!(counts()?, eq((3, 1, 1)));
+
+    harness
+        .launcher
+        .mark_process_gone(harness.launcher.launch_handle(0));
+    harness.store.follow_up(&started.run_id, "and C?")?;
+    assert_that!(counts()?, eq((3, 0, 0)));
+    Ok(())
+}
+
 /// A turn a cancellation has begun to end asks nothing, even before the cancellation records the
 /// capture length it freezes: a question written past that length is not part of the turn.
 ///

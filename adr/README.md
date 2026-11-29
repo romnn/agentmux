@@ -120,6 +120,8 @@ A new decision gets a record with the next number.
   and what a driven turn left running is reported.
 - [0033](0033-delegate-questions-surfaced.md): A delegate's questions are surfaced as asked, never
   as answered, and a wait can return on one.
+- [0040](0040-a-caller-message-after-a-question-is-reported.md): A question a steer or follow-up
+  followed is reported as such, and `list` counts only the others.
 
 ## Claude integration
 
