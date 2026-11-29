@@ -693,10 +693,10 @@ impl RunStore {
     ///
     /// An isolated agy delegate's is in the home this store keeps for it, named without being
     /// made.
-    /// pi keeps no store, so its is not resolved; nor is a directory whose configuration or
-    /// admission fails, which the follow-up reports itself.
+    /// pi and opencode keep no store, so theirs is not resolved; nor is a directory whose
+    /// configuration or admission fails, which the follow-up reports itself.
     pub(super) fn follow_up_config_dir(&self, meta: &Meta, delegate: &Delegate) -> Option<PathBuf> {
-        if let Permissions::Pi = delegate.permissions {
+        if let Permissions::Pi | Permissions::Opencode = delegate.permissions {
             return None;
         }
         // A record from before isolation was pinned could only have run isolated, as the

@@ -517,7 +517,8 @@ pub fn save_announced_session(
 }
 
 /// Where a scripted `vendor` CLI saves `session` in its session store `store`: the shape the real
-/// CLI gives the file, in a project or day of its own; `None` for pi, which keeps no store.
+/// CLI gives the file, in a project or day of its own; `None` for pi and opencode, which keep no
+/// store.
 #[must_use]
 pub fn saved_session(vendor: Vendor, store: &Path, session: &str) -> Option<PathBuf> {
     match vendor {
@@ -528,7 +529,7 @@ pub fn saved_session(vendor: Vendor, store: &Path, session: &str) -> Option<Path
                 .join(format!("rollout-2026-01-01T00-00-00-{session}.jsonl")),
         ),
         Vendor::Agy => Some(store.join(format!("{session}.db"))),
-        Vendor::Pi => None,
+        Vendor::Pi | Vendor::Opencode => None,
     }
 }
 

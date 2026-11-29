@@ -818,7 +818,7 @@ impl Vendor {
     /// # Errors
     ///
     /// Returns the error of any part of the search that cannot be read, which leaves the answer
-    /// unknown, and [`std::io::ErrorKind::Unsupported`] for pi, which has no store.
+    /// unknown, and [`std::io::ErrorKind::Unsupported`] for pi and opencode, which have no store.
     pub(crate) fn holds_session(self, store: &Path, session: &SessionRef) -> std::io::Result<bool> {
         if !store.try_exists()? {
             return Ok(false);
@@ -828,7 +828,7 @@ impl Vendor {
             Self::Claude => claude::holds_session(store, id),
             Self::Codex => codex::holds_rollout(store, id),
             Self::Agy => crate::vendor::is_file(&store.join(format!("{id}.db"))),
-            Self::Pi => Err(std::io::ErrorKind::Unsupported.into()),
+            Self::Pi | Self::Opencode => Err(std::io::ErrorKind::Unsupported.into()),
         }
     }
 
