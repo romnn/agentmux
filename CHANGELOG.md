@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.2.0
+
 - **Breaking: a delegate that may write its working directory is refused one that holds
   agentmux's own policy or state,** such as the home holding the machine file, since it could raise
   its own limits; so is a Claude `continue_fresh` in an edit-permitting mode, which is given the
