@@ -223,7 +223,7 @@ async fn a_live_claude_turn_is_steered() -> Result<()> {
     );
     let run_dir = started.transcript_path.parent().or_fail()?.to_path_buf();
     let deadline = Instant::now() + Duration::from_secs(60);
-    while !capture_lines(&run_dir)?
+    while !capture_lines(&run_dir, 1)?
         .iter()
         .any(|line| bash_call(line).is_some())
     {
@@ -239,7 +239,7 @@ async fn a_live_claude_turn_is_steered() -> Result<()> {
     assert_that!(status.outcome, matches_pattern!(Outcome::Completed { .. }));
     assert_that!(page.text, contains_substring("### user (steer)"));
     // Claude took the steer once Bash had finished, and before it reported its result.
-    let lines = capture_lines(&run_dir)?;
+    let lines = capture_lines(&run_dir, 1)?;
     let bash = lines.iter().find_map(bash_call).or_fail()?;
     let finished = lines
         .iter()
@@ -269,11 +269,12 @@ async fn a_live_claude_turn_is_steered() -> Result<()> {
 
 /// The lines of the first turn's capture in the consultation at `run_dir`, as far as they are
 /// written, which is none before the supervisor has started Claude.
-fn capture_lines(run_dir: &Path) -> Result<Vec<Value>> {
-    let capture = match std::fs::read_to_string(run_dir.join("turns/0001/events.jsonl")) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        read => read.or_fail()?,
-    };
+fn capture_lines(run_dir: &Path, turn: u32) -> Result<Vec<Value>> {
+    let capture =
+        match std::fs::read_to_string(run_dir.join(format!("turns/{turn:04}/events.jsonl"))) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+            read => read.or_fail()?,
+        };
     Ok(capture
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
@@ -359,7 +360,7 @@ async fn a_live_pi_turn_is_steered_followed_up_and_cancelled() -> Result<()> {
         isolation: None,
         permissions: Permissions::Pi,
     };
-    steer_follow_up_and_cancel(delegate, "tool_execution_start").await
+    steer_follow_up_and_cancel(delegate, "tool_execution_start", "message_update").await
 }
 
 /// Start, steer, finish, follow up, and cancel one opencode consultation over the real
@@ -378,12 +379,22 @@ async fn a_live_opencode_turn_is_steered_followed_up_and_cancelled() -> Result<(
         isolation: None,
         permissions: Permissions::Opencode,
     };
-    steer_follow_up_and_cancel(delegate, "session.step.first-token").await
+    steer_follow_up_and_cancel(
+        delegate,
+        "session.step.first-token",
+        "session.step.first-token",
+    )
+    .await
 }
 
 /// Start, steer, finish, follow up, and cancel one consultation of a driven `delegate`, steering
-/// it once its capture shows `steer_at`, and leave none of its processes running.
-async fn steer_follow_up_and_cancel(delegate: Delegate, steer_at: &str) -> Result<()> {
+/// it once its capture shows `steer_at` and cancelling its last turn once that shows `output_at`,
+/// and leave none of its processes running.
+async fn steer_follow_up_and_cancel(
+    delegate: Delegate,
+    steer_at: &str,
+    output_at: &str,
+) -> Result<()> {
     let env: BTreeMap<String, String> = std::env::vars().collect();
     let root = tempfile::tempdir().or_fail()?.keep();
     let project = root.join("project");
@@ -419,14 +430,7 @@ async fn steer_follow_up_and_cancel(delegate: Delegate, steer_at: &str) -> Resul
     let run_dir = started.transcript_path.parent().or_fail()?.to_path_buf();
     // Sent at `steer_at`, before the model call it is meant for; on a slow local model the
     // delegate takes it later than a steer waits to be confirmed, so the transcript decides.
-    let deadline = Instant::now() + TURN_WAIT;
-    while !capture_lines(&run_dir)?
-        .iter()
-        .any(|line| line_type(line) == Some(steer_at))
-    {
-        assert_that!(Instant::now() < deadline, eq(true), "no {steer_at} came");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    wait_for_line(&run_dir, 1, steer_at).await?;
     match store.steer(&id, STEER).await {
         Ok(_) | Err(RunError::Steer(SteerError::Unconfirmed { .. })) => {}
         Err(err) => return Err(err).or_fail(),
@@ -456,7 +460,8 @@ async fn steer_follow_up_and_cancel(delegate: Delegate, steer_at: &str) -> Resul
     let (_, replies) = page.text.split_once("### assistant").or_fail()?;
     assert_that!(replies, contains_substring("ZEPPELIN"));
 
-    // A long turn is stopped once it runs, and nothing of the delegate's is left running.
+    // A long turn is stopped once the model answers, within the driver's own budget, so the store
+    // never had to signal it, and nothing of the delegate's is left running.
     wait_for_status(&store, &id, "the driver never left", |status| {
         status.resumable
     })
@@ -465,14 +470,13 @@ async fn steer_follow_up_and_cancel(delegate: Delegate, steer_at: &str) -> Resul
         &id,
         "Count from one to five hundred in words, one number per line, then reply LIVE_LATE.",
     )?;
-    wait_for_status(&store, &id, "the turn never started", |status| {
-        status.steerable
-    })
-    .await?;
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    wait_for_line(&run_dir, 3, output_at).await?;
     let cancel_started_at = Instant::now();
     let cancelled = store.cancel(&id).await?;
-    eprintln!("cancel took {:?}", cancel_started_at.elapsed());
+    assert_that!(
+        cancel_started_at.elapsed(),
+        lt(agentmux::driver::STOP_BUDGET)
+    );
     assert_that!(cancelled.outcome, eq(&Outcome::Cancelled));
     let page = store.page(&id, followed.transcript_bytes, usize::MAX)?;
     assert_that!(page.text, contains_substring("_Turn 3 cancelled."));
@@ -489,6 +493,19 @@ async fn steer_follow_up_and_cancel(delegate: Delegate, steer_at: &str) -> Resul
         none(),
         "the delegate's events have drifted"
     );
+    Ok(())
+}
+
+/// Wait until turn `turn` of the consultation in `run_dir` has captured a line of type `kind`.
+async fn wait_for_line(run_dir: &Path, turn: u32, kind: &str) -> Result<()> {
+    let deadline = Instant::now() + TURN_WAIT;
+    while !capture_lines(run_dir, turn)?
+        .iter()
+        .any(|line| line_type(line) == Some(kind))
+    {
+        assert_that!(Instant::now() < deadline, eq(true), "no {kind} came");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
     Ok(())
 }
 
