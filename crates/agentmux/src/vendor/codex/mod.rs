@@ -163,10 +163,15 @@ pub(crate) fn holds_rollout(sessions: &Path, thread_id: &str) -> std::io::Result
             let path = entry.path();
             // The entry's own type costs no further call on the common platforms, so a miss over
             // thousands of rollouts stays cheap.
-            // Only a symlink is followed, such as a day moved to another disk and linked back.
+            // Only a symlink is followed, such as a day moved to another disk and linked back;
+            // one whose target has gone holds nothing.
             let mut file_type = entry.file_type()?;
             if file_type.is_symlink() {
-                file_type = std::fs::metadata(&path)?.file_type();
+                file_type = match std::fs::metadata(&path) {
+                    Ok(metadata) => metadata.file_type(),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(err) => return Err(err),
+                };
             }
             if file_type.is_dir() {
                 if depth < 4 && walk(&path, thread_id, depth + 1)? {
@@ -556,6 +561,29 @@ mod tests {
         )
         .or_fail()?;
         expect_that!(holds_rollout(sessions.path(), THREAD).or_fail()?, eq(false));
+        Ok(())
+    }
+
+    /// A day linked to a target that has gone holds nothing, and the rest of the store is still
+    /// searched: the rollout of another day is found, and a thread with none is a miss.
+    #[cfg(unix)]
+    #[gtest]
+    fn a_link_whose_target_has_gone_is_skipped() -> Result<()> {
+        let sessions = tempfile::tempdir().or_fail()?;
+        let month = sessions.path().join("2026/09");
+        std::fs::create_dir_all(month.join("07")).or_fail()?;
+        std::fs::write(
+            month.join(format!("07/rollout-2026-09-07T01-53-34-{THREAD}.jsonl")),
+            "",
+        )
+        .or_fail()?;
+        std::os::unix::fs::symlink(sessions.path().join("moved"), month.join("08")).or_fail()?;
+
+        expect_that!(holds_rollout(sessions.path(), THREAD).or_fail()?, eq(true));
+        expect_that!(
+            holds_rollout(sessions.path(), "019a0000-0000-7000-8000-000000000000").or_fail()?,
+            eq(false)
+        );
         Ok(())
     }
 
