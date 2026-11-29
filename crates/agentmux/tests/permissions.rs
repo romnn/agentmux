@@ -1097,48 +1097,52 @@ fn a_writer_is_refused_a_working_directory_holding_agentmuxs_policy() -> Result<
 }
 
 /// A symlink on the way to the machine file counts where the link is: a writer in the checkout
-/// holding a link to the directory the machine file is in could replace the link, and with it
-/// the file the next turn reads.
+/// holding one could replace it, and with it the file the next turn reads. That holds for a link
+/// in the path's directories, and for one a link outside the checkout leads to.
 #[cfg(unix)]
 #[gtest]
 fn a_writer_is_refused_a_checkout_holding_a_link_to_the_machine_file() -> Result<()> {
     let outside = tempfile::tempdir().or_fail()?;
     let checkout = tempfile::tempdir().or_fail()?;
-    let state = tempfile::tempdir().or_fail()?;
-    agentmux::testing::write_config_file(outside.path().join("agentmux.toml"), "").or_fail()?;
+    let file = outside.path().join("agentmux.toml");
+    agentmux::testing::write_config_file(&file, "").or_fail()?;
+    // A directory link in the checkout, and a file link outside it leading to one in it.
     std::os::unix::fs::symlink(outside.path(), checkout.path().join("policy")).or_fail()?;
-    let env = BTreeMap::from([
-        ("PATH".to_owned(), "/usr/bin".to_owned()),
-        (
-            "AGENTMUX_CONFIG".to_owned(),
-            checkout
-                .path()
-                .join("policy")
-                .join("agentmux.toml")
-                .to_string_lossy()
-                .into_owned(),
-        ),
-    ]);
-    let launcher = Arc::new(ScriptedLauncher::new(codex_turns(1)));
-    let store = RunStore::open(state.path(), launcher, env)?;
+    std::os::unix::fs::symlink(&file, checkout.path().join("current.toml")).or_fail()?;
+    let entry = outside.path().join("entry.toml");
+    std::os::unix::fs::symlink(checkout.path().join("current.toml"), &entry).or_fail()?;
 
-    let started = store.start(&StartRequest {
-        delegate: codex(Some(SandboxMode::WorkspaceWrite), None)?,
-        question: "q".to_owned(),
-        cwd: checkout.path().to_path_buf(),
-        retention: Retention::Ttl,
-        env: BTreeMap::new(),
-        billing: None,
-        force_codex_exec: false,
-        label: None,
-    });
-    assert_that!(
-        started,
-        err(matches_pattern!(RunError::WorkingDirectoryHoldsPolicy {
-            what: eq(&"where agentmux reads its machine file"),
-            ..
-        }))
-    );
+    for config in [checkout.path().join("policy").join("agentmux.toml"), entry] {
+        let state = tempfile::tempdir().or_fail()?;
+        let env = BTreeMap::from([
+            ("PATH".to_owned(), "/usr/bin".to_owned()),
+            (
+                "AGENTMUX_CONFIG".to_owned(),
+                config.to_string_lossy().into_owned(),
+            ),
+        ]);
+        let launcher = Arc::new(ScriptedLauncher::new(codex_turns(1)));
+        let store = RunStore::open(state.path(), launcher, env)?;
+        let started = store.start(&StartRequest {
+            delegate: codex(Some(SandboxMode::WorkspaceWrite), None)?,
+            question: "q".to_owned(),
+            cwd: checkout.path().to_path_buf(),
+            retention: Retention::Ttl,
+            env: BTreeMap::new(),
+            billing: None,
+            force_codex_exec: false,
+            label: None,
+        });
+        assert_that!(
+            started,
+            err(matches_pattern!(RunError::WorkingDirectoryHoldsPolicy {
+                what: eq(&"where agentmux reads its machine file"),
+                ..
+            })),
+            "{}",
+            config.display()
+        );
+    }
     Ok(())
 }
 

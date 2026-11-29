@@ -1319,38 +1319,54 @@ pub(super) fn can_create_files_in(store: &Path) -> bool {
     }
 }
 
-/// `path` with its symlinks resolved as far as it exists, and the rest of it appended as written,
-/// so a path not created yet compares where it would be created.
-fn resolved(path: &Path) -> PathBuf {
-    let mut existing = path;
-    let mut rest = Vec::new();
-    loop {
-        if let Ok(real) = existing.canonicalize() {
-            return rest.iter().rev().fold(real, |path, part| path.join(part));
+/// `path` resolved as the kernel resolves it, a component at a time, following every symlink it
+/// crosses, those inside a link's target too, and keeping as written what does not exist yet.
+///
+/// Returns where it leads and where each link it crossed is: a link can be replaced where it is,
+/// which changes where the path leads without touching where it led.
+/// After 40 links, as many as Linux follows, the rest is kept as written.
+fn resolve(path: &Path) -> (PathBuf, Vec<PathBuf>) {
+    let mut pending: std::collections::VecDeque<PathBuf> = path
+        .components()
+        .map(|part| PathBuf::from(part.as_os_str()))
+        .collect();
+    let mut current = PathBuf::new();
+    let mut links = Vec::new();
+    while let Some(part) = pending.pop_front() {
+        if part.has_root() || part.as_os_str() == std::path::Component::CurDir.as_os_str() {
+            current.push(part);
+            continue;
         }
-        match (existing.parent(), existing.file_name()) {
-            (Some(parent), Some(name)) => {
-                rest.push(name.to_owned());
-                existing = parent;
+        if part.as_os_str() == std::path::Component::ParentDir.as_os_str() {
+            current.pop();
+            continue;
+        }
+        let next = current.join(&part);
+        match std::fs::read_link(&next) {
+            Ok(target) if links.len() < 40 => {
+                links.push(next);
+                if target.is_absolute() {
+                    current = PathBuf::new();
+                }
+                for part in target.components().rev() {
+                    pending.push_front(PathBuf::from(part.as_os_str()));
+                }
             }
-            _ => return path.to_path_buf(),
+            _ => current = next,
         }
     }
+    (current, links)
 }
 
-/// Every place a write would change what `path` leads to: where it resolves, and for each symlink
-/// on the way, where the link is, which can be replaced, and where it points, which may not exist
-/// yet.
+/// Where `path` leads, its symlinks followed.
+fn resolved(path: &Path) -> PathBuf {
+    resolve(path).0
+}
+
+/// Every place a write would change what `path` leads to: where it leads, and where each link on
+/// the way is.
 fn locations(path: &Path) -> Vec<PathBuf> {
-    let mut found = vec![resolved(path)];
-    for prefix in path.ancestors() {
-        let (Some(parent), Some(name)) = (prefix.parent(), prefix.file_name()) else {
-            continue;
-        };
-        if let Ok(target) = std::fs::read_link(prefix) {
-            found.push(resolved(parent).join(name));
-            found.push(resolved(&parent.join(target)));
-        }
-    }
-    found
+    let (leads_to, mut links) = resolve(path);
+    links.push(leads_to);
+    links
 }
