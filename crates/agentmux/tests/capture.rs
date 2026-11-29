@@ -1295,6 +1295,32 @@ fn an_agy_answer_is_its_steps_text_once() {
     );
 }
 
+/// A checkpoint agy writes on a long turn, summarising its earlier steps, is narration: not drift,
+/// and not part of the answer.
+///
+/// The line is written by hand in the shape agy 1.5.20 streamed it, which the drift report named
+/// `step_update.checkpoint`: a step that parsed, with an index and a state.
+#[gtest]
+fn an_agy_checkpoint_is_narration() -> Result<()> {
+    let checkpoint = indoc::indoc! {r#"
+        {"event":"step_update","step_update":{"conversation_id":"e4c7ded7-2bf0-480b-9326-24191d51e4ba","step_index":3,"state":"DONE","step_type":"checkpoint"}}
+    "#};
+    let result_at = fixtures::AGY_TOOL_USE
+        .find(r#"{"event":"result""#)
+        .or_fail()?;
+    let (before, after) = fixtures::AGY_TOOL_USE.split_at(result_at);
+    let events = format!("{before}{checkpoint}{after}");
+
+    let Fold { turn, .. } = stream::fold(Vendor::Agy, 0, "q", &events);
+
+    assert_that!(turn.unrecognised.is_empty(), eq(true));
+    assert_that!(
+        report(&turn),
+        elements_are![eq("The exact output is:\n\n```\nPROBE_B\n```\n")]
+    );
+    Ok(())
+}
+
 /// An agy answer that only the `result` carries, because no step said anything, is the answer.
 #[gtest]
 fn an_agy_answer_only_its_result_carries_is_the_answer() {
@@ -1466,13 +1492,13 @@ fn an_agy_error_other_than_an_unknown_model_is_not_classified() {
 #[gtest]
 fn an_unknown_agy_step_type_is_counted() {
     let stream = indoc::indoc! {r#"
-        {"event":"step_update","step_update":{"conversation_id":"c1","step_index":1,"state":"DONE","step_type":"checkpoint"}}
+        {"event":"step_update","step_update":{"conversation_id":"c1","step_index":1,"state":"DONE","step_type":"a_step_from_a_later_agy"}}
     "#};
     let Fold { turn, .. } = stream::fold(Vendor::Agy, 0, "q", stream);
 
     assert_that!(
         turn.unrecognised.summary(),
-        some(eq("step_update.checkpoint x1"))
+        some(eq("step_update.a_step_from_a_later_agy x1"))
     );
 }
 

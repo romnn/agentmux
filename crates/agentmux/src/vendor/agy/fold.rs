@@ -91,6 +91,9 @@ enum StepType {
     Tool,
     SystemMessage,
     ErrorMessage,
+    /// agy summarising the conversation's earlier steps on a long turn, so they leave the model's
+    /// context, as the other vendors compact theirs.
+    Checkpoint,
     #[serde(other)]
     Unknown,
 }
@@ -241,12 +244,13 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                     turn.messages.push(Message::synthetic(failure.clone()));
                     failed_calls.push(failure);
                 }
-                // Tool activity is the delegate narrating its work: kept in the capture and, as
-                // for the other vendors, not rendered.
+                // Tool activity and checkpoints are the delegate narrating its work: kept in the
+                // capture and, as for the other vendors, not rendered.
                 StepType::Tool
                 | StepType::UserInput
                 | StepType::SystemMessage
-                | StepType::ErrorMessage => {}
+                | StepType::ErrorMessage
+                | StepType::Checkpoint => {}
                 StepType::Unknown => turn.unrecognised.record(drift_label(&value)),
             },
             Event::Result { result } => {
