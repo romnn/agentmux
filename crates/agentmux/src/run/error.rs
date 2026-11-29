@@ -68,6 +68,26 @@ pub enum RunError {
         /// What the configuration says instead: the recommendation, and why.
         blocked: BlockedModel,
     },
+    /// A delegate that may write its working directory was asked to run in one that holds
+    /// agentmux's own policy or state, which it could then change.
+    #[error(
+        "Cannot launch {vendor}: it may write {}, which holds {}, {what}, so it could change it. \
+         Choose a working directory that does not hold it, or ask for a mode that only reads: \
+         sandbox=\"read_only\", or permission_mode=\"plan\" for claude; a continuation that \
+         is refused can be a new `start` that quotes what it needs of the earlier consultation.",
+        cwd.display(),
+        held.display()
+    )]
+    WorkingDirectoryHoldsPolicy {
+        /// The delegate's vendor.
+        vendor: Vendor,
+        /// The directory it may write, resolved.
+        cwd: PathBuf,
+        /// What it holds, resolved.
+        held: PathBuf,
+        /// What that is: the machine file, or the state directory.
+        what: &'static str,
+    },
     /// A child could not be launched.
     #[error(transparent)]
     Launch(#[from] LaunchError),

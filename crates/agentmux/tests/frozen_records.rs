@@ -110,12 +110,15 @@ impl Machine {
     /// Start a consultation with `delegate`, and replace its records with `meta` and
     /// `invocation`, `<run_id>`, `<cwd>`, `<home>` and the store's `<root>` filled in.
     fn frozen(&self, delegate: Delegate, meta: &Value, invocation: &Value) -> Result<RunId> {
+        // A project in the home, since the home itself holds where a machine file is read.
+        let cwd = self.home.path().join("project");
+        std::fs::create_dir_all(&cwd).or_fail()?;
         let run_id = self
             .store
             .start(&StartRequest {
                 delegate,
                 question: "q".to_owned(),
-                cwd: self.home.path().to_path_buf(),
+                cwd: cwd.clone(),
                 retention: Retention::Ttl,
                 env: BTreeMap::new(),
                 billing: None,
@@ -127,7 +130,7 @@ impl Machine {
             Ok(serde_json::to_string(record)
                 .or_fail()?
                 .replace("<run_id>", run_id.as_str())
-                .replace("<cwd>", &json_path(self.home.path())?)
+                .replace("<cwd>", &json_path(&cwd)?)
                 .replace("<home>", &json_path(self.home.path())?)
                 .replace("<root>", &json_path(self.state.path())?))
         };

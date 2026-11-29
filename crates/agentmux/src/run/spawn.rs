@@ -293,6 +293,11 @@ impl RunStore {
             delegate,
             rewritten_from,
         } = Self::pin_defaults(&request.delegate, &config, admission)?;
+        let continues = match admission {
+            Admission::New => None,
+            Admission::Continuing(id) => Some(id),
+        };
+        self.refuse_writable_policy(&delegate, &cwd, continues)?;
         let opencode_provider = config.opencode.selected_by(&delegate)?;
         // Refused before anything is written: a key the request carries would be recorded.
         if let Some(NamedProvider { id, provider }) = &opencode_provider
@@ -565,6 +570,7 @@ impl RunStore {
         }
         let ran_with = delegate.isolation;
         let delegate = delegate.with_options(overrides)?.held_to_limits(&config)?;
+        self.refuse_writable_policy(&delegate, &meta.cwd, meta.continues.as_ref())?;
         match delegate.permissions {
             // Isolation decides which home agy runs in, and so where its conversation is kept.
             Permissions::Agy { .. } if delegate.isolation != ran_with => {
@@ -778,6 +784,51 @@ impl RunStore {
     /// Both are settled before anything is written, because neither can change while the process
     /// lives: agentmux inside a delegate spawns nothing, and a narrowed store spawns nothing of a
     /// denied vendor.
+    /// Refuse a `delegate` that may write its working directory `cwd` when a directory it may
+    /// write holds agentmux's machine file, where one would be read, or its state directory.
+    ///
+    /// Those directories are `cwd`, and the prior run's directory a continuation of `continues` is
+    /// granted for a Claude delegate, whose `--add-dir` it may edit as it edits `cwd`.
+    /// A machine file that is a symlink is checked where the link is and where it points.
+    /// What a CLI makes writable besides is not seen: the temporary directories Codex's
+    /// `workspace_write` adds, and its configuration's `writable_roots`.
+    pub(super) fn refuse_writable_policy(
+        &self,
+        delegate: &Delegate,
+        cwd: &Path,
+        continues: Option<&RunId>,
+    ) -> Result<(), RunError> {
+        if !delegate.writes_working_directory() {
+            return Ok(());
+        }
+        let mut writable = vec![cwd.to_path_buf()];
+        if delegate.vendor() == Vendor::Claude {
+            writable.extend(continues.map(|id| self.run_dir(id)));
+        }
+        let store = resolved(&self.root);
+        let machine_files: Vec<PathBuf> =
+            crate::config::Config::machine_file_locations(&self.host_env)
+                .iter()
+                .flat_map(|path| [link_location(path), resolved(path)])
+                .collect();
+        for dir in writable.iter().map(|dir| resolved(dir)) {
+            let refusal = |held: &Path, what| RunError::WorkingDirectoryHoldsPolicy {
+                vendor: delegate.vendor(),
+                cwd: dir.clone(),
+                held: held.to_path_buf(),
+                what,
+            };
+            // Either way round: inside the store, a delegate rewrites runs' records.
+            if store.starts_with(&dir) || dir.starts_with(&store) {
+                return Err(refusal(&store, "agentmux's state directory"));
+            }
+            if let Some(held) = machine_files.iter().find(|path| path.starts_with(&dir)) {
+                return Err(refusal(held, "where agentmux reads its machine file"));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn refuse_to_spawn(&self, vendor: Vendor) -> Result<(), RunError> {
         if self.running_inside_a_delegate()? {
             return Err(RunError::Recursive);
@@ -1260,5 +1311,33 @@ pub(super) fn can_create_files_in(store: &Path) -> bool {
             error.kind(),
             std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
         ),
+    }
+}
+
+/// `path` with its symlinks resolved as far as it exists, and the rest of it appended as written,
+/// so a path not created yet compares where it would be created.
+fn resolved(path: &Path) -> PathBuf {
+    let mut existing = path;
+    let mut rest = Vec::new();
+    loop {
+        if let Ok(real) = existing.canonicalize() {
+            return rest.iter().rev().fold(real, |path, part| path.join(part));
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                existing = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+/// Where the entry `path` names lives, its directory resolved and its own name kept, so that a
+/// symlink is located where it can be replaced rather than where it points.
+fn link_location(path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => resolved(parent).join(name),
+        _ => resolved(path),
     }
 }

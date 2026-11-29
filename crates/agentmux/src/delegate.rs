@@ -1119,6 +1119,25 @@ impl Delegate {
         self
     }
 
+    /// Whether this delegate may write inside its working directory, and only there: Codex and
+    /// agy under `workspace_write`, and Claude in any mode but `plan` and `bypassPermissions`,
+    /// since its tool lists can allow edits in each of them.
+    ///
+    /// The full-access modes write anywhere, by the owner's choice, so a check of what the
+    /// working directory holds would only pretend to confine them.
+    #[must_use]
+    pub fn writes_working_directory(&self) -> bool {
+        match &self.permissions {
+            Permissions::Codex(permissions) => permissions.sandbox() == SandboxMode::WorkspaceWrite,
+            Permissions::Agy { sandbox } => *sandbox == SandboxMode::WorkspaceWrite,
+            Permissions::Claude(permissions) => !matches!(
+                permissions.permission_mode(),
+                ClaudePermissionMode::Plan | ClaudePermissionMode::BypassPermissions
+            ),
+            Permissions::Pi | Permissions::Opencode => false,
+        }
+    }
+
     /// Which CLI this delegate runs.
     #[must_use]
     pub fn vendor(&self) -> Vendor {

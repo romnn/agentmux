@@ -844,7 +844,11 @@ fn run_error(error: &agentmux::run::RunError) -> ErrorData {
         // The operator denied the vendor, and the message names the subagent to use instead.
         | RunError::VendorDenied { .. }
         // The operator blocked the model, and the message names the one to ask for instead.
-        | RunError::ModelBlocked { .. } => ErrorData::invalid_params(error.to_string(), None),
+        | RunError::ModelBlocked { .. }
+        // The working directory was the caller's choice, and the message names what to change.
+        | RunError::WorkingDirectoryHoldsPolicy { .. } => {
+            ErrorData::invalid_params(error.to_string(), None)
+        }
         // A configuration file is read on every launch whatever the call names, so no argument
         // works around it; the message names the file and what to change in it.
         RunError::Config(inner) => ErrorData::invalid_params(

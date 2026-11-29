@@ -579,8 +579,17 @@ left to Codex's own configuration, and Claude runs in plan mode with the read-on
 `danger_full_access` and `bypassPermissions` can be asked for only when the machine file allows
 them, and a default its own limits refuse fails the load.
 `allow_network = false` also switches the network off for a consultation that did not choose, so
-the user's configuration cannot switch it on. Every limit is the machine file's alone; `agentmux accounts`, `quota` and the MCP server's
-instructions list each vendor's defaults and limits.
+the user's configuration cannot switch it on. Every limit is the machine file's alone;
+`agentmux accounts`, `quota` and the MCP server's instructions list each vendor's defaults and
+limits.
+
+A delegate that may write its working directory — Codex or agy under `workspace_write`, Claude in
+any mode but `plan` and `bypassPermissions` — is refused one that holds agentmux's state directory
+or a place it reads the machine file from, such as your home, since it could change its own limits
+or other consultations' records. A Claude continuation is refused the same way, because the
+earlier consultation's directory it is given lies in the state directory. The temporary
+directories Codex's `workspace_write` also makes writable, and `writable_roots` in your Codex
+configuration, are not checked.
 
 The transcript header names what a consultation started with, as `sandbox=read-only+network`, and
 never changes. `status` and `list` name what its newest turn ran with, and `wait` what the turn it
