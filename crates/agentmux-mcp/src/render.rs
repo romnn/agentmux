@@ -176,13 +176,7 @@ pub fn warnings(status: &RunStatus) -> String {
                 questions,
                 steerable,
                 resumable,
-                follow_up_refused,
-            } => out.push_str(&status_asked_warning(
-                questions,
-                steerable,
-                resumable,
-                follow_up_refused,
-            )),
+            } => out.push_str(&status_asked_warning(questions, steerable, resumable)),
             Warning::LeftRunning(left_running) => out.push_str(&left_running_warning(left_running)),
             Warning::SessionNotSaved { store } => out.push_str(&session_not_saved_warning(store)),
             Warning::FollowUpRefused { reason } => out.push_str(&follow_up_refused_warning(reason)),
@@ -255,13 +249,11 @@ enum ReplyPath {
 
 impl ReplyPath {
     /// The way a status says a reply can go: the running turn first, then a follow-up.
-    fn of(steerable: bool, resumable: bool, follow_up_refused: bool) -> Self {
+    fn of(steerable: bool, resumable: bool) -> Self {
         if steerable {
             Self::Steer
         } else if resumable {
             Self::FollowUp
-        } else if follow_up_refused {
-            Self::FollowUpIfResumable
         } else {
             Self::Nowhere
         }
@@ -290,15 +282,10 @@ fn follow_up_refused_warning(reason: &str) -> String {
 
 /// The `asked:` block of a status, which summarises the questions and names the way a reply can
 /// go.
-fn status_asked_warning(
-    questions: &[TurnQuestion],
-    steerable: bool,
-    resumable: bool,
-    follow_up_refused: bool,
-) -> String {
+fn status_asked_warning(questions: &[TurnQuestion], steerable: bool, resumable: bool) -> String {
     asked_warning(
         questions,
-        ReplyPath::of(steerable, resumable, follow_up_refused),
+        ReplyPath::of(steerable, resumable),
         QuestionDetail::Summary,
     )
 }
@@ -329,14 +316,18 @@ fn asked_warning(questions: &[TurnQuestion], reply: ReplyPath, detail: QuestionD
             "The turn has ended; only a `follow_up` can reply now, where `status` reports the \
              consultation resumable."
         }
-        ReplyPath::Nowhere => "No reply can reach the delegate now.",
+        // Nothing to recommend: whatever else status warns of, such as a refused follow-up, says
+        // what a reply would take.
+        ReplyPath::Nowhere => "",
     };
     let mut out = format!(
         "asked:      the delegate asked {} question(s) without waiting for an answer, carrying on\n\
-         \x20           meanwhile. agentmux does not track whether one was answered.\n\
-         \x20           {reply}\n",
+         \x20           meanwhile. agentmux does not track whether one was answered.\n",
         questions.len()
     );
+    if !reply.is_empty() {
+        let _ = writeln!(out, "            {reply}");
+    }
     let lines = match detail {
         QuestionDetail::Full => report::asked_lines(questions),
         QuestionDetail::Summary => report::asked_summary_lines(questions),
@@ -1027,23 +1018,4 @@ pub(crate) fn blocked_models(rules: &[ModelRules<'_>]) -> Option<String> {
             blocked.join("; ")
         )
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use googletest::prelude::*;
-
-    use super::ReplyPath;
-
-    /// A follow-up refused with the consultation's own settings may still get through with other
-    /// settings, so the reply is conditional rather than impossible.
-    #[gtest]
-    fn a_refused_follow_up_leaves_a_conditional_reply() {
-        expect_that!(
-            ReplyPath::of(false, false, true),
-            eq(ReplyPath::FollowUpIfResumable)
-        );
-        expect_that!(ReplyPath::of(false, false, false), eq(ReplyPath::Nowhere));
-        expect_that!(ReplyPath::of(false, true, false), eq(ReplyPath::FollowUp));
-    }
 }

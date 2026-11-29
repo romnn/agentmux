@@ -141,8 +141,8 @@ pub struct RunStatus {
     /// The size of the rendered transcript, which is also the cursor a `tail` would end at.
     pub transcript_bytes: u64,
     /// Whether a follow-up with the consultation's own settings would be accepted: the delegate
-    /// announced a resumable session, and such a follow-up passes every check it makes before it
-    /// launches.
+    /// announced a resumable session, the machine file loads and admits the consultation's
+    /// permissions and environment, and the vendor still holds the session.
     pub resumable: bool,
     /// Why a follow-up of the session the delegate announced, with the consultation's own
     /// settings, would be refused, such as a machine file that no longer loads; `None` when it
