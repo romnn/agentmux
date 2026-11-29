@@ -1318,7 +1318,13 @@ impl Config {
             Vendor::Pi => "tools=read,grep,find,ls".to_owned(),
             Vendor::Opencode => "tools=read,grep,glob".to_owned(),
         };
-        format!("{} {vendor_rules}", self.permissions(vendor).describe())
+        let isolation = match vendor {
+            // opencode's policy is only its default: the launch refuses the user's configuration
+            // on its own, which no file can allow.
+            Vendor::Opencode => "ignore_user_config=true allow_user_config=false".to_owned(),
+            _ => self.permissions(vendor).describe(),
+        };
+        format!("{isolation} {vendor_rules}")
     }
 
     /// The account to use for one vendor when the caller names none, and which file chose it.
