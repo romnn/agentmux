@@ -1080,3 +1080,28 @@ fn an_echoed_key_is_redacted_from_the_failure() -> Result<()> {
     );
     Ok(())
 }
+
+/// A key whose variable `[launch]` forwards, under a name no scrub knows, still reaches the driver
+/// only under the driver's own name.
+#[gtest]
+fn a_forwarded_key_reaches_the_driver_only_under_its_own_name() -> Result<()> {
+    let config = indoc::indoc! {r#"
+        [launch]
+        env_passthrough = ["INFERENCE_TOKEN"]
+
+        [opencode.providers.gateway]
+        base_url = "https://gateway.example/v1"
+        api_key_env = "INFERENCE_TOKEN"
+        billing = "api"
+        models.qwen = { context = 65536 }
+    "#};
+    let (store, launcher, dir) = store_configured(config, &[("INFERENCE_TOKEN", "tok-machine")])?;
+
+    start_opencode(&store, dir.path(), "gateway/qwen", None, &[])?.or_fail()?;
+
+    let launches = launcher.launches();
+    let launch = launches.first().or_fail()?;
+    expect_that!(launch.env.get(KEY_ENV), some(eq("tok-machine")));
+    expect_that!(launch.env.get("INFERENCE_TOKEN"), none());
+    Ok(())
+}

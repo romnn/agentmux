@@ -1537,8 +1537,9 @@ impl Delegate {
             .map(String::as_str)
             .collect();
         apply_request_env(&mut env, extra_env, &allowed, billing)?;
-        // Under the driver's own name, which only the provider opencode is handed reads, rather
-        // than the configured one, which opencode's bundled catalog may bind to another provider.
+        // Under the driver's own name, which only the provider opencode is handed reads, and never
+        // the configured one, which opencode's bundled catalog may bind to another provider: that
+        // one is removed, since `[launch]` may forward it under a name no scrub knows.
         // Set after the request's names, so the key is the machine's whatever `request_env` lists.
         if let Some(NamedProvider { id, provider }) = provider
             && let Some(name) = &provider.api_key_env
@@ -1549,6 +1550,7 @@ impl Delegate {
                      the environment agentmux was launched with."
                 ))
             })?;
+            env.remove(name);
             env.insert(opencode::driver::KEY_ENV.to_owned(), key.clone());
         }
         Ok(Admitted {
