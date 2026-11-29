@@ -1295,6 +1295,27 @@ fn an_agy_answer_is_its_steps_text_once() {
     );
 }
 
+/// A checkpoint agy writes on a long turn, summarising its earlier steps, is narration: not drift,
+/// not a note, and not a break in the answer it arrives in the middle of.
+///
+/// Synthetic: no capture of one was recorded. The checkpoint's shape follows the streaming example
+/// in agy's headless documentation, usage included, which the `result` already counts.
+#[gtest]
+fn an_agy_checkpoint_is_narration() {
+    let events = indoc::indoc! {r#"
+        {"event":"init","conversation_id":"c1","init":{"model":"gemini-4-neon-xhigh"}}
+        {"event":"step_update","step_update":{"conversation_id":"c1","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"All "}}
+        {"event":"step_update","step_update":{"conversation_id":"c1","step_index":2,"state":"DONE","step_type":"checkpoint","usage":{"input_tokens":116,"output_tokens":7,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":123}}}
+        {"event":"step_update","step_update":{"conversation_id":"c1","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"done."}}
+        {"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"","num_turns":1,"usage":{"input_tokens":200,"output_tokens":20,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":220}}}
+    "#};
+    let Fold { turn, .. } = stream::fold(Vendor::Agy, 0, "q", events);
+
+    assert_that!(turn.unrecognised.is_empty(), eq(true));
+    assert_that!(notes(&turn), is_empty());
+    assert_that!(report(&turn), elements_are![eq("All done.")]);
+}
+
 /// An agy answer that only the `result` carries, because no step said anything, is the answer.
 #[gtest]
 fn an_agy_answer_only_its_result_carries_is_the_answer() {
@@ -1466,13 +1487,13 @@ fn an_agy_error_other_than_an_unknown_model_is_not_classified() {
 #[gtest]
 fn an_unknown_agy_step_type_is_counted() {
     let stream = indoc::indoc! {r#"
-        {"event":"step_update","step_update":{"conversation_id":"c1","step_index":1,"state":"DONE","step_type":"checkpoint"}}
+        {"event":"step_update","step_update":{"conversation_id":"c1","step_index":1,"state":"DONE","step_type":"a_step_from_a_later_agy"}}
     "#};
     let Fold { turn, .. } = stream::fold(Vendor::Agy, 0, "q", stream);
 
     assert_that!(
         turn.unrecognised.summary(),
-        some(eq("step_update.checkpoint x1"))
+        some(eq("step_update.a_step_from_a_later_agy x1"))
     );
 }
 
