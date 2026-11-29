@@ -139,6 +139,11 @@ fn warning_lines(warning: &Warning<'_>) -> Vec<String> {
             "  WARNING     {}",
             agentmux::transcript::describe_unsaved_session_store(session_store_path)
         )],
+        Warning::FollowUpRefused { reason } => {
+            vec![format!(
+                "  WARNING     a follow-up would be refused: {reason}"
+            )]
+        }
         Warning::BrokeContinuity => vec![
             "  WARNING     a follow-up did not resume the earlier session; that turn answered with \
              no memory of the brief"

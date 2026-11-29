@@ -20,7 +20,9 @@ recorded yet has not exited: its supervisor is still starting it. A child whose 
 checked has not exited ([0010](0010-pids-and-start-times.md)): it may be the delegate still saving.
 
 `resumable_session` (`crates/agentmux/src/run/spawn.rs`) is the one predicate behind both
-`follow_up` and `status.resumable`. `follow_up` asks it after publishing the consultation and
+`follow_up` and `status.resumable`, which then also asks `refuse_follow_up` for every other check a
+follow-up makes before it launches, and names a refusal in `status.follow_up_refused`. `follow_up`
+asks it after publishing the consultation and
 committing every settled turn under the admission lock, and the evidence it reads is that commit:
 the newest turn is settled, which the fold decides from one observation of its delegate, so the
 turn it continues has its `settled.json`, with any reply its CLI wrote on the way out, before the

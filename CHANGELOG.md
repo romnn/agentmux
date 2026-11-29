@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`status` offers a follow-up only when it would be accepted, and says why not otherwise,** such
+  as a machine file that no longer loads or no longer allows the run's request environment;
+  `status --json` names it in `follow_up_refused`.
+
 ## v0.1.0
 
 - **An opencode consultation can reach an OpenAI-compatible endpoint the machine file defines,**

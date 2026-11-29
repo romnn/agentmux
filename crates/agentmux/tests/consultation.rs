@@ -1993,6 +1993,10 @@ fn a_rollout_is_found_where_the_requests_environment_sent_the_child() -> Result<
     // And the follow-up is neither offered nor launched, refused for that same store.
     assert_that!(again.resumable, eq(false));
     assert_that!(
+        again.follow_up_refused.as_deref(),
+        some(contains_substring("no longer in"))
+    );
+    assert_that!(
         store.follow_up(&started.run_id, "and now?"),
         err(matches_pattern!(RunError::NotResumable(eq(
             &NotResumable::SessionUnavailable {
@@ -2001,6 +2005,64 @@ fn a_rollout_is_found_where_the_requests_environment_sent_the_child() -> Result<
             }
         ))))
     );
+    Ok(())
+}
+
+/// A follow-up the machine file now refuses is not offered, and `status` says why, as the
+/// follow-up itself would: first a request variable the file no longer allows, then a file that no
+/// longer parses.
+#[gtest]
+fn a_follow_up_the_machine_file_refuses_is_not_offered() -> Result<()> {
+    let home = tempfile::tempdir().or_fail()?;
+    let config_path = home.path().join("agentmux.toml");
+    agentmux::testing::write_config_file(
+        &config_path,
+        "[launch]\nrequest_env = [\"REVIEW_MODE\"]\n",
+    )?;
+    // The session is held, so only the machine file can refuse the follow-up.
+    let day = home.path().join(".codex/sessions/2026/09/07");
+    std::fs::create_dir_all(&day)?;
+    std::fs::write(
+        day.join("rollout-2026-09-07T01-53-34-01a0784a-915b-7d92-a381-b53d765296c4.jsonl"),
+        "",
+    )?;
+    let mut host = env();
+    host.insert(
+        "HOME".to_owned(),
+        home.path().to_string_lossy().into_owned(),
+    );
+    host.insert(
+        "AGENTMUX_CONFIG".to_owned(),
+        config_path.to_string_lossy().into_owned(),
+    );
+    let dir = tempfile::tempdir().or_fail()?;
+    let launcher = Arc::new(ScriptedLauncher::new([Script::completed(
+        fixtures::CODEX_HAPPY,
+    )]));
+    let store = RunStore::open(dir.path(), launcher, host).or_fail()?;
+    let mut start = request(codex()?, "q");
+    start.cwd = home.path().to_path_buf();
+    start.env = [("REVIEW_MODE".to_owned(), "strict".to_owned())]
+        .into_iter()
+        .collect();
+    let started = store.start(&start).or_fail()?;
+    let offered = store.status(&started.run_id).or_fail()?;
+    assert_that!(offered.resumable, eq(true));
+    assert_that!(offered.follow_up_refused, none());
+
+    for config in ["[launch]\nrequest_env = []\n", "[launch\n"] {
+        agentmux::testing::write_config_file(&config_path, config)?;
+
+        let status = store.status(&started.run_id).or_fail()?;
+        let refusal = store
+            .follow_up(&started.run_id, "and now?")
+            .err()
+            .or_fail()?
+            .to_string();
+
+        expect_that!(status.resumable, eq(false), "{config}");
+        expect_that!(status.follow_up_refused, some(eq(&refusal)), "{config}");
+    }
     Ok(())
 }
 

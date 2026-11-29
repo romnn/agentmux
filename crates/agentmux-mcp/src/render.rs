@@ -189,6 +189,7 @@ pub fn warnings(status: &RunStatus) -> String {
                     fact = describe_unsaved_session_store(session_store_path),
                 });
             }
+            Warning::FollowUpRefused { reason } => out.push_str(&follow_up_refused_warning(reason)),
             Warning::BrokeContinuity => out.push_str(
                 "warning:    a follow-up did not resume the earlier session.\n\
                  \x20           The delegate CLI accepted the resume and silently started a new\n\
@@ -267,6 +268,11 @@ impl ReplyPath {
             Self::Nowhere
         }
     }
+}
+
+/// The status warning for a follow-up that would be refused for `reason`.
+fn follow_up_refused_warning(reason: &str) -> String {
+    format!("warning:    a follow-up would be refused: {reason}\n")
 }
 
 /// The `asked:` block of a status, which summarises the questions and names the way a reply can
