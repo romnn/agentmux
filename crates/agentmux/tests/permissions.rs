@@ -1105,7 +1105,7 @@ fn a_writer_is_refused_a_checkout_holding_a_link_to_the_machine_file() -> Result
     let outside = tempfile::tempdir().or_fail()?;
     let checkout = tempfile::tempdir().or_fail()?;
     let state = tempfile::tempdir().or_fail()?;
-    agentmux::testing::write_config_file(&outside.path().join("agentmux.toml"), "").or_fail()?;
+    agentmux::testing::write_config_file(outside.path().join("agentmux.toml"), "").or_fail()?;
     std::os::unix::fs::symlink(outside.path(), checkout.path().join("policy")).or_fail()?;
     let env = BTreeMap::from([
         ("PATH".to_owned(), "/usr/bin".to_owned()),
