@@ -1096,6 +1096,52 @@ fn a_writer_is_refused_a_working_directory_holding_agentmuxs_policy() -> Result<
     Ok(())
 }
 
+/// A symlink on the way to the machine file counts where the link is: a writer in the checkout
+/// holding a link to the directory the machine file is in could replace the link, and with it
+/// the file the next turn reads.
+#[cfg(unix)]
+#[gtest]
+fn a_writer_is_refused_a_checkout_holding_a_link_to_the_machine_file() -> Result<()> {
+    let outside = tempfile::tempdir().or_fail()?;
+    let checkout = tempfile::tempdir().or_fail()?;
+    let state = tempfile::tempdir().or_fail()?;
+    agentmux::testing::write_config_file(&outside.path().join("agentmux.toml"), "").or_fail()?;
+    std::os::unix::fs::symlink(outside.path(), checkout.path().join("policy")).or_fail()?;
+    let env = BTreeMap::from([
+        ("PATH".to_owned(), "/usr/bin".to_owned()),
+        (
+            "AGENTMUX_CONFIG".to_owned(),
+            checkout
+                .path()
+                .join("policy")
+                .join("agentmux.toml")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+    ]);
+    let launcher = Arc::new(ScriptedLauncher::new(codex_turns(1)));
+    let store = RunStore::open(state.path(), launcher, env)?;
+
+    let started = store.start(&StartRequest {
+        delegate: codex(Some(SandboxMode::WorkspaceWrite), None)?,
+        question: "q".to_owned(),
+        cwd: checkout.path().to_path_buf(),
+        retention: Retention::Ttl,
+        env: BTreeMap::new(),
+        billing: None,
+        force_codex_exec: false,
+        label: None,
+    });
+    assert_that!(
+        started,
+        err(matches_pattern!(RunError::WorkingDirectoryHoldsPolicy {
+            what: eq(&"where agentmux reads its machine file"),
+            ..
+        }))
+    );
+    Ok(())
+}
+
 /// The plan the app-server driver of `delegate`'s first turn runs under, launched by a store with
 /// a driver on a machine with no configuration, where a consultation loads the user's settings.
 fn driver_plan(delegate: Delegate) -> Result<DriverPlan> {

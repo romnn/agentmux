@@ -71,8 +71,8 @@ pub enum RunError {
     /// A delegate that may write its working directory was asked to run in one that holds
     /// agentmux's own policy or state, which it could then change.
     #[error(
-        "Cannot launch {vendor}: it may write {}, which holds {}, {what}, so it could change it. \
-         Choose a working directory that does not hold it, or ask for a mode that only reads: \
+        "Cannot launch {vendor}: it may write {}, which overlaps {}, {what}, so it could change \
+         it. Choose a working directory apart from it, or ask for a mode that only reads: \
          sandbox=\"read_only\", or permission_mode=\"plan\" for claude; a continuation that \
          is refused can be a new `start` that quotes what it needs of the earlier consultation.",
         cwd.display(),

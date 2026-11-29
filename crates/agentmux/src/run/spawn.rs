@@ -779,17 +779,13 @@ impl RunStore {
         )?)
     }
 
-    /// Refuse a launch for the reasons that belong to this process rather than to any run.
-    ///
-    /// Both are settled before anything is written, because neither can change while the process
-    /// lives: agentmux inside a delegate spawns nothing, and a narrowed store spawns nothing of a
-    /// denied vendor.
     /// Refuse a `delegate` that may write its working directory `cwd` when a directory it may
     /// write holds agentmux's machine file, where one would be read, or its state directory.
     ///
     /// Those directories are `cwd`, and the prior run's directory a continuation of `continues` is
     /// granted for a Claude delegate, whose `--add-dir` it may edit as it edits `cwd`.
-    /// A machine file that is a symlink is checked where the link is and where it points.
+    /// Every symlink on the way to the machine file or the state directory counts where the link
+    /// is, which a writer could replace, and where it points.
     /// What a CLI makes writable besides is not seen: the temporary directories Codex's
     /// `workspace_write` adds, and its configuration's `writable_roots`.
     pub(super) fn refuse_writable_policy(
@@ -806,10 +802,11 @@ impl RunStore {
             writable.extend(continues.map(|id| self.run_dir(id)));
         }
         let store = resolved(&self.root);
+        let store_links = locations(&self.root);
         let machine_files: Vec<PathBuf> =
             crate::config::Config::machine_file_locations(&self.host_env)
                 .iter()
-                .flat_map(|path| [link_location(path), resolved(path)])
+                .flat_map(|path| locations(path))
                 .collect();
         for dir in writable.iter().map(|dir| resolved(dir)) {
             let refusal = |held: &Path, what| RunError::WorkingDirectoryHoldsPolicy {
@@ -818,9 +815,12 @@ impl RunStore {
                 held: held.to_path_buf(),
                 what,
             };
-            // Either way round: inside the store, a delegate rewrites runs' records.
-            if store.starts_with(&dir) || dir.starts_with(&store) {
+            // Inside the store too: there a delegate rewrites runs' records.
+            if dir.starts_with(&store) {
                 return Err(refusal(&store, "agentmux's state directory"));
+            }
+            if let Some(held) = store_links.iter().find(|path| path.starts_with(&dir)) {
+                return Err(refusal(held, "agentmux's state directory"));
             }
             if let Some(held) = machine_files.iter().find(|path| path.starts_with(&dir)) {
                 return Err(refusal(held, "where agentmux reads its machine file"));
@@ -829,6 +829,11 @@ impl RunStore {
         Ok(())
     }
 
+    /// Refuse a launch for the reasons that belong to this process rather than to any run.
+    ///
+    /// Both are settled before anything is written, because neither can change while the process
+    /// lives: agentmux inside a delegate spawns nothing, and a narrowed store spawns nothing of a
+    /// denied vendor.
     pub(super) fn refuse_to_spawn(&self, vendor: Vendor) -> Result<(), RunError> {
         if self.running_inside_a_delegate()? {
             return Err(RunError::Recursive);
@@ -1333,11 +1338,19 @@ fn resolved(path: &Path) -> PathBuf {
     }
 }
 
-/// Where the entry `path` names lives, its directory resolved and its own name kept, so that a
-/// symlink is located where it can be replaced rather than where it points.
-fn link_location(path: &Path) -> PathBuf {
-    match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => resolved(parent).join(name),
-        _ => resolved(path),
+/// Every place a write would change what `path` leads to: where it resolves, and for each symlink
+/// on the way, where the link is, which can be replaced, and where it points, which may not exist
+/// yet.
+fn locations(path: &Path) -> Vec<PathBuf> {
+    let mut found = vec![resolved(path)];
+    for prefix in path.ancestors() {
+        let (Some(parent), Some(name)) = (prefix.parent(), prefix.file_name()) else {
+            continue;
+        };
+        if let Ok(target) = std::fs::read_link(prefix) {
+            found.push(resolved(parent).join(name));
+            found.push(resolved(&parent.join(target)));
+        }
     }
+    found
 }

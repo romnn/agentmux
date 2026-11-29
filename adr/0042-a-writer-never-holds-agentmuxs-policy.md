@@ -14,7 +14,7 @@ consultations' records in the state directory.
 
 ## Decision
 
-**A delegate that may write its working directory, and only there, is refused one that holds
+**A delegate that may write its working directory is refused one that holds
 agentmux's policy or state** (`RunStore::refuse_writable_policy`,
 `RunError::WorkingDirectoryHoldsPolicy`).
 `Delegate::writes_working_directory` names those: Codex and agy under `workspace_write`, and Claude
@@ -28,8 +28,9 @@ directory; agy's write modes grant it by a read rule instead.
 They are refused when they hold the state directory, or lie inside it, or hold a place the machine
 file is read from: the one `AGENTMUX_CONFIG` names, or else every fallback, since a file created at
 any of them would be read.
-Paths are compared with their symlinks resolved as far as they exist, and a machine file that is a
-symlink is checked where the link is as well as where it points.
+Paths are compared with their symlinks resolved as far as they exist, and every symlink on the way
+to the machine file or the state directory counts where the link is, which a writer could
+replace, as well as where it points.
 The check runs where a consultation starts and before every follow-up.
 
 ## Consequences
@@ -42,5 +43,7 @@ The check runs where a consultation starts and before every follow-up.
   there, and `writable_roots` in the user's Codex configuration.
 - An automatic resume relaunches as the turn it continues ran, without the check: its working
   directory was checked for that turn.
+- A working directory that is a symlink is checked where it points at admission; one re-pointed in
+  the moments before the launch is not.
 - `a_writer_is_refused_a_working_directory_holding_agentmuxs_policy`
   (`crates/agentmux/tests/permissions.rs`) pins the refusal.

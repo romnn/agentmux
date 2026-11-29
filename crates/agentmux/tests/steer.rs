@@ -193,7 +193,7 @@ fn an_inheriting_codex_turn_is_launched_through_the_driver() -> Result<()> {
     assert_that!(plan.settings.sandbox, eq(SandboxMode::WorkspaceWrite));
     assert_that!(plan.resume_thread_id, none());
     assert_that!(plan.billing, eq(Billing::Subscription));
-    assert_that!(plan.cwd, eq(&request.cwd));
+    assert_that!(plan.cwd, eq(&std::path::absolute(&request.cwd).or_fail()?));
     // The status reports the pricing the turn runs on.
     assert_that!(started.billing, some(eq(Billing::Subscription)));
 

@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-- **A delegate that may write its working directory is refused one that holds agentmux's own
-  policy or state,** such as the home holding the machine file, since it could raise its own
-  limits; `read_only` and `plan` consultations run there as before.
+- **Breaking: a delegate that may write its working directory is refused one that holds
+  agentmux's own policy or state,** such as the home holding the machine file, since it could raise
+  its own limits; so is a Claude `continue_fresh` in an edit-permitting mode, which is given the
+  earlier run's directory in the state directory. `read_only` and `plan` consultations are
+  unaffected.
 - **A long agy turn's context checkpoints no longer report stream drift.** agy 1.5.20's
   `step_update.checkpoint` steps are read as narration.
 - **An agy delegate can build, where the machine file allows it.** `sandbox: workspace_write`

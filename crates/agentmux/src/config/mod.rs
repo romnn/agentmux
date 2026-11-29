@@ -1026,7 +1026,7 @@ impl Config {
     /// Every path a machine file is read from: the one [`CONFIG_PATH_ENV`] names, or else each of
     /// [`Self::machine_paths`], since a file created at any of them would be read.
     #[must_use]
-    pub fn machine_file_locations(host_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
+    pub(crate) fn machine_file_locations(host_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
         match host_env
             .get(CONFIG_PATH_ENV)
             .filter(|value| !value.is_empty())
