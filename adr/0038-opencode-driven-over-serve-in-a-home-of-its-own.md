@@ -18,9 +18,9 @@ What the probe and the live runs established:
   lost.
   One terminal event ends each busy period: `session.execution.succeeded`, `failed` or
   `interrupted`.
-- **Steering.** A prompt with `delivery: "steer"` is queued in the session's durable inbox under
-  the message id the caller picks, and `session.inbox.delivered` with that id comes when opencode
-  takes it at its next step boundary.
+- **Steering.** A prompt with `delivery: "steer"`, which is also what a prompt without one gets, is
+  queued in the session's durable inbox under the message id the caller picks, and
+  `session.inbox.delivered` with that id comes when opencode takes it at its next step boundary.
   With `resume: false` a steer that finds the session idle stays parked and starts nothing; a
   later prompt would deliver it.
 - **Sessions.** The caller may choose a session's id; a session is kept in opencode's SQLite
@@ -39,6 +39,8 @@ What the probe and the live runs established:
   found without configuration.
 - **Tools.** Session permission rules are ordered, the last match wins, and a tool every rule
   denies is not offered to the model at all.
+- **Startup.** The CLI sets up its home and its log file before it reads its arguments, so even
+  `opencode --version` writes into whatever home it is given.
 - **Shutdown.** opencode left within a quarter of a second of its stdin closing or a SIGTERM, idle
   or mid-turn, and started no process during a read-only turn.
 
@@ -50,8 +52,11 @@ opencode's place.**
 one change there is that `spawn_server` sets variables for the server alone, after the billing
 scrub, so the password the driver generates is never written down.
 A store without a driver refuses an opencode launch with `DelegateError::OpencodeUndriven`.
-Its HTTP client is `ureq` without TLS, proxies or redirects, and every request is bounded, by the
-cancellation's grace once there is one.
+Its HTTP client is `ureq` without TLS, proxies or redirects, and every request is bounded by the
+deadline of the step under way: the setup, opencode taking the question, or the cancellation's
+grace.
+The store never asks opencode its version, which would run it in the user's own home; the driver's
+release check below stands in for it.
 Its supervisor plan carries no automatic resume, because opencode retries a failed provider call
 itself.
 
@@ -63,9 +68,9 @@ There is no `[opencode]` table and no opencode account; an `[accounts.opencode.*
 refused.
 The launch removes every `OPENCODE_*` name, and the driver then sets, over every other layer:
 
-- `HOME`, `USERPROFILE` and `XDG_{CONFIG,DATA,STATE,CACHE}_HOME` below `opencode/` of the
-  consultation's directory, which holds its configuration, database and cache for every turn and
-  is pruned with it;
+- `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and `XDG_{CONFIG,DATA,STATE,CACHE}_HOME` below
+  `opencode/` of the consultation's directory, which holds its configuration, database and cache
+  for every turn and is pruned with it;
 - `OPENCODE_DISABLE_PROJECT_CONFIG`, `OPENCODE_DISABLE_CLAUDE_CODE` and
   `OPENCODE_DISABLE_FREE_MODELS`;
 - `OPENCODE_DISABLE_MODELS_FETCH`, so the catalog in use is the one bundled with the release, which
@@ -78,14 +83,15 @@ next to what the read tool opens.
 
 **The driver checks what it is handed before it sends the question.**
 The announced address must be a loopback HTTP origin, and `/api/info` must report 2.4.1 or a later
-2.x: earlier 2.x releases read the catalog's `GITHUB_TOKEN` as a Copilot login.
+2.x release, and no prerelease or build of one: earlier 2.x releases read the catalog's
+`GITHUB_TOKEN` as a Copilot login.
 The event stream is open, at `server.connected`, before anything is created.
 The model must be listed by `/api/model` as exactly `provider/id`, and an effort must be one of its
 variants or `default`; either mistake fails naming what opencode offers.
 A first turn creates the session under an id agentmux picks, with a title, so no model call names
 it, and with read-only rules: deny everything, then allow `read`, `grep` and `glob`.
 A follow-up gets the session its plan names, and fails when opencode has none.
-All of it is done within the setup deadline.
+All of it is done within the setup deadline, and a cancellation stops it at the next request.
 
 **The capture is the session's events, and the driver adds two records of its own.**
 Every event of the turn's session is kept as opencode sent it, deltas included, so an answer the
@@ -99,16 +105,21 @@ A `permission.asked`, which with explicit rules only a plugin can raise, is reje
 
 **Steers are queued with ids of the driver's, which a follow-up cleans up.**
 Every message id the driver issues, the question's and each steer's, starts with `msg_agentmux_`.
-Steering opens at `session.execution.started`; each steer is posted with `resume: false`, and is
-accepted at its `session.inbox.delivered`.
+The question is sent once the events already received are read, so a stream already lost stops
+the turn first.
+Only `session.inbox.delivered` naming the question's id shows that opencode took it: a request
+that broke may still have delivered it, and a terminal event before it ends a run of the session
+that was not the question's, which fails the turn.
+Steering opens at that delivery; each steer is posted with `resume: false`, and is accepted at its
+own `session.inbox.delivered`.
 A steer still undelivered at the terminal event is rejected and stays parked; one still
 undelivered when the turn stopped without a terminal event is unconfirmed.
 Before its question, a follow-up deletes every parked inbox item with the driver's prefix, and
 nothing a plugin queued, so no steer of an earlier turn reaches a later one.
 A cancellation before the question sends nothing more; after it, the driver interrupts the
-execution once it has started, and waits within the grace for the terminal event.
-An execution the interrupt ended ends as the store records the cancellation, and one that ended on
-its own first ends as opencode says.
+execution once opencode took the question, and waits within the grace for the terminal event.
+The capture keeps that event; an execution the interrupt ended ends as the store records the
+cancellation, and one that ended on its own first ends as opencode says.
 
 **Spend is every step's and compaction's usage, once; quota is unavailable.**
 A turn counts `session.step.ended`, `session.step.failed`, `session.compaction.ended` and
@@ -123,7 +134,9 @@ and endpoint selectors its provider plugins read, beyond what the suffix rules a
 vendors' lists already catch.
 `GITLAB_TOKEN` is among them; `GITHUB_TOKEN` is not, because the Copilot plugin replaces the
 catalog's name with `COPILOT_GITHUB_TOKEN`, which pi's list holds.
-Regions and `GOOGLE_CLOUD_PROJECT` are left out, as for pi.
+Regions are left out, as for pi.
+`GOOGLE_CLOUD_PROJECT` is not among the shared names, because agy reads it too; an opencode launch
+under subscription billing removes it, because the Vertex plugin bills that project.
 
 ## Consequences
 
