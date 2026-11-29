@@ -19,10 +19,13 @@ use googletest::prelude::*;
 /// Drive one scripted consultation and return the status a tool would render.
 fn consult(events: &str) -> Result<(RunStore, RunStatus, tempfile::TempDir)> {
     let dir = tempfile::tempdir().or_fail()?;
-    let env: BTreeMap<String, String> = [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect();
+    let env = BTreeMap::from([
+        ("PATH".to_owned(), "/usr/bin".to_owned()),
+        (
+            "HOME".to_owned(),
+            dir.path().join("home").to_string_lossy().into_owned(),
+        ),
+    ]);
     let store = RunStore::open(
         dir.path(),
         Arc::new(ScriptedLauncher::new([Script::completed(events)])),

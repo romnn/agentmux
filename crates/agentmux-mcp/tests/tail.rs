@@ -27,10 +27,13 @@ async fn connected() -> Result<Connected> {
     let launcher = Arc::new(ScriptedLauncher::new([Script::running(
         fixtures::CODEX_HAPPY,
     )]));
-    let env: BTreeMap<String, String> = [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect();
+    let env = BTreeMap::from([
+        ("PATH".to_owned(), "/usr/bin".to_owned()),
+        (
+            "HOME".to_owned(),
+            dir.path().join("home").to_string_lossy().into_owned(),
+        ),
+    ]);
     let store = Arc::new(RunStore::open(dir.path(), launcher, env).or_fail()?);
     let started = store
         .start(&StartRequest {

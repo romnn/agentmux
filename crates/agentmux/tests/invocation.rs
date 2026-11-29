@@ -1712,8 +1712,12 @@ fn only_an_inheriting_codex_delegate_runs_over_the_app_server() -> Result<()> {
     let driven = |delegate: Delegate| -> Result<Option<DriverPlan>> {
         let state = tempfile::tempdir().or_fail()?;
         let launcher = Arc::new(ScriptedLauncher::new([Script::running("")]));
-        let store = RunStore::open(state.path(), launcher, host_session_env())?
-            .with_driver("/opt/agentmux");
+        let mut env = host_session_env();
+        env.insert(
+            "HOME".to_owned(),
+            state.path().join("home").to_string_lossy().into_owned(),
+        );
+        let store = RunStore::open(state.path(), launcher, env)?.with_driver("/opt/agentmux");
         let started = store.start(&StartRequest {
             delegate,
             question: "q".to_owned(),
@@ -2074,12 +2078,13 @@ fn a_pi_turn_carries_no_credential_into_its_launch() -> Result<()> {
         .iter()
         .map(|name| ((*name).to_owned(), format!("sentinel-{name}")))
         .collect();
+    let pi_agent = state.path().join("home/pi-agent").display().to_string();
     host_env.extend([
-        ("HOME".to_owned(), "/home/dev".to_owned()),
         (
-            "PI_CODING_AGENT_DIR".to_owned(),
-            "/home/dev/pi-agent".to_owned(),
+            "HOME".to_owned(),
+            state.path().join("home").display().to_string(),
         ),
+        ("PI_CODING_AGENT_DIR".to_owned(), pi_agent.clone()),
         (
             agentmux::config::CONFIG_PATH_ENV.to_owned(),
             config.display().to_string(),
@@ -2118,10 +2123,7 @@ fn a_pi_turn_carries_no_credential_into_its_launch() -> Result<()> {
     let plan = std::fs::read_to_string(launch.args.get(1).or_fail()?).or_fail()?;
     let written = format!("{:?} {plan} {:?}", launch.args, launch.env);
     expect_that!(written, not(contains_substring("sentinel")));
-    expect_that!(
-        launch.env.get("PI_CODING_AGENT_DIR").map(String::as_str),
-        some(eq("/home/dev/pi-agent"))
-    );
+    expect_that!(launch.env.get("PI_CODING_AGENT_DIR"), some(eq(&pi_agent)));
     Ok(())
 }
 

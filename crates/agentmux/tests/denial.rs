@@ -124,10 +124,13 @@ fn the_vendor_that_was_not_denied_still_runs() -> Result<()> {
 #[gtest]
 fn a_follow_up_cannot_reach_a_denied_vendor() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
-    let launcher = Arc::new(ScriptedLauncher::new([
-        Script::completed(fixtures::CODEX_HAPPY),
-        Script::completed(fixtures::CODEX_HAPPY),
-    ]));
+    let launcher = Arc::new(
+        ScriptedLauncher::new([
+            Script::completed(fixtures::CODEX_HAPPY),
+            Script::completed(fixtures::CODEX_HAPPY),
+        ])
+        .saving_sessions_in(dir.path()),
+    );
     let terminal = RunStore::open(dir.path(), launcher.clone(), env(dir.path())).or_fail()?;
     let started = terminal.start(&request(codex()?, "review this"))?;
     assert_that!(started.resumable, eq(true));

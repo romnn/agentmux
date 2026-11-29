@@ -92,6 +92,7 @@ impl Machine {
             &indoc::formatdoc! {r#"
                 {{"type":"system","subtype":"init","session_id":"{SESSION}"}}
             "#},
+            root.path(),
         );
         let store = RunStore::open(
             root.path().join("state"),

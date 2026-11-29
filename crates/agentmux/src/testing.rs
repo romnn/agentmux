@@ -223,6 +223,9 @@ pub struct ScriptedLauncher {
     flushed: Mutex<BTreeSet<u32>>,
     gone_pids: Mutex<BTreeSet<u32>>,
     cli_version: Option<String>,
+    /// The directory, owned by the test, that each scripted CLI may save the session it announces
+    /// in, or `None` for one that saves nothing.
+    sessions_in: Option<PathBuf>,
     /// How many times each child has been reaped or asked after.
     observations: Mutex<BTreeMap<u32, usize>>,
 }
@@ -242,6 +245,7 @@ impl ScriptedLauncher {
             flushed: Mutex::new(BTreeSet::new()),
             gone_pids: Mutex::new(BTreeSet::new()),
             cli_version: None,
+            sessions_in: None,
             observations: Mutex::new(BTreeMap::new()),
         }
     }
@@ -251,6 +255,14 @@ impl ScriptedLauncher {
     #[must_use]
     pub fn with_cli_version(mut self, version: &str) -> Self {
         self.cli_version = Some(version.to_owned());
+        self
+    }
+
+    /// The same launcher, whose scripted CLIs save the session each announces, as the real CLI
+    /// does, when that lands in `dir`, a directory the test owns; see [`save_announced_session`].
+    #[must_use]
+    pub fn saving_sessions_in(mut self, dir: &Path) -> Self {
+        self.sessions_in = Some(dir.to_path_buf());
         self
     }
 
@@ -394,7 +406,9 @@ impl Launcher for ScriptedLauncher {
             path: spec.stderr.to_owned(),
             source,
         })?;
-        save_announced_session(spec.invocation.env(), spec.cwd, &script.events);
+        if let Some(dir) = &self.sessions_in {
+            save_announced_session(spec.invocation.env(), spec.cwd, &script.events, dir);
+        }
 
         launches.push(RecordedLaunch {
             program: spec.invocation.program().to_owned(),
@@ -466,8 +480,17 @@ impl Launcher for ScriptedLauncher {
 /// keeps it, as the real CLI does, so that a follow-up finds it.
 ///
 /// Each vendor's own fold decides whether `events` announce one of its sessions.
-/// Best effort: a home the test cannot write keeps nothing, which a follow-up then finds gone.
-pub fn save_announced_session(env: &BTreeMap<String, String>, cwd: &Path, events: &str) {
+/// Only a file inside `within`, a directory the test owns, is written, and only when nothing is
+/// there yet: a home outside it, a path that climbs out of it through `..`, or a session already
+/// saved, is left as it is.
+/// Best effort otherwise: a store the test cannot write keeps nothing, which a follow-up then
+/// finds gone.
+pub fn save_announced_session(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    events: &str,
+    within: &Path,
+) {
     for vendor in [Vendor::Claude, Vendor::Codex, Vendor::Agy] {
         let session = crate::stream::fold(vendor, 0, "", events).session;
         let store = vendor
@@ -475,10 +498,19 @@ pub fn save_announced_session(env: &BTreeMap<String, String>, cwd: &Path, events
             .and_then(|dir| vendor.session_store(&cwd.join(dir)));
         if let (Some(session), Some(store)) = (session, store)
             && let Some(path) = saved_session(vendor, &store, session.as_str())
+            && path.starts_with(within)
+            && !path
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
         {
             path.parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&path, ""))
+                .and_then(|()| {
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)
+                })
                 .ok();
         }
     }

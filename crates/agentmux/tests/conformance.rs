@@ -91,7 +91,8 @@ struct Harness {
 
 fn harness(scripts: impl IntoIterator<Item = Script>) -> Result<Harness> {
     let dir = tempfile::tempdir().or_fail()?;
-    let launcher = std::sync::Arc::new(ScriptedLauncher::new(scripts));
+    let launcher =
+        std::sync::Arc::new(ScriptedLauncher::new(scripts).saving_sessions_in(dir.path()));
     let env = BTreeMap::from([
         ("PATH".to_owned(), "/usr/bin".to_owned()),
         // A home beside the store that the scripted CLIs can save their sessions in.

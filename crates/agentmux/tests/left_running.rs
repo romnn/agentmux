@@ -60,7 +60,7 @@ struct Harness {
 
 fn harness(scripts: impl IntoIterator<Item = Script>) -> Result<Harness> {
     let dir = tempfile::tempdir().or_fail()?;
-    let launcher = Arc::new(ScriptedLauncher::new(scripts));
+    let launcher = Arc::new(ScriptedLauncher::new(scripts).saving_sessions_in(dir.path()));
     let store = RunStore::open(dir.path(), launcher.clone(), env(dir.path())).or_fail()?;
     Ok(Harness {
         store,

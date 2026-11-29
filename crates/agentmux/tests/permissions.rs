@@ -957,7 +957,10 @@ fn a_running_consultation_is_refused_before_a_foreign_option() -> Result<()> {
 /// a driver on a machine with no configuration, where a consultation loads the user's settings.
 fn driver_plan(delegate: Delegate) -> Result<DriverPlan> {
     let state = tempfile::tempdir().or_fail()?;
-    let host_env = BTreeMap::from([("HOME".to_owned(), "/home/dev".to_owned())]);
+    let host_env = BTreeMap::from([(
+        "HOME".to_owned(),
+        state.path().join("home").to_string_lossy().into_owned(),
+    )]);
     let launcher = Arc::new(ScriptedLauncher::new([Script::running("")]));
     let store = RunStore::open(state.path(), launcher, host_env)?.with_driver("/opt/agentmux");
     let started = store.start(&StartRequest {
@@ -1059,7 +1062,7 @@ impl Machine {
         ]
         .into_iter()
         .collect();
-        let launcher = Arc::new(launcher);
+        let launcher = Arc::new(launcher.saving_sessions_in(home.path()));
         let store = RunStore::open(state.path(), launcher.clone(), env).or_fail()?;
         Ok(Self {
             store,

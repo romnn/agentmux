@@ -530,10 +530,10 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let launcher = Arc::new(ScriptedLauncher::new([
-            Script::running(OVERLOADED),
-            Script::running(""),
-        ]));
+        let launcher = Arc::new(
+            ScriptedLauncher::new([Script::running(OVERLOADED), Script::running("")])
+                .saving_sessions_in(home.path()),
+        );
         let open = || RunStore::open(dir.path(), launcher.clone(), env.clone());
 
         // The first turn runs over the app-server, directly, and has not gone yet.

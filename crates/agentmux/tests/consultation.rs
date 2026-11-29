@@ -20,11 +20,10 @@ use agentmux::vendor::claude::ClaudePermissions;
 use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
 use googletest::prelude::*;
 
+/// The host environment every test here starts from; each gives it a home in its own temporary
+/// directory.
 fn env() -> BTreeMap<String, String> {
-    [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect()
+    BTreeMap::from([("PATH".to_owned(), "/usr/bin".to_owned())])
 }
 
 fn claude() -> Result<Delegate> {
@@ -58,7 +57,7 @@ struct Harness {
 
 fn harness(scripts: impl IntoIterator<Item = Script>) -> Result<Harness> {
     let dir = tempfile::tempdir().or_fail()?;
-    let launcher = Arc::new(ScriptedLauncher::new(scripts));
+    let launcher = Arc::new(ScriptedLauncher::new(scripts).saving_sessions_in(dir.path()));
     // A home the scripted CLIs can save their sessions in, as a follow-up needs.
     let mut host = env();
     host.insert(
@@ -1701,7 +1700,10 @@ fn agentmux_running_as_a_delegate_refuses_to_start_another_consultation() -> Res
     let dir = tempfile::tempdir().or_fail()?;
     let env: BTreeMap<String, String> = [
         ("PATH".to_owned(), "/usr/bin".to_owned()),
-        ("HOME".to_owned(), "/home/dev".to_owned()),
+        (
+            "HOME".to_owned(),
+            dir.path().join("home").to_string_lossy().into_owned(),
+        ),
         ("AGENTMUX_DELEGATE".to_owned(), "1".to_owned()),
     ]
     .into_iter()
@@ -1774,10 +1776,13 @@ fn an_inheriting_account_is_recorded_and_stays_recorded() -> Result<()> {
     .collect();
     let store = RunStore::open(
         dir.path(),
-        Arc::new(ScriptedLauncher::new([
-            Script::completed(fixtures::CLAUDE_HAPPY),
-            Script::completed(fixtures::CLAUDE_RESUME),
-        ])),
+        Arc::new(
+            ScriptedLauncher::new([
+                Script::completed(fixtures::CLAUDE_HAPPY),
+                Script::completed(fixtures::CLAUDE_RESUME),
+            ])
+            .saving_sessions_in(home.path()),
+        ),
         env,
     )
     .or_fail()?;
@@ -1852,10 +1857,13 @@ fn a_consultation_on_the_cli_login_stays_there_when_a_default_appears() -> Resul
     ]
     .into_iter()
     .collect();
-    let launcher = Arc::new(ScriptedLauncher::new([
-        Script::completed(fixtures::CLAUDE_HAPPY),
-        Script::completed(fixtures::CLAUDE_RESUME),
-    ]));
+    let launcher = Arc::new(
+        ScriptedLauncher::new([
+            Script::completed(fixtures::CLAUDE_HAPPY),
+            Script::completed(fixtures::CLAUDE_RESUME),
+        ])
+        .saving_sessions_in(home.path()),
+    );
     let store = RunStore::open(dir.path(), launcher.clone(), host).or_fail()?;
 
     let started = store
@@ -2367,10 +2375,13 @@ fn a_configured_rewrite_decides_which_model_runs_and_is_recorded() -> Result<()>
         home.path().to_string_lossy().into_owned(),
     );
     let dir = tempfile::tempdir().or_fail()?;
-    let launcher = Arc::new(ScriptedLauncher::new([
-        Script::completed(fixtures::CODEX_HAPPY),
-        Script::completed(fixtures::CODEX_HAPPY),
-    ]));
+    let launcher = Arc::new(
+        ScriptedLauncher::new([
+            Script::completed(fixtures::CODEX_HAPPY),
+            Script::completed(fixtures::CODEX_HAPPY),
+        ])
+        .saving_sessions_in(home.path()),
+    );
     let store = RunStore::open(dir.path(), launcher.clone(), host).or_fail()?;
     let asked = Delegate {
         model: ModelId::parse("gpt-6").or_fail()?,
@@ -2591,9 +2602,9 @@ fn store_with_home(home: &Path) -> Result<Harness> {
     let dir = tempfile::tempdir().or_fail()?;
     let mut host = env();
     host.insert("HOME".to_owned(), home.to_string_lossy().into_owned());
-    let launcher = Arc::new(ScriptedLauncher::new([Script::completed(
-        fixtures::CLAUDE_HAPPY,
-    )]));
+    let launcher = Arc::new(
+        ScriptedLauncher::new([Script::completed(fixtures::CLAUDE_HAPPY)]).saving_sessions_in(home),
+    );
     let store = RunStore::open(dir.path(), launcher.clone(), host).or_fail()?;
     Ok(Harness {
         store,
@@ -2667,10 +2678,13 @@ fn a_follow_up_launched_from_a_confined_shell_is_caught_too() -> Result<()> {
     );
     let store = RunStore::open(
         dir.path(),
-        Arc::new(ScriptedLauncher::new([
-            Script::completed(fixtures::CLAUDE_HAPPY),
-            Script::completed(fixtures::CLAUDE_HAPPY),
-        ])),
+        Arc::new(
+            ScriptedLauncher::new([
+                Script::completed(fixtures::CLAUDE_HAPPY),
+                Script::completed(fixtures::CLAUDE_HAPPY),
+            ])
+            .saving_sessions_in(home.path()),
+        ),
         host,
     )
     .or_fail()?;
@@ -2845,7 +2859,7 @@ fn configured_store(
         home.path().to_string_lossy().into_owned(),
     );
     let state_directory = tempfile::tempdir().or_fail()?;
-    let launcher = Arc::new(ScriptedLauncher::new(scripts));
+    let launcher = Arc::new(ScriptedLauncher::new(scripts).saving_sessions_in(home.path()));
     let store = RunStore::open(
         state_directory.path(),
         Arc::<ScriptedLauncher>::clone(&launcher),

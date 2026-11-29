@@ -73,7 +73,7 @@ fn consult_with(
     let env = env(dir.path());
     let store = RunStore::open(
         dir.path(),
-        Arc::new(ScriptedLauncher::new([Script::completed(events)])),
+        Arc::new(ScriptedLauncher::new([Script::completed(events)]).saving_sessions_in(dir.path())),
         env,
     )
     .or_fail()?;
@@ -134,7 +134,8 @@ fn a_session_the_filter_keeps_refusing_is_pointed_at_a_fresh_one() -> Result<()>
         Script::completed(flagged),
         Script::completed(flagged),
         Script::completed(agentmux::testing::fixtures::CODEX_HAPPY),
-    ]);
+    ])
+    .saving_sessions_in(dir.path());
     let store = RunStore::open(dir.path(), Arc::new(launcher), env).or_fail()?;
     let status = store
         .start(&StartRequest {
@@ -958,13 +959,16 @@ fn earlier_failures_do_not_read_as_the_newest_turns_state() -> Result<()> {
     let env = env(dir.path());
     let store = RunStore::open(
         dir.path(),
-        Arc::new(ScriptedLauncher::new([
-            Script::completed(flagged),
-            Script::completed(flagged),
-            Script::running(indoc::indoc! {r#"
+        Arc::new(
+            ScriptedLauncher::new([
+                Script::completed(flagged),
+                Script::completed(flagged),
+                Script::running(indoc::indoc! {r#"
                 {"type":"thread.started","thread_id":"01a0"}
             "#}),
-        ])),
+            ])
+            .saving_sessions_in(dir.path()),
+        ),
         env,
     )
     .or_fail()?;

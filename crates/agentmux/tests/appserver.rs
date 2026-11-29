@@ -8,6 +8,7 @@
 //! The capture is then folded by the ordinary Codex parser, because the point of the driver is
 //! that nothing downstream can tell which launch mode wrote it.
 
+use std::collections::BTreeMap;
 use std::io::BufReader;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -1507,10 +1508,13 @@ fn a_plan_only_turn_keeps_its_report_for_store_readers() -> Result<()> {
     let store = RunStore::open(
         state.path(),
         Arc::new(ScriptedLauncher::new([LaunchScript::running(capture)])),
-        [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-            .into_iter()
-            .map(|(name, value)| (name.to_owned(), value.to_owned()))
-            .collect(),
+        BTreeMap::from([
+            ("PATH".to_owned(), "/usr/bin".to_owned()),
+            (
+                "HOME".to_owned(),
+                state.path().join("home").to_string_lossy().into_owned(),
+            ),
+        ]),
     )
     .or_fail()?;
     let started = store

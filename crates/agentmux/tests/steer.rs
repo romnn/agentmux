@@ -81,7 +81,7 @@ struct Harness {
 /// A store that drives inheriting Codex turns through [`DRIVER_PATH`].
 fn harness(scripts: impl IntoIterator<Item = Script>) -> Result<Harness> {
     let dir = tempfile::tempdir().or_fail()?;
-    let launcher = Arc::new(ScriptedLauncher::new(scripts));
+    let launcher = Arc::new(ScriptedLauncher::new(scripts).saving_sessions_in(dir.path()));
     let store = RunStore::open(dir.path(), launcher.clone(), env(dir.path()))
         .or_fail()?
         .with_driver(DRIVER_PATH);
@@ -219,9 +219,10 @@ fn an_inheriting_codex_turn_is_launched_through_the_driver() -> Result<()> {
 #[tokio::test]
 async fn a_consultation_started_without_a_driver_stays_on_exec() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
-    let first = Arc::new(ScriptedLauncher::new([Script::completed(
-        fixtures::CODEX_HAPPY,
-    )]));
+    let first = Arc::new(
+        ScriptedLauncher::new([Script::completed(fixtures::CODEX_HAPPY)])
+            .saving_sessions_in(dir.path()),
+    );
     let exec_only = RunStore::open(dir.path(), first.clone(), env(dir.path())).or_fail()?;
     let started = exec_only.start(&StartRequest {
         delegate: codex(Isolation::Inherit)?,
@@ -237,7 +238,9 @@ async fn a_consultation_started_without_a_driver_stays_on_exec() -> Result<()> {
         .wait_until_terminal(&started.run_id, Duration::from_secs(5))
         .await?;
 
-    let later = Arc::new(ScriptedLauncher::new([Script::running(RUNNING_CAPTURE)]));
+    let later = Arc::new(
+        ScriptedLauncher::new([Script::running(RUNNING_CAPTURE)]).saving_sessions_in(dir.path()),
+    );
     let driving = RunStore::open(dir.path(), later.clone(), env(dir.path()))
         .or_fail()?
         .with_driver(DRIVER_PATH);
@@ -260,9 +263,10 @@ async fn a_consultation_started_without_a_driver_stays_on_exec() -> Result<()> {
 #[tokio::test]
 async fn a_consultation_started_by_an_exec_store_with_a_driver_stays_on_exec() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
-    let first = Arc::new(ScriptedLauncher::new([Script::completed(
-        fixtures::CODEX_HAPPY,
-    )]));
+    let first = Arc::new(
+        ScriptedLauncher::new([Script::completed(fixtures::CODEX_HAPPY)])
+            .saving_sessions_in(dir.path()),
+    );
     let exec_store = RunStore::open(dir.path(), first.clone(), env(dir.path()))
         .or_fail()?
         .with_driver(DRIVER_PATH)
@@ -281,7 +285,9 @@ async fn a_consultation_started_by_an_exec_store_with_a_driver_stays_on_exec() -
         .wait_until_terminal(&started.run_id, Duration::from_secs(5))
         .await?;
 
-    let later = Arc::new(ScriptedLauncher::new([Script::running(RUNNING_CAPTURE)]));
+    let later = Arc::new(
+        ScriptedLauncher::new([Script::running(RUNNING_CAPTURE)]).saving_sessions_in(dir.path()),
+    );
     let driving = RunStore::open(dir.path(), later.clone(), env(dir.path()))
         .or_fail()?
         .with_driver(DRIVER_PATH);

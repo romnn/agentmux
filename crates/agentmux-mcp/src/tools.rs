@@ -1534,10 +1534,17 @@ mod tests {
             Script::completed(agentmux::testing::fixtures::CODEX_HAPPY),
             Script::completed(agentmux::testing::fixtures::CODEX_HAPPY),
         ]));
-        let host_env = [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-            .into_iter()
-            .map(|(name, value)| (name.to_owned(), value.to_owned()))
-            .collect();
+        let host_env = BTreeMap::from([
+            ("PATH".to_owned(), "/usr/bin".to_owned()),
+            (
+                "HOME".to_owned(),
+                state_directory
+                    .path()
+                    .join("home")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        ]);
         let store = RunStore::open(state_directory.path(), launcher.clone(), host_env).or_fail()?;
         let server = AgentMux::new(Arc::new(store));
         let start = |label: Option<&str>| -> Result<std::result::Result<_, rmcp::ErrorData>> {
@@ -1599,10 +1606,17 @@ mod tests {
             {"type":"thread.started","thread_id":"th"}
             {"type":"turn.started"}
         "#})]));
-        let host_env = [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-            .into_iter()
-            .map(|(name, value)| (name.to_owned(), value.to_owned()))
-            .collect();
+        let host_env = BTreeMap::from([
+            ("PATH".to_owned(), "/usr/bin".to_owned()),
+            (
+                "HOME".to_owned(),
+                state_directory
+                    .path()
+                    .join("home")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        ]);
         let store = RunStore::open(state_directory.path(), launcher.clone(), host_env)
             .or_fail()?
             .with_driver("/opt/agentmux");

@@ -355,6 +355,7 @@ async fn a_follow_up_keeps_the_pricing_its_consultation_started_on() -> Result<(
         )]),
         &profile,
         agentmux::testing::fixtures::CLAUDE_HAPPY,
+        test_environment.root.path(),
     );
     test_environment.configure(&format!(
         indoc::indoc! {r#"

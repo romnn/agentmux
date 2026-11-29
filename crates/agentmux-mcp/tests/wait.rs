@@ -66,10 +66,13 @@ async fn connected() -> Result<Connected> {
 async fn connected_to(events: &str) -> Result<Connected> {
     let dir = tempfile::tempdir().or_fail()?;
     let launcher = Arc::new(ScriptedLauncher::new([Script::running(events)]));
-    let env: BTreeMap<String, String> = [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect();
+    let env = BTreeMap::from([
+        ("PATH".to_owned(), "/usr/bin".to_owned()),
+        (
+            "HOME".to_owned(),
+            dir.path().join("home").to_string_lossy().into_owned(),
+        ),
+    ]);
     let store = Arc::new(RunStore::open(dir.path(), launcher.clone(), env).or_fail()?);
     let started = store.start(&StartRequest {
         delegate: Delegate {
