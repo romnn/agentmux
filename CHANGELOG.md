@@ -5,6 +5,8 @@
 - **`status` offers a follow-up only when one with the consultation's own settings would be
   accepted, and says why not otherwise,** such as a machine file that no longer loads or no longer
   allows the run's request environment; `status --json` names it in `follow_up_refused`.
+- **`list` counts only the delegate questions no steer or follow-up has followed, and `status`
+  marks the others.** Both add `unreplied_delegate_questions` to their `--json`.
 
 ## v0.1.0
 

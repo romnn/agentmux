@@ -893,9 +893,10 @@ have no deadline of their own:
 
 A Codex delegate can ask you a question mid-turn, through Codex's `request_user_input_async`, and
 carry on without waiting for the answer. The transcript shows each under `### assistant (question)`,
-`status` lists every one with its turn, number, options and age, and `list` counts them. agentmux
-does not track whether one was answered: reply with `steer` while the turn runs, or `follow_up`
-once it has settled. To hear of a question while a reply can still reach the turn, wait with
+`status` lists every one with its turn, number, options and age, and `list` counts those no steer
+or follow-up has followed since. agentmux does not track whether one was answered, only whether you
+sent something after it: reply with `steer` while the turn runs, or `follow_up` once it has
+settled. To hear of a question while a reply can still reach the turn, wait with
 `--or-delegate-question` (`or_delegate_question: true` on the tool), which also returns, exiting
 12, as soon as the running turn has asked more than `--delegate-questions-seen N` questions; rearm
 it with the number of the last question it returned:

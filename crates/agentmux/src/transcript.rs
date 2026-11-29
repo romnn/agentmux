@@ -540,6 +540,13 @@ pub struct Turn {
     /// questions in a shape a caller can act on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delegate_questions: Vec<AskedQuestion>,
+    /// How many of [`Self::delegate_questions`] the delegate had asked when the capture recorded
+    /// the turn's last steer, or `None` when it recorded none.
+    ///
+    /// The questions before it count as followed by a caller message; see
+    /// [`crate::run::RunStatus::unreplied_delegate_questions`].
+    #[serde(skip)]
+    pub(crate) questions_before_last_steer: Option<usize>,
     /// How the turn ended.
     pub outcome: Outcome,
     /// Event types the parser met but does not model.
@@ -671,6 +678,7 @@ impl Turn {
             question: question.into(),
             messages: Vec::new(),
             delegate_questions: Vec::new(),
+            questions_before_last_steer: None,
             outcome: Outcome::Running,
             unrecognised: UnrecognisedEvents::default(),
             has_undecoded_app_server_messages: false,

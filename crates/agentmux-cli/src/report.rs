@@ -116,14 +116,16 @@ fn warning_lines(warning: &Warning<'_>) -> Vec<String> {
             report::earlier_failures_line(failures)
         )],
         // How to reply is the `steer` or `follow up` line at the end of the block.
-        Warning::Asked { questions, .. } => {
+        Warning::Asked {
+            questions, replied, ..
+        } => {
             let mut lines = vec![format!(
                 "  ASKED       {} question(s), each asked without waiting for an answer; agentmux \
-                 does not track replies",
+                 cannot tell whether one was answered",
                 questions.len()
             )];
             lines.extend(
-                report::asked_summary_lines(questions)
+                report::asked_summary_lines(questions, *replied)
                     .into_iter()
                     .map(|line| format!("                {line}")),
             );
@@ -554,7 +556,7 @@ fn print_settled(settled_report: &SettledJson<'_>) -> Result<()> {
             settled_report.delegate_questions.len(),
             settled.run_id()
         )?;
-        for line in report::asked_summary_lines(&settled_report.delegate_questions) {
+        for line in report::asked_summary_lines(&settled_report.delegate_questions, 0) {
             writeln!(asked, "                {line}")?;
         }
     }
@@ -644,10 +646,11 @@ pub fn list(runs: &[RunSummary], filtered: bool, json: bool) -> Result<()> {
         if let Some(label) = &run.label {
             println!("    label: {label}");
         }
-        if run.delegate_questions > 0 {
+        if run.unreplied_delegate_questions > 0 {
             println!(
-                "    asked: {} question(s); `agentmux status {}` lists them",
-                run.delegate_questions, run.run_id
+                "    asked: {} question(s) no steer or follow-up has followed; `agentmux status {}` \
+                 lists them",
+                run.unreplied_delegate_questions, run.run_id
             );
         }
         println!("    {}", run.delegate);

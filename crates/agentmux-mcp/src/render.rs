@@ -174,9 +174,12 @@ pub fn warnings(status: &RunStatus) -> String {
             Warning::AutoResume(_) | Warning::EarlierFailures(_) => {}
             Warning::Asked {
                 questions,
+                replied,
                 steerable,
                 resumable,
-            } => out.push_str(&status_asked_warning(questions, steerable, resumable)),
+            } => out.push_str(&status_asked_warning(
+                questions, replied, steerable, resumable,
+            )),
             Warning::LeftRunning(left_running) => out.push_str(&left_running_warning(left_running)),
             Warning::SessionNotSaved { store } => out.push_str(&session_not_saved_warning(store)),
             Warning::FollowUpRefused { reason } => out.push_str(&follow_up_refused_warning(reason)),
@@ -282,12 +285,19 @@ fn follow_up_refused_warning(reason: &str) -> String {
 
 /// The `asked:` block of a status, which summarises the questions and names the way a reply can
 /// go.
-fn status_asked_warning(questions: &[TurnQuestion], steerable: bool, resumable: bool) -> String {
-    asked_warning(
-        questions,
-        ReplyPath::of(steerable, resumable),
-        QuestionDetail::Summary,
-    )
+fn status_asked_warning(
+    questions: &[TurnQuestion],
+    replied: usize,
+    steerable: bool,
+    resumable: bool,
+) -> String {
+    // Once a caller message followed every question, advising a reply would only invite a second.
+    let reply = if replied < questions.len() {
+        ReplyPath::of(steerable, resumable)
+    } else {
+        ReplyPath::Nowhere
+    };
+    asked_warning(questions, reply, QuestionDetail::Summary { replied })
 }
 
 /// How much of each question an `asked:` block shows.
@@ -295,8 +305,9 @@ fn status_asked_warning(questions: &[TurnQuestion], steerable: bool, resumable: 
 enum QuestionDetail {
     /// Every question, whole, for a result that hands them over.
     Full,
-    /// The newest few, clipped, for a header a caller may poll.
-    Summary,
+    /// The newest few, clipped, for a header a caller may poll, saying which of the oldest
+    /// `replied` a caller message followed.
+    Summary { replied: usize },
 }
 
 /// The warning that the delegate asked questions, and how a reply reaches it.
@@ -330,7 +341,7 @@ fn asked_warning(questions: &[TurnQuestion], reply: ReplyPath, detail: QuestionD
     }
     let lines = match detail {
         QuestionDetail::Full => report::asked_lines(questions),
-        QuestionDetail::Summary => report::asked_summary_lines(questions),
+        QuestionDetail::Summary { replied } => report::asked_summary_lines(questions, replied),
     };
     for line in lines {
         let _ = writeln!(out, "            {line}");
@@ -779,7 +790,7 @@ pub fn settled(
         out.push_str(&asked_warning(
             questions,
             ReplyPath::FollowUpIfResumable,
-            QuestionDetail::Summary,
+            QuestionDetail::Summary { replied: 0 },
         ));
     }
     if let Some(newest) = newest.filter(|newest| *newest > turn) {
@@ -889,11 +900,11 @@ pub fn list(runs: &[RunSummary], filtered: bool) -> String {
         if let Some(label) = &run.label {
             let _ = writeln!(out, "    label: {label}");
         }
-        if run.delegate_questions > 0 {
+        if run.unreplied_delegate_questions > 0 {
             let _ = writeln!(
                 out,
-                "    asked: {} question(s); `status` lists them",
-                run.delegate_questions
+                "    asked: {} question(s) no steer or follow-up has followed; `status` lists them",
+                run.unreplied_delegate_questions
             );
         }
         let _ = writeln!(out, "    {}", run.delegate);

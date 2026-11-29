@@ -47,6 +47,8 @@ pub enum Warning<'a> {
     Asked {
         /// Every question, oldest first.
         questions: &'a [TurnQuestion],
+        /// How many of the oldest a caller message has followed.
+        replied: usize,
         /// Whether a reply can still reach the running turn, through `steer`.
         steerable: bool,
         /// Whether a reply can reach the delegate in a new turn, through a follow-up.
@@ -112,6 +114,10 @@ impl RunStatus {
         if !self.delegate_questions.is_empty() {
             warnings.push(Warning::Asked {
                 questions: &self.delegate_questions,
+                replied: self
+                    .delegate_questions
+                    .len()
+                    .saturating_sub(self.unreplied_delegate_questions),
                 steerable: self.steerable,
                 resumable: self.resumable,
             });
@@ -215,8 +221,9 @@ pub fn asked_lines(questions: &[TurnQuestion]) -> Vec<String> {
 ///
 /// For the header of every `status` and `tail`, which a caller may poll; the transcript has every
 /// question whole.
+/// Each of the oldest `replied` that is shown says that a caller message followed it.
 #[must_use]
-pub fn asked_summary_lines(questions: &[TurnQuestion]) -> Vec<String> {
+pub fn asked_summary_lines(questions: &[TurnQuestion], replied: usize) -> Vec<String> {
     let shown = questions.len().min(MAX_SUMMARISED_QUESTIONS);
     let earlier = questions.len() - shown;
     let mut lines = Vec::new();
@@ -227,7 +234,8 @@ pub fn asked_summary_lines(questions: &[TurnQuestion]) -> Vec<String> {
         ));
     }
     let now = Utc::now();
-    for TurnQuestion { turn, question } in questions.get(earlier..).unwrap_or_default() {
+    let shown = questions.iter().enumerate().skip(earlier);
+    for (position, TurnQuestion { turn, question }) in shown {
         let age = (now - question.asked_at).to_std().unwrap_or_default();
         lines.push(format!(
             "turn {turn} question {}, asked {} ago: {}",
@@ -242,6 +250,9 @@ pub fn asked_summary_lines(questions: &[TurnQuestion]) -> Vec<String> {
                 .map(|option| summarise(option, 200))
                 .collect();
             lines.push(format!("  options: {}", options.join(" | ")));
+        }
+        if position < replied {
+            lines.push("  a steer or follow-up has followed it".to_owned());
         }
     }
     lines

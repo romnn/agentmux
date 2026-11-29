@@ -46,6 +46,9 @@ nothing ever removes one: a later steer, a follow-up or an automatic resume leav
 question after a resume has begun a turn that asked nothing. Both front ends say what was asked
 through `Warning::Asked`, name `steer` or `follow_up` as the way to reply, and say that agentmux
 does not track replies. A steer stays plain text.
+That statement about `list` is superseded by
+[0040](0040-a-caller-message-after-a-question-is-reported.md): `list` counts only the questions no
+steer or follow-up has followed, and `status` marks the others, still listing every one.
 
 **A wait can return on a question, by opting in.**
 `RunStore::wait_for_settlement_or_delegate_question`, behind MCP `wait` with

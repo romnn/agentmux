@@ -1049,8 +1049,32 @@ fn a_window_with_room_left_does_not_time_the_retry() -> Result<()> {
     Ok(())
 }
 
+/// Once a steer followed every question, the warning still lists them but advises no reply, which
+/// would only send the answer twice.
+#[gtest]
+fn questions_a_steer_followed_ask_for_no_reply() -> Result<()> {
+    let events = indoc::indoc! {r#"
+        {"type":"thread.started","thread_id":"01a0"}
+        {"type":"turn.started"}
+        {"type":"agentmux.question","id":"call_1","asked_at":"2026-11-05T03:06:13Z","questions":[{"title":"Assume valid namespace names?"}]}
+        {"type":"agentmux.steer","text":"Valid names only."}
+        {"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}
+    "#};
+    let (_store, status, _dir) = consult(events)?;
+
+    let warnings = agentmux_mcp::render::warnings(&status);
+    assert_that!(warnings, contains_substring("turn 1 question 1, asked"));
+    assert_that!(
+        warnings,
+        contains_substring("a steer or follow-up has followed it")
+    );
+    assert_that!(warnings, not(contains_substring("reply with `follow_up`")));
+    Ok(())
+}
+
 /// Questions the delegate asked are said above the transcript, numbered, with their options and
-/// the way to reply, and `list` counts them, without ever claiming one was answered.
+/// the way to reply, marking those a steer followed, and `list` counts the others, without ever
+/// claiming one was answered.
 #[gtest]
 fn questions_the_delegate_asked_are_said_above_the_transcript() -> Result<()> {
     let events = indoc::indoc! {r#"
@@ -1058,6 +1082,7 @@ fn questions_the_delegate_asked_are_said_above_the_transcript() -> Result<()> {
         {"type":"turn.started"}
         {"type":"agentmux.question","id":"call_1","asked_at":"2026-11-05T03:06:13Z","questions":[{"title":"Assume valid namespace names?","options":["Yes (Recommended)","No"]},{"title":"Which chart first?"}]}
         {"type":"agentmux.steer","text":"Valid names only."}
+        {"type":"agentmux.question","id":"call_2","asked_at":"2026-11-05T03:07:13Z","questions":[{"title":"Keep the old chart?"}]}
         {"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"Done."}}
         {"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}
     "#};
@@ -1066,7 +1091,7 @@ fn questions_the_delegate_asked_are_said_above_the_transcript() -> Result<()> {
     let warnings = agentmux_mcp::render::warnings(&status);
     assert_that!(
         warnings,
-        contains_substring("asked:      the delegate asked 2 question(s) without waiting")
+        contains_substring("asked:      the delegate asked 3 question(s) without waiting")
     );
     assert_that!(
         warnings,
@@ -1078,6 +1103,12 @@ fn questions_the_delegate_asked_are_said_above_the_transcript() -> Result<()> {
         contains_substring("options: Yes (Recommended) | No")
     );
     assert_that!(warnings, contains_substring("turn 1 question 2, asked"));
+    assert_that!(
+        warnings
+            .matches("a steer or follow-up has followed it")
+            .count(),
+        eq(2)
+    );
     // The turn has ended, so only a follow-up can reply.
     assert_that!(warnings, contains_substring("reply with `follow_up`"));
     assert_that!(warnings, not(contains_substring("Reply with `steer`")));
@@ -1085,7 +1116,9 @@ fn questions_the_delegate_asked_are_said_above_the_transcript() -> Result<()> {
     let listed = store.list(10, &agentmux::run::ListFilter::default())?;
     assert_that!(
         agentmux_mcp::render::list(&listed, false),
-        contains_substring("    asked: 2 question(s); `status` lists them")
+        contains_substring(
+            "    asked: 1 question(s) no steer or follow-up has followed; `status` lists them"
+        )
     );
     Ok(())
 }

@@ -197,7 +197,7 @@ fn questions_handed_over_are_whole_and_summaries_are_bounded() {
     expect_that!(handed_over, contains_substring(long_title.trim_end()));
 
     // Summarised: the newest three, after a line naming where the first is.
-    let summary = agentmux::report::asked_summary_lines(&questions).join("\n");
+    let summary = agentmux::report::asked_summary_lines(&questions, 0).join("\n");
     expect_that!(
         summary,
         contains_substring("1 earlier question(s) not shown; the transcript has every one")
@@ -209,6 +209,19 @@ fn questions_handed_over_are_whole_and_summaries_are_bounded() {
             contains_substring(format!("turn 1 question {number}, asked"))
         );
     }
+    expect_that!(summary, not(contains_substring("has followed it")));
+
+    // With the oldest three followed by a caller message, the two of them shown say so.
+    let replied = agentmux::report::asked_summary_lines(&questions, 3);
+    let marks = replied
+        .iter()
+        .filter(|line| line.as_str() == "  a steer or follow-up has followed it")
+        .count();
+    expect_that!(marks, eq(2));
+    expect_that!(
+        replied.last().map(String::as_str),
+        some(starts_with("  options:"))
+    );
 }
 
 /// Questions handed over keep the delegate's own whitespace: two options that differ only in
