@@ -797,16 +797,16 @@ impl TurnDriver<'_> {
             ))
         };
         let event: Value = serde_json::from_str(data).map_err(|err| lost(&err.to_string()))?;
-        // An event that names no session belongs to none, but one whose session or type cannot be
-        // read could be the turn's.
-        let owner = event.pointer("/data/sessionID");
         let Some(kind) = event.get("type").and_then(Value::as_str) else {
             return Err(lost("an event without a type"));
         };
-        if owner.is_some_and(|owner| !owner.is_string()) {
-            return Err(lost("an event whose session is no string"));
+        let owner = event.pointer("/data/sessionID").and_then(Value::as_str);
+        // Every `session.*` event of `/api/event` names its session, so one that does not could be
+        // the turn's; a plugin's `rpc.*` event carries whatever its plugin put there.
+        if kind.starts_with("session.") && owner.is_none() {
+            return Err(lost("a session event that names no session"));
         }
-        if owner.and_then(Value::as_str) != Some(self.plan.session.id.as_str()) {
+        if owner != Some(self.plan.session.id.as_str()) {
             return Ok(None);
         }
         self.record(data)?;

@@ -550,28 +550,44 @@ fn a_terminal_before_the_question_is_taken_does_not_complete_the_turn() -> Resul
     Ok(())
 }
 
-/// An event of the stream whose session cannot be read could have been the turn's, so it fails
-/// the turn as an incomplete capture rather than being dropped.
-#[gtest]
-fn an_event_whose_session_cannot_be_read_fails_the_turn() -> Result<()> {
+/// A turn of a first question in which opencode sends `extra` once it took the question, then
+/// ends it.
+fn run_with_event(extra: Value) -> Result<DriverRun> {
     let dir = tempfile::tempdir().or_fail()?;
     let plan = plan(dir.path())?;
     let mut set_up = set_up_then(|_, _| (404, Value::Null));
     let script: Script = Box::new(move |request, events| {
         let answer = set_up(request, events);
         if request.path.ends_with("/prompt") {
-            let _ = events.send(json!({"type": "session.text.delta", "data": {"sessionID": 7}}));
+            let _ = events.send(extra.clone());
             let _ = events.send(event("session.execution.succeeded", &json!({})));
         }
         answer
     });
+    run(&plan, script)
+}
 
-    let driven = run(&plan, script)?;
+/// A session event that names no session could have been the turn's, so it fails the turn as an
+/// incomplete capture rather than being dropped.
+#[gtest]
+fn a_session_event_without_its_session_fails_the_turn() -> Result<()> {
+    let driven = run_with_event(json!({"type": "session.text.delta", "data": {"delta": "x"}}))?;
 
     expect_that!(
         driven.outcome,
         matches_pattern!(DriverOutcome::Failed(contains_substring("incomplete")))
     );
+    Ok(())
+}
+
+/// A plugin's `rpc.*` event names a session in whatever form its plugin chose, so one whose
+/// session is not the turn's, here a number, is dropped and the turn goes on.
+#[gtest]
+fn a_plugin_event_with_a_session_of_its_own_is_dropped() -> Result<()> {
+    let driven = run_with_event(json!({"type": "rpc.progress", "data": {"sessionID": 7}}))?;
+
+    expect_that!(driven.outcome, eq(&DriverOutcome::TurnEnded));
+    expect_that!(driven.captured("rpc.progress"), is_empty());
     Ok(())
 }
 

@@ -108,9 +108,11 @@ fold goes by them rather than by opencode's events:
   reads from it.
 
 A stream that ends before the terminal event, or loses its framing, fails the turn as an incomplete
-capture; so does an event without a `type`, or whose `data.sessionID` is no string, which could
-have been the turn's.
-An event with no `data.sessionID` names no session and is dropped.
+capture; so does an event without a `type`, or a `session.*` event without a string
+`data.sessionID`, which every one of them carries on this route, since either could have been the
+turn's.
+A plugin's `rpc.*` event names a session in whatever form its plugin chose, so it is kept only when
+it names the turn's session as a string, and dropped otherwise.
 A `permission.asked`, which with explicit rules only a plugin can raise, is rejected.
 
 **Steers are queued with ids of the driver's, which a follow-up cleans up.**
