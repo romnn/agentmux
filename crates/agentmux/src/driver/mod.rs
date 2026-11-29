@@ -251,7 +251,8 @@ pub(crate) struct Server {
 
 /// Start `program` with `args` in `cwd` as the driver's server.
 ///
-/// Its stderr is the driver's own, which is the turn's `stderr.log`.
+/// With `pass_stderr` its stderr is the driver's own, which is the turn's `stderr.log`; without,
+/// it goes nowhere.
 /// The environment is the driver's, which the launcher built; under a subscription it is
 /// scrubbed again here, because this is where the process that could spend money is made.
 /// `child_env` is set over it for the server alone, such as a password the driver made, which the
@@ -266,6 +267,7 @@ pub(crate) fn spawn_server(
     cwd: &Path,
     billing: Billing,
     child_env: &BTreeMap<String, String>,
+    pass_stderr: bool,
 ) -> std::io::Result<Server> {
     let mut env: BTreeMap<String, String> = crate::host_env();
     if billing == Billing::Subscription {
@@ -286,7 +288,11 @@ pub(crate) fn spawn_server(
             .envs(&env)
             .stdin(Stdio::from(input))
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(if pass_stderr {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            })
             .spawn()?;
         Ok(Server { child, to_server })
     };

@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 const SESSION: &str = "ses_agentmux_test";
 
 /// The provider key every scripted turn's driver holds, which it must never write.
-const KEY: &str = "sk-scripted-key";
+const KEY: &str = "sk-scripted-0123456789abcdef";
 
 /// One request the scripted server received.
 #[derive(Debug, Clone)]
@@ -144,6 +144,11 @@ fn set_up_then(
 /// The server stops once the driver has: it ends its event stream, takes one more connection to
 /// see that it is done, and is joined with every connection it answered.
 fn run(plan: &OpencodePlan, script: Script) -> Result<DriverRun> {
+    run_keyed(plan, script, KEY)
+}
+
+/// [`run`], with the driver holding `key` as the provider's.
+fn run_keyed(plan: &OpencodePlan, script: Script, key: &str) -> Result<DriverRun> {
     let listener = TcpListener::bind("127.0.0.1:0").or_fail()?;
     let port = listener.local_addr().or_fail()?.port();
     let (received, requests) = channel();
@@ -165,7 +170,7 @@ fn run(plan: &OpencodePlan, script: Script) -> Result<DriverRun> {
                 scope.spawn(move || server.answer(connection));
             }
         });
-        let driven = drive(plan, port);
+        let driven = drive(plan, port, key);
         done.store(true, Ordering::SeqCst);
         let _ = events.send(Value::Null);
         let _ = TcpStream::connect(("127.0.0.1", port));
@@ -180,7 +185,7 @@ fn run(plan: &OpencodePlan, script: Script) -> Result<DriverRun> {
 
 /// Run the driver against the scripted server on `port`, returning how the turn ended and its
 /// capture.
-fn drive(plan: &OpencodePlan, port: u16) -> Result<(DriverOutcome, String)> {
+fn drive(plan: &OpencodePlan, port: u16, key: &str) -> Result<(DriverOutcome, String)> {
     let (from_server, mut announce) = std::io::pipe().or_fail()?;
     writeln!(announce, r#"{{"url":"http://127.0.0.1:{port}"}}"#).or_fail()?;
     let mut capture = Vec::new();
@@ -190,7 +195,7 @@ fn drive(plan: &OpencodePlan, port: u16) -> Result<(DriverOutcome, String)> {
         &mut capture,
         BufReader::new(from_server),
         "secret",
-        Some(KEY),
+        Some(key),
         &mut || false,
         DriverTimeouts {
             setup_response: Duration::from_secs(1),
@@ -896,7 +901,7 @@ fn a_keyed_provider_runs_on_api_pricing_with_the_machines_key() -> Result<()> {
     let (store, launcher, dir) = store_configured(
         PROVIDERS,
         &[
-            ("MOONSHOT_API_KEY", "sk-machine"),
+            ("MOONSHOT_API_KEY", "sk-machine-0123456789abcdef"),
             ("OPENAI_API_KEY", "sk-openai"),
         ],
     )?;
@@ -910,7 +915,10 @@ fn a_keyed_provider_runs_on_api_pricing_with_the_machines_key() -> Result<()> {
     expect_that!(store.status(&id).or_fail()?.billing, some(eq(Billing::Api)));
     // The key reaches the driver only under its own name, which opencode's bundled catalog binds
     // to no provider, and the other billing names stay scrubbed.
-    expect_that!(launch.env.get(KEY_ENV), some(eq("sk-machine")));
+    expect_that!(
+        launch.env.get(KEY_ENV),
+        some(eq("sk-machine-0123456789abcdef"))
+    );
     expect_that!(launch.env.get("MOONSHOT_API_KEY"), none());
     expect_that!(launch.env.get("OPENAI_API_KEY"), none());
     // Only the selected provider is in the plan, which names its key's variable.
@@ -920,7 +928,7 @@ fn a_keyed_provider_runs_on_api_pricing_with_the_machines_key() -> Result<()> {
     // No record of the store holds the key itself.
     expect_that!(
         every_file(&dir.path().join("store"))?,
-        each(not(contains_substring("sk-machine")))
+        each(not(contains_substring("sk-machine-0123456789abcdef")))
     );
     Ok(())
 }
@@ -928,8 +936,10 @@ fn a_keyed_provider_runs_on_api_pricing_with_the_machines_key() -> Result<()> {
 /// A consultation that asks for subscription pricing is refused a provider that bills.
 #[gtest]
 fn a_keyed_provider_refuses_subscription_pricing() -> Result<()> {
-    let (store, launcher, dir) =
-        store_configured(PROVIDERS, &[("MOONSHOT_API_KEY", "sk-machine")])?;
+    let (store, launcher, dir) = store_configured(
+        PROVIDERS,
+        &[("MOONSHOT_API_KEY", "sk-machine-0123456789abcdef")],
+    )?;
 
     let refused = start_opencode(
         &store,
@@ -992,15 +1002,17 @@ fn a_follow_up_keeps_its_provider_and_refuses_a_moved_one() -> Result<()> {
 /// when it carries the machine's own key.
 #[gtest]
 fn a_request_cannot_set_the_providers_key() -> Result<()> {
-    let (store, launcher, dir) =
-        store_configured(PROVIDERS, &[("MOONSHOT_API_KEY", "sk-machine")])?;
+    let (store, launcher, dir) = store_configured(
+        PROVIDERS,
+        &[("MOONSHOT_API_KEY", "sk-machine-0123456789abcdef")],
+    )?;
 
     let refused = start_opencode(
         &store,
         dir.path(),
         "kimi/kimi-k3",
         None,
-        &[("MOONSHOT_API_KEY", "sk-machine")],
+        &[("MOONSHOT_API_KEY", "sk-machine-0123456789abcdef")],
     )?;
 
     expect_that!(
@@ -1015,7 +1027,10 @@ fn a_request_cannot_set_the_providers_key() -> Result<()> {
     } else {
         Vec::new()
     };
-    expect_that!(records, each(not(contains_substring("sk-machine"))));
+    expect_that!(
+        records,
+        each(not(contains_substring("sk-machine-0123456789abcdef")))
+    );
     Ok(())
 }
 
@@ -1038,49 +1053,6 @@ fn a_model_its_provider_does_not_declare_is_refused() -> Result<()> {
     Ok(())
 }
 
-/// A key an endpoint echoes in a failed step is kept out of the capture.
-#[gtest]
-fn an_echoed_key_is_redacted_from_the_capture() -> Result<()> {
-    let failed = event(
-        "session.step.failed",
-        &json!({"error": {"message": format!("invalid api key {KEY}")}}),
-    );
-
-    let driven = run_with_event(failed)?;
-
-    expect_that!(driven.capture, not(contains_substring(KEY)));
-    expect_that!(
-        driven.capture,
-        contains_substring("invalid api key [redacted]")
-    );
-    Ok(())
-}
-
-/// A key opencode echoes in a refusal is kept out of the reason the turn fails with.
-#[gtest]
-fn an_echoed_key_is_redacted_from_the_failure() -> Result<()> {
-    let dir = tempfile::tempdir().or_fail()?;
-    let plan = plan(dir.path())?;
-    let mut set_up = set_up_then(|_, _| (404, Value::Null));
-    let script: Script = Box::new(move |request, events| {
-        if request.path.ends_with("/prompt") {
-            return (400, json!({"error": format!("bad key {KEY}")}));
-        }
-        set_up(request, events)
-    });
-
-    let driven = run(&plan, script)?;
-
-    expect_that!(
-        driven.outcome,
-        matches_pattern!(DriverOutcome::Failed(all!(
-            contains_substring("bad key [redacted]"),
-            not(contains_substring(KEY))
-        )))
-    );
-    Ok(())
-}
-
 /// A key whose variable `[launch]` forwards, under a name no scrub knows, still reaches the driver
 /// only under the driver's own name.
 #[gtest]
@@ -1095,13 +1067,219 @@ fn a_forwarded_key_reaches_the_driver_only_under_its_own_name() -> Result<()> {
         billing = "api"
         models.qwen = { context = 65536 }
     "#};
-    let (store, launcher, dir) = store_configured(config, &[("INFERENCE_TOKEN", "tok-machine")])?;
+    let (store, launcher, dir) = store_configured(
+        config,
+        &[("INFERENCE_TOKEN", "tok-machine-0123456789abcdef")],
+    )?;
 
     start_opencode(&store, dir.path(), "gateway/qwen", None, &[])?.or_fail()?;
 
     let launches = launcher.launches();
     let launch = launches.first().or_fail()?;
-    expect_that!(launch.env.get(KEY_ENV), some(eq("tok-machine")));
+    expect_that!(
+        launch.env.get(KEY_ENV),
+        some(eq("tok-machine-0123456789abcdef"))
+    );
     expect_that!(launch.env.get("INFERENCE_TOKEN"), none());
+    Ok(())
+}
+
+/// Run a first turn whose question opencode takes, then sends `events`, the last of which should
+/// end the turn, with the driver holding `key` as the provider's.
+fn run_with_events(events: Vec<Value>, key: &str) -> Result<DriverRun> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let mut set_up = set_up_then(|_, _| (404, Value::Null));
+    let script: Script = Box::new(move |request, sink| {
+        let answer = set_up(request, sink);
+        if request.path.ends_with("/prompt") {
+            for event in &events {
+                let _ = sink.send(event.clone());
+            }
+        }
+        answer
+    });
+    run_keyed(&plan, script, key)
+}
+
+/// A key a provider echoes in a failed step's message and in the response body serialised inside
+/// it is redacted from the capture, which still parses and folds to the failure and its spend.
+#[gtest]
+fn an_echoed_key_is_redacted_from_the_capture() -> Result<()> {
+    let body = json!({"error": {"message": format!("Incorrect API key {KEY}")}}).to_string();
+    let failed_step = event(
+        "session.step.failed",
+        &json!({
+            "error": {"message": format!("bad key {KEY}"), "response": {"status": 401, "body": body}},
+            "tokens": {"input": 7, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+        }),
+    );
+    let failed = event(
+        "session.execution.failed",
+        &json!({"error": {"message": format!("authentication failed for {KEY}")}}),
+    );
+
+    let driven = run_with_events(vec![failed_step, failed], KEY)?;
+
+    expect_that!(driven.capture, not(contains_substring(KEY)));
+    // Every line still parses, and the failed step keeps what routes and counts it.
+    let lines: Vec<Value> = driven
+        .capture
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<std::result::Result<_, _>>()
+        .or_fail()?;
+    let step = lines
+        .iter()
+        .find(|line| line["type"] == "session.step.failed")
+        .or_fail()?;
+    expect_that!(step["data"]["sessionID"], eq(&json!(SESSION)));
+    expect_that!(step["data"]["tokens"]["input"], eq(&json!(7)));
+    expect_that!(step["data"]["error"]["message"], eq(&json!("[redacted]")));
+    expect_that!(
+        step["data"]["error"]["response"]["body"],
+        eq(&json!("[redacted]"))
+    );
+    expect_that!(step["data"]["error"]["response"]["status"], eq(&json!(401)));
+    // The fold still resolves the failure and what the step spent.
+    let folded = stream::fold(Vendor::Opencode, 0, "q", &driven.capture);
+    expect_that!(
+        folded.turn.outcome,
+        matches_pattern!(Outcome::Failed { .. })
+    );
+    expect_that!(
+        folded
+            .turn
+            .spend_report
+            .map(|report| report.usage.input_tokens),
+        some(some(eq(7)))
+    );
+    Ok(())
+}
+
+/// A key that an event's type holds cannot be redacted without rerouting the event, so the event is
+/// not written and the turn fails as an incomplete capture.
+#[gtest]
+fn a_key_in_an_events_type_fails_the_capture() -> Result<()> {
+    let key = "session.step.fail";
+    let failed_step = event("session.step.failed", &json!({}));
+    let succeeded = event("session.execution.succeeded", &json!({}));
+
+    let driven = run_with_events(vec![failed_step, succeeded], key)?;
+
+    expect_that!(
+        driven.outcome,
+        matches_pattern!(DriverOutcome::Failed(contains_substring(
+            "cannot be redacted"
+        )))
+    );
+    expect_that!(driven.capture, not(contains_substring(key)));
+    Ok(())
+}
+
+/// agentmux's own records and an opencode event without the key are written byte for byte.
+#[gtest]
+fn records_and_clean_events_are_written_byte_for_byte() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let mailbox = Mailbox::new(dir.path().join("steer"));
+    mailbox.submit("steer text").or_fail()?;
+    let clean = event(
+        "session.step.ended",
+        &json!({"finish": "stop", "tokens": {"input": 3, "output": 1}}),
+    );
+    let sent = clean.clone();
+    let script = set_up_then(move |request, events| {
+        let id = id_of(request);
+        let _ = events.send(event("session.inbox.delivered", &json!({"inboxID": id})));
+        let _ = events.send(sent.clone());
+        let _ = events.send(event("session.execution.succeeded", &json!({})));
+        (200, json!({"data": {"id": id}}))
+    });
+
+    let driven = run(&plan, script)?;
+
+    let lines: Vec<&str> = driven.capture.lines().collect();
+    let clean_line = clean.to_string();
+    for expected in [
+        r#"{"id":"ses_agentmux_test","type":"session"}"#,
+        r#"{"type":"agentmux.question.taken"}"#,
+        r#"{"text":"steer text","type":"agentmux.steer"}"#,
+        r#"{"type":"agentmux.turn.ended"}"#,
+        clean_line.as_str(),
+    ] {
+        expect_that!(lines, contains(eq(&expected)));
+    }
+    Ok(())
+}
+
+/// A JSON response body serialised inside a refusal is redacted before it reaches the reason a
+/// failed request or a refused steer gives.
+#[gtest]
+fn an_echoed_key_is_redacted_from_refusals() -> Result<()> {
+    let refusal = || {
+        let body = json!({"error": format!("bad key {KEY}")}).to_string();
+        json!({"error": {"message": "upstream refused", "body": body}})
+    };
+
+    // A failed request
+    let dir = tempfile::tempdir().or_fail()?;
+    let first = plan(dir.path())?;
+    let mut set_up = set_up_then(|_, _| (404, Value::Null));
+    let script: Script = Box::new(move |request, events| {
+        if request.path.ends_with("/prompt") {
+            return (400, refusal());
+        }
+        set_up(request, events)
+    });
+    let driven = run(&first, script)?;
+    expect_that!(
+        driven.outcome,
+        matches_pattern!(DriverOutcome::Failed(all!(
+            contains_substring(r#""body":"[redacted]""#),
+            not(contains_substring(KEY))
+        )))
+    );
+
+    // A refused steer
+    let dir = tempfile::tempdir().or_fail()?;
+    let second = plan(dir.path())?;
+    let mailbox = Mailbox::new(dir.path().join("steer"));
+    let steer = mailbox.submit("steer text").or_fail()?;
+    let script = set_up_then(move |_, events| {
+        let _ = events.send(event("session.execution.succeeded", &json!({})));
+        (400, refusal())
+    });
+    run(&second, script)?;
+    expect_that!(
+        mailbox.reply(&steer).or_fail()?,
+        some(matches_pattern!(SteerReply::Rejected {
+            reason: all!(
+                contains_substring(r#""body":"[redacted]""#),
+                not(contains_substring(KEY))
+            )
+        }))
+    );
+    Ok(())
+}
+
+/// A provider key too short to find reliably, or with a character JSON may escape, is refused
+/// before anything runs.
+#[gtest]
+fn a_key_the_driver_cannot_find_is_refused() -> Result<()> {
+    for key in ["sk-short", "sk-has/a/slash-0123456789"] {
+        let (store, launcher, dir) = store_configured(PROVIDERS, &[("MOONSHOT_API_KEY", key)])?;
+
+        let refused = start_opencode(&store, dir.path(), "kimi/kimi-k3", None, &[])?;
+
+        expect_that!(
+            refused.map_err(|error| error.to_string()),
+            err(all!(
+                contains_substring("at least 16 characters"),
+                not(contains_substring(key))
+            ))
+        );
+        expect_that!(launcher.launches(), is_empty());
+    }
     Ok(())
 }

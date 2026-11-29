@@ -71,8 +71,12 @@ const OPENAI_COMPATIBLE: &str = "@opencode/ai/providers/openai-compatible";
 /// It is a billing name, so every scrub removes it; the driver hands it to opencode after its own.
 pub const KEY_ENV: &str = "AGENTMUX_OPENCODE_API_KEY";
 
-/// What stands in for the provider's key in everything the driver writes.
+/// What stands in for a value of opencode's that holds the provider's key.
 const REDACTED: &str = "[redacted]";
+
+/// The fields of an event the driver routes it by, which it cannot redact without changing where
+/// the event goes.
+const ROUTING: [&str; 4] = ["/type", "/data/sessionID", "/data/inboxID", "/data/id"];
 
 /// Everything the driver needs to run one opencode turn, written into the turn directory before
 /// the launch.
@@ -130,17 +134,23 @@ impl OpencodePlan {
         }
     }
 
+    /// Whether the plan's provider reads a key, which then reaches opencode and must reach nothing
+    /// the driver writes.
+    fn keyed(&self) -> bool {
+        self.provider
+            .as_ref()
+            .is_some_and(|named| named.provider.api_key_env.is_some())
+    }
+
     /// What opencode runs with over the launch's environment: the consultation's own home, the
     /// switches that keep the project's configuration and the user's Claude Code files out,
     /// `password`, and the plan's provider with `key`, a keyed provider's key.
     fn server_env(&self, password: &str, key: Option<&str>) -> BTreeMap<String, String> {
         let below = |name: &str| self.home.join(name).to_string_lossy().into_owned();
         let provider = self.provider.as_ref().map(config_content);
-        let keyed = self
-            .provider
-            .as_ref()
-            .is_some_and(|named| named.provider.api_key_env.is_some());
-        let key = key.filter(|_| keyed).map(|key| (KEY_ENV, key.to_owned()));
+        let key = key
+            .filter(|_| self.keyed())
+            .map(|key| (KEY_ENV, key.to_owned()));
         [
             ("HOME", below("")),
             ("USERPROFILE", below("")),
@@ -253,6 +263,8 @@ pub fn drive(plan_path: &Path) -> i32 {
         &plan.cwd,
         Billing::Subscription,
         &plan.server_env(&password, key.as_deref()),
+        // opencode's own diagnostics are kept only when they cannot hold the key.
+        !plan.keyed(),
     ) {
         Ok(spawned) => spawned,
         Err(err) => {
@@ -309,7 +321,8 @@ pub fn drive(plan_path: &Path) -> i32 {
 /// `password`.
 ///
 /// This is all of [`drive`] but the process: a test drives it against a scripted server.
-/// `key` is a keyed provider's key, which nothing the driver records or reports carries.
+/// `key` is a keyed provider's key, which the driver keeps out of the capture and every reason it
+/// gives.
 /// `server_exited` says whether opencode has gone.
 #[expect(
     clippy::too_many_arguments,
@@ -361,7 +374,7 @@ pub fn drive_with(
     {
         Ok(outcome) => outcome,
         Err(Stop::Cancelled) => DriverOutcome::Cancelled,
-        Err(Stop::Failed(reason)) => DriverOutcome::Failed(driver.redact(&reason)),
+        Err(Stop::Failed(reason)) => DriverOutcome::Failed(reason),
     };
     driver.answer_unsettled_steers();
     outcome
@@ -455,7 +468,8 @@ struct TurnDriver<'a> {
     server_exited: &'a mut dyn FnMut() -> bool,
     timeouts: DriverTimeouts,
     mailbox: Mailbox,
-    /// A keyed provider's key, which [`Self::redact`] keeps out of everything the driver writes.
+    /// A keyed provider's key, which [`scrub`] keeps out of whatever the driver takes from
+    /// opencode.
     key: Option<&'a str>,
     agent: ureq::Agent,
     authorization: String,
@@ -480,16 +494,8 @@ struct TurnDriver<'a> {
 }
 
 impl TurnDriver<'_> {
-    /// `text` without the provider's key, which an endpoint may echo in an error.
-    fn redact(&self, text: &str) -> String {
-        self.key
-            .map_or_else(|| text.to_owned(), |key| text.replace(key, REDACTED))
-    }
-
-    /// Append one line to the capture, without the provider's key, flushed at once so a `tail`
-    /// sees it.
+    /// Append one line to the capture, flushed at once so a `tail` sees it.
     fn record(&mut self, line: &str) -> Result<(), String> {
-        let line = self.redact(line);
         writeln!(self.capture_writer, "{line}")
             .and_then(|()| self.capture_writer.flush())
             .map_err(|err| format!("cannot write the event capture: {err}"))
@@ -546,10 +552,31 @@ impl TurnDriver<'_> {
             .body_mut()
             .read_to_string()
             .map_err(|err| failed(&err))?;
-        Ok(Reply {
-            status: response.status().as_u16(),
-            body: serde_json::from_str(&text).unwrap_or(Value::String(text)),
-        })
+        let status = response.status().as_u16();
+        let parsed = serde_json::from_str::<Value>(&text);
+        let Some(key) = self.key else {
+            return Ok(Reply {
+                status,
+                body: parsed.unwrap_or(Value::String(text)),
+            });
+        };
+        // A refusal's body only explains it, so one that cannot be checked or redacted is left
+        // out; a success's is what the driver goes on, so one that holds the key fails the turn.
+        let refused = !(200..300).contains(&status);
+        let body = match parsed {
+            Ok(mut body) => match scrub(&mut body, key) {
+                Scrubbed::Clean => body,
+                Scrubbed::Redacted if refused => body,
+                Scrubbed::Unredactable if refused => Value::Null,
+                Scrubbed::Redacted | Scrubbed::Unredactable => {
+                    return Err(Stop::Failed(format!(
+                        "opencode's answer to `{method} {path}` holds the provider's key"
+                    )));
+                }
+            },
+            Err(_) => Value::Null,
+        };
+        Ok(Reply { status, body })
     }
 
     /// [`Self::request`] for a step opencode must take, which fails the turn unless it answered
@@ -785,7 +812,7 @@ impl TurnDriver<'_> {
                 "opencode answered `POST {path}` with {status}: {body}"
             ))),
             Err(Stop::Failed(reason)) => {
-                eprintln!("agentmux: {}", self.redact(&reason));
+                eprintln!("agentmux: {reason}");
                 Ok(())
             }
             Err(Stop::Cancelled) => Err(Stop::Cancelled),
@@ -851,7 +878,7 @@ impl TurnDriver<'_> {
                     // One that failed leaves the turn to the grace, which ends it cancelled all
                     // the same.
                     if let Err(Stop::Failed(reason)) = self.expect("POST", &path, None, 200) {
-                        eprintln!("agentmux: {}", self.redact(&reason));
+                        eprintln!("agentmux: {reason}");
                     }
                 }
                 continue;
@@ -892,7 +919,10 @@ impl TurnDriver<'_> {
         if owner != Some(self.plan.session.id.as_str()) {
             return Ok(None);
         }
-        self.record(data)?;
+        let line = self.capturable(data, &event).ok_or_else(|| {
+            lost("an event that holds the provider's key where it cannot be redacted")
+        })?;
+        self.record(&line)?;
         match kind {
             "session.inbox.delivered" => {
                 let inbox_id = event.pointer("/data/inboxID").and_then(Value::as_str);
@@ -977,7 +1007,7 @@ impl TurnDriver<'_> {
             Ok(Reply { status, body }) => self.write_steer_reply(
                 &claim,
                 &SteerReply::Rejected {
-                    reason: self.redact(&format!("opencode refused it with {status}: {body}")),
+                    reason: format!("opencode refused it with {status}: {body}"),
                 },
             ),
         }
@@ -1015,6 +1045,70 @@ impl TurnDriver<'_> {
         if let Err(err) = self.mailbox.write_reply(claim, reply) {
             eprintln!("agentmux: cannot answer a steered message: {err}");
         }
+    }
+
+    /// `data`, an event of the turn parsed as `event`, as the capture keeps it: verbatim, or with
+    /// every string that holds the provider's key redacted.
+    ///
+    /// Returns `None` when the key is in the event's type, an id the driver routes it by, or a
+    /// member name, none of which can be redacted without changing what the event says.
+    fn capturable(&self, data: &str, event: &Value) -> Option<String> {
+        let Some(key) = self.key else {
+            return Some(data.to_owned());
+        };
+        let routed_by_key = ROUTING.iter().any(|pointer| {
+            event
+                .pointer(pointer)
+                .and_then(Value::as_str)
+                .is_some_and(|value| value.contains(key))
+        });
+        if routed_by_key {
+            return None;
+        }
+        let mut redacted = event.clone();
+        match scrub(&mut redacted, key) {
+            Scrubbed::Clean => Some(data.to_owned()),
+            Scrubbed::Redacted => Some(redacted.to_string()),
+            Scrubbed::Unredactable => None,
+        }
+    }
+}
+
+/// What [`scrub`] did to a value, ordered from least to most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Scrubbed {
+    /// Nothing held the key.
+    Clean,
+    /// Every string that held the key was replaced with [`REDACTED`].
+    Redacted,
+    /// A member name holds the key, which cannot be replaced without changing what the value says.
+    Unredactable,
+}
+
+/// Replace every string in `value` that holds `key` with [`REDACTED`], at any depth.
+///
+/// Admission holds a key to letters, digits and `._~+=-`, which JSON never escapes, so a key in a
+/// string, or in JSON serialised inside a string, is found as it is.
+fn scrub(value: &mut Value, key: &str) -> Scrubbed {
+    match value {
+        Value::String(text) if text.contains(key) => {
+            *text = REDACTED.to_owned();
+            Scrubbed::Redacted
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .map(|item| scrub(item, key))
+            .fold(Scrubbed::Clean, Ord::max),
+        Value::Object(members) => {
+            if members.keys().any(|name| name.contains(key)) {
+                return Scrubbed::Unredactable;
+            }
+            members
+                .values_mut()
+                .map(|member| scrub(member, key))
+                .fold(Scrubbed::Clean, Ord::max)
+        }
+        _ => Scrubbed::Clean,
     }
 }
 
@@ -1077,9 +1171,56 @@ fn text<'v>(value: &'v Value, key: &str) -> &'v str {
 mod tests {
     use googletest::prelude::*;
 
-    use super::config_content;
+    use super::{OpencodePlan, OpencodeSession, config_content};
     use crate::config::{NamedProvider, OpencodeModel, OpencodeProvider};
-    use crate::delegate::{Billing, Effort};
+    use crate::delegate::{Billing, Effort, ModelId, SessionRef};
+
+    /// A plan of the model `local/qwen`, on a provider that reads its key from `api_key_env`.
+    fn plan_on(api_key_env: Option<&str>) -> Result<OpencodePlan> {
+        let provider = OpencodeProvider {
+            base_url: "https://gateway.example/v1".to_owned(),
+            api_key_env: api_key_env.map(str::to_owned),
+            billing: Some(Billing::Api),
+            models: std::collections::BTreeMap::new(),
+        };
+        Ok(OpencodePlan {
+            program: "opencode".to_owned(),
+            args: Vec::new(),
+            model: ModelId::parse("local/qwen").or_fail()?,
+            effort: None,
+            session: OpencodeSession {
+                id: SessionRef::parse("ses_agentmux_test").or_fail()?,
+                continues: false,
+            },
+            home: "home".into(),
+            cwd: ".".into(),
+            turn_dir: "turn".into(),
+            provider: Some(NamedProvider {
+                id: "local".to_owned(),
+                provider,
+            }),
+        })
+    }
+
+    /// opencode's raw stderr reaches the turn's only when no key could be in it, and only a keyed
+    /// plan hands opencode the key.
+    #[gtest]
+    fn only_a_keyed_plan_withholds_stderr_and_hands_over_the_key() -> Result<()> {
+        let keyed = plan_on(Some("GATEWAY_KEY"))?;
+        let keyless = plan_on(None)?;
+
+        expect_that!(keyed.keyed(), eq(true));
+        expect_that!(keyless.keyed(), eq(false));
+        expect_that!(
+            keyed.server_env("pw", Some("k")).get(super::KEY_ENV),
+            some(eq("k"))
+        );
+        expect_that!(
+            keyless.server_env("pw", Some("k")).get(super::KEY_ENV),
+            none()
+        );
+        Ok(())
+    }
 
     /// A keyless provider on loopback is an OpenAI-compatible endpoint with its models' limits.
     #[gtest]
