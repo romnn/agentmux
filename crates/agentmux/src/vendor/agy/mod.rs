@@ -41,9 +41,13 @@ pub(crate) fn native_args(
     store_root: Option<&Path>,
 ) -> Result<Vec<String>, DelegateError> {
     // Set over every other layer, so no account or request can move it; see ADR 0035.
-    if !isolation.inherits() {
-        let store_root = store_root.ok_or(DelegateError::AgyHomeUnknown)?;
-        use_agy_home(env, &store_root.join(HOME_IN_STORE))?;
+    if let Some(home) = point_at_home(env, isolation, store_root)? {
+        std::fs::create_dir_all(&home).map_err(|err| {
+            DelegateError::Environment(format!(
+                "cannot create the home an isolated agy delegate runs in, {}: {err}",
+                home.display()
+            ))
+        })?;
     }
     // Built from the complete environment, whose home is where agy reads its own settings.
     Ok(agy_args(model, effort, plan, &agy_user_rules(env)?))
@@ -104,11 +108,6 @@ pub(crate) fn config_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
             .join(".gemini")
             .join("antigravity-cli"),
     )
-}
-
-/// Where agy keeps a database per conversation, which `--conversation` reads back.
-pub(crate) fn session_store(env: &BTreeMap<String, String>) -> Option<PathBuf> {
-    Some(config_dir(env)?.join("conversations"))
 }
 
 /// Argument vector for the agy CLI.
@@ -242,21 +241,34 @@ fn agy_user_rules(env: &BTreeMap<String, String>) -> Result<AgyPermissionRules, 
         .map_err(|err| unreadable(err.to_string()))
 }
 
-/// Point `env` at `home`, the home an isolated agy delegate runs in, creating it on first use.
+/// Point `env` at the home an agy delegate under `isolation` runs in, and name that home when it
+/// is the one the run store at `store_root` keeps for an isolated delegate.
 ///
+/// Only names it: the launch creates it, and a reader that only asks where the delegate's
+/// conversation is kept leaves it alone.
 /// Both spellings are set: `HOME`, and `USERPROFILE`, which is where agy looks on Windows.
-fn use_agy_home(env: &mut BTreeMap<String, String>, home: &Path) -> Result<(), DelegateError> {
-    std::fs::create_dir_all(home).map_err(|err| {
-        DelegateError::Environment(format!(
-            "cannot create the home an isolated agy delegate runs in, {}: {err}",
-            home.display()
-        ))
-    })?;
-    let home = home.to_string_lossy().into_owned();
-    for name in ["HOME", "USERPROFILE"] {
-        env.insert(crate::config::canonical_env_name(name), home.clone());
+///
+/// # Errors
+///
+/// Returns [`DelegateError::AgyHomeUnknown`] for an isolated delegate without a store.
+pub(crate) fn point_at_home(
+    env: &mut BTreeMap<String, String>,
+    isolation: Isolation,
+    store_root: Option<&Path>,
+) -> Result<Option<PathBuf>, DelegateError> {
+    if isolation.inherits() {
+        return Ok(None);
     }
-    Ok(())
+    let home = store_root
+        .ok_or(DelegateError::AgyHomeUnknown)?
+        .join(HOME_IN_STORE);
+    for name in ["HOME", "USERPROFILE"] {
+        env.insert(
+            crate::config::canonical_env_name(name),
+            home.to_string_lossy().into_owned(),
+        );
+    }
+    Ok(Some(home))
 }
 
 /// What an agy turn reads on stdin: its question as the one stream-json record agy takes.

@@ -91,6 +91,7 @@ fn machine(run: &FakeRun<'_>) -> Result<Machine> {
         "stderr": run.stderr,
         "release_path": release,
         "exit_code": run.exit_code,
+        "sessions_in": root.path(),
     });
     std::fs::write(bin.join("fake-delegate.json"), config.to_string()).or_fail()?;
     Ok(Machine { root, bin, release })
@@ -851,6 +852,7 @@ fn overloaded_codex_machine() -> Result<Machine> {
         "stdout": CODEX_OVERLOADED,
         "exit_code": 1,
         "later": [{ "stdout": fixtures::CODEX_HAPPY, "exit_code": 0 }],
+        "sessions_in": machine.root.path(),
     });
     std::fs::write(machine.bin.join("fake-delegate.json"), config.to_string()).or_fail()?;
     Ok(machine)

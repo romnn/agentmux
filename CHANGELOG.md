@@ -17,6 +17,9 @@
   to a late steer or a background task that finished.
 - **Breaking: agentmux v0.0.13 and older cannot read a steerable Claude turn.** Restart every MCP
   server started before upgrading.
+- **A follow-up is refused once the vendor no longer holds the session,** pruned, deleted or
+  archived, instead of running from an empty context; `status` no longer reports it `resumable`,
+  and the refusal points to `continue_fresh`.
 
 ## v0.0.13
 

@@ -12,11 +12,15 @@ use agentmux::testing::{Script, ScriptedLauncher};
 use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
 use googletest::prelude::*;
 
-fn env() -> BTreeMap<String, String> {
-    [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect()
+/// The host environment of a store kept in `dir`, with a home beside the store.
+fn env(dir: &Path) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("PATH".to_owned(), "/usr/bin".to_owned()),
+        (
+            "HOME".to_owned(),
+            dir.join("home").to_string_lossy().into_owned(),
+        ),
+    ])
 }
 
 fn request() -> Result<StartRequest> {
@@ -50,7 +54,7 @@ fn a_replaced_executable_launches_nothing() -> Result<()> {
     let executable = dir.path().join("agentmux");
     std::fs::write(&executable, "agentmux 0.0.9").or_fail()?;
     let launcher = Arc::new(ScriptedLauncher::new([Script::running("")]));
-    let store = RunStore::open(dir.path().join("state"), launcher.clone(), env())
+    let store = RunStore::open(dir.path().join("state"), launcher.clone(), env(dir.path()))
         .or_fail()?
         .with_supervisor(&executable)
         .with_driver(&executable);
@@ -115,7 +119,7 @@ fn an_upgrade_during_the_launch_launches_nothing() -> Result<()> {
         scripted: ScriptedLauncher::new([Script::running("")]),
         executable: executable.clone(),
     });
-    let store = RunStore::open(dir.path().join("state"), launcher.clone(), env())
+    let store = RunStore::open(dir.path().join("state"), launcher.clone(), env(dir.path()))
         .or_fail()?
         .with_supervisor(&executable);
     assert_that!(

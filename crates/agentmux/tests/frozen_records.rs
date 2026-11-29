@@ -63,6 +63,39 @@ impl Machine {
                 config_path.display().to_string(),
             ),
         ]);
+        // The frozen records ran on these accounts, and agy isolated, which the scripted launches
+        // they replace did not, so each record's session is saved in its own vendor's store
+        // there: the sessions `CLAUDE_HAPPY` and `CLAUDE_RESUME`, `CODEX_HAPPY`, and
+        // `AGY_TOOL_USE` announce.
+        let saved = [
+            (
+                Vendor::Claude,
+                work.join("projects"),
+                "85ff2d6a-ec24-47cf-a4f8-486a5bb06814",
+            ),
+            (
+                Vendor::Claude,
+                work.join("projects"),
+                "850f440b-be0f-411e-aaf3-bc8fdcc6b6b8",
+            ),
+            (
+                Vendor::Codex,
+                personal.join("sessions"),
+                "01a0784a-915b-7d92-a381-b53d765296c4",
+            ),
+            (
+                Vendor::Agy,
+                state
+                    .path()
+                    .join("agy-home/.gemini/antigravity-cli/conversations"),
+                "e4c7ded7-2bf0-480b-9326-24191d51e4ba",
+            ),
+        ];
+        for (vendor, store, session) in saved {
+            let path = agentmux::testing::saved_session(vendor, &store, session).or_fail()?;
+            std::fs::create_dir_all(path.parent().or_fail()?).or_fail()?;
+            std::fs::write(path, "").or_fail()?;
+        }
         let launcher = Arc::new(ScriptedLauncher::new(scripts));
         let store = RunStore::open(state.path(), launcher.clone(), env).or_fail()?;
         Ok(Self {

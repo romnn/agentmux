@@ -545,13 +545,19 @@ impl RunStore {
 
         let newest_index = state.newest.as_ref().map(|newest| newest.index);
         let spend = Accounting::of(meta.delegate.vendor(), &state.transcript.turns);
+        let delegate = self.current_delegate(&meta, newest_index)?;
+        // The vendor's store is read only for a session the cheap conditions admit.
+        let resumable = Self::resumable_session(run_id, &state).and_then(|session| {
+            let config_dir = self.follow_up_config_dir(&meta, &delegate);
+            Self::refuse_unheld_session(&meta, config_dir.as_deref(), &session)
+        });
         let status = RunStatus {
             run_id: run_id.clone(),
             label: match newest_index {
                 Some(index) => self.label_of_turn(run_id, index)?,
                 None => None,
             },
-            delegate: self.current_delegate(&meta, newest_index)?,
+            delegate,
             cwd: meta.cwd.clone(),
             elapsed: elapsed_since(meta.created_at, &outcome, state.last_activity),
             created_at: meta.created_at,
@@ -597,7 +603,7 @@ impl RunStore {
             transcript_bytes: u64::try_from(full.len()).unwrap_or(u64::MAX),
             // Advertised only when a follow-up would actually work, because `next_steps` turns
             // this into a recommendation and a caller that takes it pays for the turn.
-            resumable: Self::resumable_session(run_id, &state).is_ok(),
+            resumable: resumable.is_ok(),
             steerable: state
                 .newest
                 .as_ref()

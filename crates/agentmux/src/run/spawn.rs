@@ -12,6 +12,7 @@ use crate::delegate::{
 };
 use crate::launch::{LaunchInput, LaunchSpec, Liveness};
 use crate::transcript::{Outcome, ResumeAttempt};
+use crate::vendor::agy;
 
 use super::auto_resume::AutoResumePlan;
 use super::error::{NotResumable, RunError};
@@ -131,7 +132,9 @@ impl Resolution<'_> {
         host_env: &BTreeMap<String, String>,
     ) -> Result<Admitted, RunError> {
         Ok(match self {
-            Self::Configured(config) => delegate.admitted(plan, host_env, config)?,
+            Self::Configured(config) => {
+                delegate.admitted(plan.extra_env, plan.billing, host_env, config)?
+            }
             // Nothing is resolved again: the identity, the request's environment, the billing scrub
             // and the recursion marker are already in the environment the supervisor holds, and
             // the delegate is held to the limits the turn it continues was admitted under.
@@ -439,7 +442,8 @@ impl RunStore {
     ///
     /// Returns [`RunError::NotFound`] when there is no such consultation, and
     /// [`RunError::NotResumable`] when the previous turn is still running, was cancelled, never
-    /// announced a session id, or ended without the delegate saying anything.
+    /// announced a session id, or ended without the delegate saying anything, and when the
+    /// vendor no longer holds its session.
     pub fn follow_up(&self, run_id: &RunId, question: &str) -> Result<RunStatus, RunError> {
         self.follow_up_with(run_id, question, PermissionOptions::default(), None)
     }
@@ -611,6 +615,9 @@ impl RunStore {
     ///
     /// A session the delegate could not save is not continued either: the CLI would be asked to
     /// resume a conversation it never wrote down.
+    ///
+    /// Whether the vendor still holds the session is asked after this, by
+    /// [`RunStore::refuse_unheld_session`], because it reads the vendor's store.
     pub(super) fn resumable_session(
         run_id: &RunId,
         state: &RunState,
@@ -655,6 +662,62 @@ impl RunStore {
             .ok_or_else(|| NotResumable::NoSession {
                 run_id: run_id.clone(),
             })
+    }
+
+    /// Refuse to resume `session` once the session store in `config_dir`, the configuration
+    /// directory its resume would run with, no longer holds it.
+    ///
+    /// Asked of a session [`RunStore::resumable_session`] admitted.
+    /// Only a search that completed without finding the session refuses, as
+    /// [`Vendor::holds_session`] decides it; one that could not be completed is no evidence either
+    /// way, and neither is a directory that could not be resolved, `None`, or a vendor that keeps
+    /// no store.
+    pub(super) fn refuse_unheld_session(
+        meta: &Meta,
+        config_dir: Option<&Path>,
+        session: &SessionRef,
+    ) -> Result<(), NotResumable> {
+        let vendor = meta.delegate.vendor();
+        let store = config_dir.and_then(|dir| vendor.session_store(dir));
+        match store.map(|store| (vendor.holds_session(&store, session), store)) {
+            Some((Ok(false), store)) => Err(NotResumable::SessionUnavailable {
+                run_id: meta.run_id.clone(),
+                store,
+            }),
+            Some((Ok(true) | Err(_), _)) | None => Ok(()),
+        }
+    }
+
+    /// The configuration directory a follow-up of `delegate` would run with, resolved as its
+    /// launch resolves it but without anything the launch does, or `None` when it cannot be.
+    ///
+    /// An isolated agy delegate's is in the home this store keeps for it, named without being
+    /// made.
+    /// pi and opencode keep no store, so theirs is not resolved; nor is a directory whose
+    /// configuration or admission fails, which the follow-up reports itself.
+    pub(super) fn follow_up_config_dir(&self, meta: &Meta, delegate: &Delegate) -> Option<PathBuf> {
+        if let Permissions::Pi | Permissions::Opencode = delegate.permissions {
+            return None;
+        }
+        // A record from before isolation was pinned could only have run isolated, as the
+        // follow-up reads it.
+        let delegate = Delegate {
+            isolation: delegate.isolation.or(Some(Isolation::Isolated)),
+            ..delegate.clone()
+        };
+        let config = crate::config::Config::load(&self.host_env, &meta.cwd).ok()?;
+        let Admitted {
+            delegate,
+            mut env,
+            isolation,
+            ..
+        } = delegate
+            .admitted(&meta.env, meta.billing, &self.host_env, &config)
+            .ok()?;
+        if let Permissions::Agy = delegate.permissions {
+            agy::point_at_home(&mut env, isolation, Some(&self.root)).ok()?;
+        }
+        child_config_dir(delegate.vendor(), &env, &meta.cwd)
     }
 
     /// Refuse a launch for the reasons that belong to this process rather than to any run.
@@ -734,6 +797,12 @@ impl LockedRun<'_> {
     }
 }
 
+/// `vendor`'s configuration directory as its child, launched in `cwd` with `env`, resolves it: a
+/// relative one from the child's own working directory, not from this process's.
+fn child_config_dir(vendor: Vendor, env: &BTreeMap<String, String>, cwd: &Path) -> Option<PathBuf> {
+    vendor.config_dir(env).map(|dir| cwd.join(dir))
+}
+
 /// Write the plan a turn's driver runs under where that driver reads it.
 fn write_driver_plan(turn: &TurnDir, plan: &DriverPlan) -> Result<(), RunError> {
     match plan {
@@ -805,6 +874,13 @@ impl RunStore {
         // started underneath this delegate has to open the same store to recognise the delegate
         // as its ancestor, and the platform default can differ between the two environments.
         invocation.set_state_dir_env(Self::STATE_DIR_ENV, &self.root);
+        // Asked of the environment the child gets, before anything is spawned.
+        let config_dir = child_config_dir(admitted.vendor(), invocation.env(), &meta.cwd);
+        // A resume of a session the vendor no longer holds is refused before it is paid for; the
+        // caller gives the claimed turn back.
+        if let Some(session) = resume {
+            Self::refuse_unheld_session(meta, config_dir.as_deref(), session)?;
+        }
         // Asked of the delegate's own CLI before its vendor can put a driver in its place.
         let cli_version = self.cli_version(admitted.vendor(), &invocation, &meta.cwd);
         // Asked after the version probe, which can take seconds, because an upgrade during it
@@ -833,18 +909,12 @@ impl RunStore {
             write_driver_plan(turn, driver_plan)?;
         }
 
-        // Asked of the environment the child gets, before the spawn: a delegate inherits whatever
-        // confines this process, so a session store this process cannot write to is one the
-        // delegate cannot save into, and a follow-up would resume a session that was never kept.
-        // Both directories are as the child resolves them: a relative one from its own working
-        // directory, not from this process's.
-        let vendor = admitted.vendor();
-        let config_dir = vendor
-            .config_dir(invocation.env())
-            .map(|dir| meta.cwd.join(dir));
-        let unsaved_session_store = vendor
-            .session_store(invocation.env())
-            .map(|store| meta.cwd.join(store))
+        // A delegate inherits whatever confines this process, so a session store this process
+        // cannot write to is one the delegate cannot save into, and a follow-up would resume a
+        // session that was never kept.
+        let unsaved_session_store = config_dir
+            .as_deref()
+            .and_then(|dir| admitted.vendor().session_store(dir))
             .filter(|store| !can_create_files_in(store));
         if let Some(store) = &unsaved_session_store {
             tracing::warn!(

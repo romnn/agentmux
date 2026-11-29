@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use agentmux::delegate::{
     AccountAlias, AccountChoice, Delegate, Effort, Isolation, ModelId, PermissionOptions,
-    Permissions,
+    Permissions, Vendor,
 };
 use agentmux::launch::Launcher as _;
 use agentmux::run::{
@@ -20,11 +20,10 @@ use agentmux::vendor::claude::ClaudePermissions;
 use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
 use googletest::prelude::*;
 
+/// The host environment every test here starts from; each gives it a home in its own temporary
+/// directory.
 fn env() -> BTreeMap<String, String> {
-    [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect()
+    BTreeMap::from([("PATH".to_owned(), "/usr/bin".to_owned())])
 }
 
 fn claude() -> Result<Delegate> {
@@ -58,8 +57,14 @@ struct Harness {
 
 fn harness(scripts: impl IntoIterator<Item = Script>) -> Result<Harness> {
     let dir = tempfile::tempdir().or_fail()?;
-    let launcher = Arc::new(ScriptedLauncher::new(scripts));
-    let store = RunStore::open(dir.path(), launcher.clone(), env()).or_fail()?;
+    let launcher = Arc::new(ScriptedLauncher::new(scripts).saving_sessions_in(dir.path()));
+    // A home the scripted CLIs can save their sessions in, as a follow-up needs.
+    let mut host = env();
+    host.insert(
+        "HOME".to_owned(),
+        dir.path().join("home").to_string_lossy().into_owned(),
+    );
+    let store = RunStore::open(dir.path(), launcher.clone(), host).or_fail()?;
     Ok(Harness {
         store,
         launcher,
@@ -640,6 +645,9 @@ fn an_agy_follow_up_cannot_change_its_isolation() -> Result<()> {
 
 /// An isolated agy consultation runs every turn in the one home the store keeps for agy, so a
 /// follow-up finds the conversation the first turn saved there.
+///
+/// `status` looks for it in that same home: once the conversation is deleted from it, a follow-up
+/// is neither offered nor launched.
 #[gtest]
 fn an_isolated_agy_consultation_runs_every_turn_in_the_stores_agy_home() -> Result<()> {
     let harness = harness([
@@ -666,6 +674,31 @@ fn an_isolated_agy_consultation_runs_every_turn_in_the_stores_agy_home() -> Resu
         elements_are![some(eq(&home)), some(eq(&home))]
     );
     assert_that!(home.is_dir(), eq(true));
+
+    // The conversation is held there, so another follow-up is offered.
+    let conversations = home.join(".gemini/antigravity-cli/conversations");
+    assert_that!(harness.store.status(&started.run_id)?.resumable, eq(true));
+
+    // Deleted from that home, it is neither offered nor launched.
+    std::fs::remove_file(
+        agentmux::testing::saved_session(
+            Vendor::Agy,
+            &conversations,
+            "e4c7ded7-2bf0-480b-9326-24191d51e4ba",
+        )
+        .or_fail()?,
+    )?;
+    assert_that!(harness.store.status(&started.run_id)?.resumable, eq(false));
+    assert_that!(
+        harness.store.follow_up(&started.run_id, "And now?"),
+        err(matches_pattern!(RunError::NotResumable(eq(
+            &NotResumable::SessionUnavailable {
+                run_id: started.run_id.clone(),
+                store: conversations.clone(),
+            }
+        ))))
+    );
+    assert_that!(harness.launcher.launches().len(), eq(2));
     Ok(())
 }
 
@@ -1667,7 +1700,10 @@ fn agentmux_running_as_a_delegate_refuses_to_start_another_consultation() -> Res
     let dir = tempfile::tempdir().or_fail()?;
     let env: BTreeMap<String, String> = [
         ("PATH".to_owned(), "/usr/bin".to_owned()),
-        ("HOME".to_owned(), "/home/dev".to_owned()),
+        (
+            "HOME".to_owned(),
+            dir.path().join("home").to_string_lossy().into_owned(),
+        ),
         ("AGENTMUX_DELEGATE".to_owned(), "1".to_owned()),
     ]
     .into_iter()
@@ -1740,10 +1776,13 @@ fn an_inheriting_account_is_recorded_and_stays_recorded() -> Result<()> {
     .collect();
     let store = RunStore::open(
         dir.path(),
-        Arc::new(ScriptedLauncher::new([
-            Script::completed(fixtures::CLAUDE_HAPPY),
-            Script::completed(fixtures::CLAUDE_RESUME),
-        ])),
+        Arc::new(
+            ScriptedLauncher::new([
+                Script::completed(fixtures::CLAUDE_HAPPY),
+                Script::completed(fixtures::CLAUDE_RESUME),
+            ])
+            .saving_sessions_in(home.path()),
+        ),
         env,
     )
     .or_fail()?;
@@ -1818,10 +1857,13 @@ fn a_consultation_on_the_cli_login_stays_there_when_a_default_appears() -> Resul
     ]
     .into_iter()
     .collect();
-    let launcher = Arc::new(ScriptedLauncher::new([
-        Script::completed(fixtures::CLAUDE_HAPPY),
-        Script::completed(fixtures::CLAUDE_RESUME),
-    ]));
+    let launcher = Arc::new(
+        ScriptedLauncher::new([
+            Script::completed(fixtures::CLAUDE_HAPPY),
+            Script::completed(fixtures::CLAUDE_RESUME),
+        ])
+        .saving_sessions_in(home.path()),
+    );
     let store = RunStore::open(dir.path(), launcher.clone(), host).or_fail()?;
 
     let started = store
@@ -1890,6 +1932,8 @@ fn a_consultation_on_the_cli_login_stays_there_when_a_default_appears() -> Resul
 ///
 /// Re-deriving the directory from the account would ignore what the request's environment did
 /// to it, search the account's own home, find nothing, and cache that.
+/// A follow-up is judged by the same directory: offered while the rollout is there, refused once
+/// it is gone, whatever the account's own home holds.
 #[gtest]
 fn a_rollout_is_found_where_the_requests_environment_sent_the_child() -> Result<()> {
     let home = tempfile::tempdir().or_fail()?;
@@ -1898,6 +1942,8 @@ fn a_rollout_is_found_where_the_requests_environment_sent_the_child() -> Result<
         &config_path,
         "[launch]\nrequest_env = [\"CODEX_HOME\"]\n",
     )?;
+    // The account's own store, which holds nothing of this consultation.
+    std::fs::create_dir_all(home.path().join(".codex/sessions"))?;
     let codex_home = home.path().join("elsewhere");
     let day = codex_home.join("sessions/2026/09/07");
     std::fs::create_dir_all(&day)?;
@@ -1937,11 +1983,24 @@ fn a_rollout_is_found_where_the_requests_environment_sent_the_child() -> Result<
     assert_that!(window.window.as_deref(), some(eq("codex")));
     assert_that!(window.used_percent, some(eq(53.0)));
     assert_that!(window.exhausted, eq(false));
+    // The session is held where the follow-up's child will look, so a follow-up is offered.
+    assert_that!(status.resumable, eq(true));
 
     // It was cached as it was found: with the rollout gone, the next read still has it.
     std::fs::remove_dir_all(&codex_home)?;
     let again = store.status(&started.run_id).or_fail()?;
     assert_that!(again.usage_window, some(eq(&window)));
+    // And the follow-up is neither offered nor launched, refused for that same store.
+    assert_that!(again.resumable, eq(false));
+    assert_that!(
+        store.follow_up(&started.run_id, "and now?"),
+        err(matches_pattern!(RunError::NotResumable(eq(
+            &NotResumable::SessionUnavailable {
+                run_id: started.run_id.clone(),
+                store: codex_home.join("sessions"),
+            }
+        ))))
+    );
     Ok(())
 }
 
@@ -2316,10 +2375,13 @@ fn a_configured_rewrite_decides_which_model_runs_and_is_recorded() -> Result<()>
         home.path().to_string_lossy().into_owned(),
     );
     let dir = tempfile::tempdir().or_fail()?;
-    let launcher = Arc::new(ScriptedLauncher::new([
-        Script::completed(fixtures::CODEX_HAPPY),
-        Script::completed(fixtures::CODEX_HAPPY),
-    ]));
+    let launcher = Arc::new(
+        ScriptedLauncher::new([
+            Script::completed(fixtures::CODEX_HAPPY),
+            Script::completed(fixtures::CODEX_HAPPY),
+        ])
+        .saving_sessions_in(home.path()),
+    );
     let store = RunStore::open(dir.path(), launcher.clone(), host).or_fail()?;
     let asked = Delegate {
         model: ModelId::parse("gpt-6").or_fail()?,
@@ -2540,9 +2602,9 @@ fn store_with_home(home: &Path) -> Result<Harness> {
     let dir = tempfile::tempdir().or_fail()?;
     let mut host = env();
     host.insert("HOME".to_owned(), home.to_string_lossy().into_owned());
-    let launcher = Arc::new(ScriptedLauncher::new([Script::completed(
-        fixtures::CLAUDE_HAPPY,
-    )]));
+    let launcher = Arc::new(
+        ScriptedLauncher::new([Script::completed(fixtures::CLAUDE_HAPPY)]).saving_sessions_in(home),
+    );
     let store = RunStore::open(dir.path(), launcher.clone(), host).or_fail()?;
     Ok(Harness {
         store,
@@ -2616,10 +2678,13 @@ fn a_follow_up_launched_from_a_confined_shell_is_caught_too() -> Result<()> {
     );
     let store = RunStore::open(
         dir.path(),
-        Arc::new(ScriptedLauncher::new([
-            Script::completed(fixtures::CLAUDE_HAPPY),
-            Script::completed(fixtures::CLAUDE_HAPPY),
-        ])),
+        Arc::new(
+            ScriptedLauncher::new([
+                Script::completed(fixtures::CLAUDE_HAPPY),
+                Script::completed(fixtures::CLAUDE_HAPPY),
+            ])
+            .saving_sessions_in(home.path()),
+        ),
         host,
     )
     .or_fail()?;
@@ -2684,12 +2749,24 @@ fn a_session_store_that_does_not_exist_yet_is_probed_where_the_cli_would_create_
 #[gtest]
 fn a_missing_configuration_directory_raises_nothing() -> Result<()> {
     let home = tempfile::tempdir().or_fail()?;
-    let harness = store_with_home(home.path())?;
+    let dir = tempfile::tempdir().or_fail()?;
+    let mut host = env();
+    host.insert(
+        "HOME".to_owned(),
+        home.path().to_string_lossy().into_owned(),
+    );
+    // A CLI that announces no session and so saves none, so anything under the home would be the
+    // probe's.
+    let store = RunStore::open(
+        dir.path(),
+        Arc::new(ScriptedLauncher::new([Script::completed("")])),
+        host,
+    )
+    .or_fail()?;
 
-    let started = harness.store.start(&request(claude()?, "q"))?;
+    let started = store.start(&request(claude()?, "q"))?;
 
     assert_that!(started.unsaved_session_store, none());
-    assert_that!(started.resumable, eq(true));
     assert_that!(home.path().join(".claude").exists(), eq(false));
     Ok(())
 }
@@ -2706,7 +2783,53 @@ fn a_session_store_agentmux_can_write_raises_nothing_and_keeps_nothing() -> Resu
 
     assert_that!(started.unsaved_session_store, none());
     assert_that!(started.resumable, eq(true));
-    assert_that!(std::fs::read_dir(&projects)?.count(), eq(0));
+    // Only the project the scripted CLI saved its session in is there.
+    assert_that!(std::fs::read_dir(&projects)?.count(), eq(1));
+    Ok(())
+}
+
+/// A follow-up is refused once the vendor no longer holds the consultation's session, and
+/// launches nothing.
+///
+/// Claude prunes its transcripts after `cleanupPeriodDays`, and a resume of one that is gone
+/// answers from an empty context instead of failing, so the follow-up would be paid for and
+/// remember nothing.
+#[gtest]
+fn a_session_its_vendor_no_longer_holds_is_not_followed_up() -> Result<()> {
+    let home = tempfile::tempdir().or_fail()?;
+    let projects = home.path().join(".claude/projects");
+    let harness = store_with_home(home.path())?;
+
+    // Saved where Claude keeps it, the session is offered for a follow-up.
+    let started = harness.store.start(&request(claude()?, "q"))?;
+    assert_that!(started.resumable, eq(true));
+
+    // Gone, it is neither offered nor resumed, and the refusal points to `continue_fresh`.
+    let transcript = agentmux::testing::saved_session(
+        Vendor::Claude,
+        &projects,
+        "85ff2d6a-ec24-47cf-a4f8-486a5bb06814",
+    )
+    .or_fail()?;
+    std::fs::remove_file(&transcript)?;
+    assert_that!(harness.store.status(&started.run_id)?.resumable, eq(false));
+    assert_that!(
+        harness.store.follow_up(&started.run_id, "and now?"),
+        err(matches_pattern!(RunError::NotResumable(eq(
+            &NotResumable::SessionUnavailable {
+                run_id: started.run_id.clone(),
+                store: projects.clone(),
+            }
+        ))))
+    );
+    assert_that!(
+        harness
+            .store
+            .follow_up(&started.run_id, "and now?")
+            .map(|_| ()),
+        err(displays_as(contains_substring("`continue_fresh`")))
+    );
+    assert_that!(harness.launcher.launches().len(), eq(1));
     Ok(())
 }
 
@@ -2736,7 +2859,7 @@ fn configured_store(
         home.path().to_string_lossy().into_owned(),
     );
     let state_directory = tempfile::tempdir().or_fail()?;
-    let launcher = Arc::new(ScriptedLauncher::new(scripts));
+    let launcher = Arc::new(ScriptedLauncher::new(scripts).saving_sessions_in(home.path()));
     let store = RunStore::open(
         state_directory.path(),
         Arc::<ScriptedLauncher>::clone(&launcher),

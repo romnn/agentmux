@@ -139,7 +139,7 @@ impl LockedRun<'_> {
                 .newest
                 .is_some_and(|newest| newest.index == span.index)
             {
-                self.schedule_auto_resume(&state, span.index, &turn.outcome)?;
+                self.schedule_auto_resume(meta, &state, span.index, &turn.outcome)?;
             }
             let record = SettledRecord {
                 version: SettledRecord::VERSION,

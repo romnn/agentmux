@@ -788,19 +788,47 @@ impl Vendor {
         }
     }
 
-    /// Where this vendor's CLI saves a session for a later resume, as it resolves it from `env`.
+    /// Where this vendor's CLI saves a session for a later resume, in its configuration directory
+    /// `config_dir`.
     ///
     /// A resume reads the session back from there.
-    /// Nothing is read from it here: the directory is only named, so agentmux can ask whether the
-    /// child will be able to write into it.
+    /// Nothing is read from it here: the directory is only named.
     #[must_use]
-    pub(crate) fn session_store(self, env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    pub(crate) fn session_store(self, config_dir: &Path) -> Option<PathBuf> {
         match self {
-            Self::Claude => claude::session_store(env),
-            Self::Codex => codex::session_store(env),
-            Self::Agy => agy::session_store(env),
+            // Claude keeps a transcript per session, which `--resume` reads back.
+            Self::Claude => Some(config_dir.join("projects")),
+            // Codex keeps a rollout per session, which a resume reads back.
+            Self::Codex => Some(config_dir.join("sessions")),
+            // agy keeps a database per conversation, which `--conversation` reads back.
+            Self::Agy => Some(config_dir.join("conversations")),
             // A pi or opencode turn saves its session in the consultation's own directory.
             Self::Pi | Self::Opencode => None,
+        }
+    }
+
+    /// Whether the session store `store`, as [`Vendor::session_store`] names it, still holds
+    /// `session`, so that a resume finds it.
+    ///
+    /// Only reads the store.
+    /// A store that is not there holds nothing, whether it or its whole configuration directory
+    /// was deleted: a login kept elsewhere, such as in the operating system's keyring, survives
+    /// that, and the CLI still runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of any part of the search that cannot be read, which leaves the answer
+    /// unknown, and [`std::io::ErrorKind::Unsupported`] for pi and opencode, which have no store.
+    pub(crate) fn holds_session(self, store: &Path, session: &SessionRef) -> std::io::Result<bool> {
+        if !store.try_exists()? {
+            return Ok(false);
+        }
+        let id = session.as_str();
+        match self {
+            Self::Claude => claude::holds_session(store, id),
+            Self::Codex => codex::holds_rollout(store, id),
+            Self::Agy => crate::vendor::is_file(&store.join(format!("{id}.db"))),
+            Self::Pi | Self::Opencode => Err(std::io::ErrorKind::Unsupported.into()),
         }
     }
 
@@ -1458,13 +1486,14 @@ impl Delegate {
             env,
             billing,
             isolation,
-        } = self.admitted(plan, host_env, config)?;
+        } = self.admitted(plan.extra_env, plan.billing, host_env, config)?;
         delegate.native(plan, isolation, env, billing, None)
     }
 
     /// This delegate, held to the machine file's limits, with the environment, the pricing and the
-    /// isolation a launch of it starts from: its identity's layers and its request's, and nothing
-    /// its vendor sets.
+    /// isolation a launch of it starts from: its identity's layers and its request's environment,
+    /// `extra_env`, on the pricing `billing` the consultation is pinned to, and nothing its vendor
+    /// sets.
     ///
     /// # Errors
     ///
@@ -1472,7 +1501,8 @@ impl Delegate {
     /// request's environment.
     pub(crate) fn admitted(
         &self,
-        plan: &TurnPlan<'_>,
+        extra_env: &BTreeMap<String, String>,
+        billing: Option<Billing>,
         host_env: &BTreeMap<String, String>,
         config: &Config,
     ) -> Result<Admitted, DelegateError> {
@@ -1480,7 +1510,7 @@ impl Delegate {
             mut env,
             policy,
             billing,
-        } = resolve_identity(self.vendor(), &self.account, config, host_env, plan.billing)?;
+        } = resolve_identity(self.vendor(), &self.account, config, host_env, billing)?;
         // Held here, the one step every launch a caller asks for goes through, so no turn runs
         // past a limit the owner set, however it was reached; an automatic resume continues a
         // turn that was held here, in the environment built here.
@@ -1497,7 +1527,7 @@ impl Delegate {
             )
             .map(String::as_str)
             .collect();
-        apply_request_env(&mut env, plan.extra_env, &allowed, billing)?;
+        apply_request_env(&mut env, extra_env, &allowed, billing)?;
         Ok(Admitted {
             isolation: delegate.resolved_isolation(config),
             delegate,

@@ -285,6 +285,21 @@ pub enum NotResumable {
         /// Where the session would have been saved.
         store: PathBuf,
     },
+
+    /// The session store a resume would read no longer holds the session: it was deleted, pruned
+    /// or archived.
+    #[error(
+        "consultation {run_id} cannot be continued: its delegate's session is no longer in {}, so \
+         the vendor no longer offers it for resume (deleted, pruned or archived). Use \
+         `continue_fresh`, which starts a new session that reads this consultation's transcript.",
+        .store.display()
+    )]
+    SessionUnavailable {
+        /// Which consultation.
+        run_id: RunId,
+        /// Where the session was looked for.
+        store: PathBuf,
+    },
 }
 
 /// Why a message could not be steered into a consultation's running turn.

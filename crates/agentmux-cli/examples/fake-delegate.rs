@@ -13,9 +13,10 @@
 //! input open.
 //! Started as agy is, with `--print=`, it reads to the end of its input and refuses anything but
 //! the one stream-json record agy takes, as agy itself would.
-//! It then writes the configured stream and stderr, waits until the configured release file
-//! exists, its directory has gone or [`LONGEST_WAIT`] has passed, writes what it was told to write
-//! last, and exits with the configured status.
+//! It then writes the configured stream and stderr, saves the session that stream announces
+//! where the CLI it plays keeps its sessions when the configuration names a directory it may save
+//! in, waits until the configured release file exists, its directory has gone or [`LONGEST_WAIT`]
+//! has passed, writes what it was told to write last, and exits with the configured status.
 //! A configuration can give later runs, such as a resumed turn, something else to do.
 //! It is portable, so the same scenario runs on every platform agentmux supports.
 
@@ -52,6 +53,10 @@ struct Config {
     /// The second run, the third and so on; a run past the end of these repeats the last.
     #[serde(default)]
     later: Vec<Run>,
+    /// The directory, owned by the test, that the fake may save the session it announces in, as
+    /// the CLI it plays does; without one it saves nothing.
+    #[serde(default)]
+    sessions_in: Option<PathBuf>,
 }
 
 impl Config {
@@ -144,6 +149,7 @@ fn run() -> Result<u8, String> {
     let config: Config = serde_json::from_str(&text)
         .map_err(|err| format!("cannot parse {}: {err}", config_path.display()))?;
     let number = record_argv(&config_path.with_file_name(FAKE_DELEGATE_ARGV))?;
+    let sessions_in = config.sessions_in.clone();
     let config = config.run(number);
 
     // agy also takes `--input-format stream-json`, but reads its input to the end, where Claude
@@ -169,6 +175,15 @@ fn run() -> Result<u8, String> {
         .flush()
         .map_err(|err| format!("cannot flush stdout: {err}"))?;
     eprint!("{}", config.stderr);
+    // Saved where the CLI it plays keeps its sessions, as that CLI does, so a follow-up finds it.
+    if let Some(sessions_in) = &sessions_in {
+        let env = std::env::vars_os()
+            .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+            .collect();
+        let cwd =
+            std::env::current_dir().map_err(|err| format!("cannot read its directory: {err}"))?;
+        agentmux::testing::save_announced_session(&env, &cwd, &config.stdout, sessions_in);
+    }
 
     // A release file whose directory has gone belongs to a test that has finished, which is
     // released too, so a fake never outlives the test that started it.

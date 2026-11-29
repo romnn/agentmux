@@ -4,7 +4,7 @@ pub mod fold;
 pub mod quota;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
@@ -137,9 +137,23 @@ pub(crate) fn config_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
         .or_else(|| Some(crate::config::home_dir(env)?.join(".claude")))
 }
 
-/// Where Claude keeps a transcript per session, which `--resume` reads back.
-pub(crate) fn session_store(env: &BTreeMap<String, String>) -> Option<PathBuf> {
-    Some(config_dir(env)?.join("projects"))
+/// Whether some project in Claude's session store `projects` holds the transcript of `session`.
+///
+/// Every project is searched, as `--resume` with a session id searches them, so a session moved to
+/// another project is still found.
+///
+/// # Errors
+///
+/// Returns the error of a directory that cannot be read, which leaves the answer unknown.
+pub(crate) fn holds_session(projects: &Path, session: &str) -> std::io::Result<bool> {
+    let transcript = format!("{session}.jsonl");
+    for entry in std::fs::read_dir(projects)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() && super::is_file(&entry.path().join(&transcript))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// A Claude permission mode, spelled as `claude --permission-mode` takes it.

@@ -37,11 +37,16 @@ const RUNNING_CAPTURE: &str = indoc::indoc! {r#"
     {"type":"turn.started"}
 "#};
 
-fn env() -> BTreeMap<String, String> {
-    [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect()
+/// The host environment of a store kept in `dir`, with a home beside the store that the scripted
+/// CLIs can save their sessions in, as a follow-up needs.
+fn env(dir: &Path) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("PATH".to_owned(), "/usr/bin".to_owned()),
+        (
+            "HOME".to_owned(),
+            dir.join("home").to_string_lossy().into_owned(),
+        ),
+    ])
 }
 
 fn codex(isolation: Isolation) -> Result<Delegate> {
@@ -76,8 +81,8 @@ struct Harness {
 /// A store that drives inheriting Codex turns through [`DRIVER_PATH`].
 fn harness(scripts: impl IntoIterator<Item = Script>) -> Result<Harness> {
     let dir = tempfile::tempdir().or_fail()?;
-    let launcher = Arc::new(ScriptedLauncher::new(scripts));
-    let store = RunStore::open(dir.path(), launcher.clone(), env())
+    let launcher = Arc::new(ScriptedLauncher::new(scripts).saving_sessions_in(dir.path()));
+    let store = RunStore::open(dir.path(), launcher.clone(), env(dir.path()))
         .or_fail()?
         .with_driver(DRIVER_PATH);
     Ok(Harness {
@@ -214,10 +219,11 @@ fn an_inheriting_codex_turn_is_launched_through_the_driver() -> Result<()> {
 #[tokio::test]
 async fn a_consultation_started_without_a_driver_stays_on_exec() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
-    let first = Arc::new(ScriptedLauncher::new([Script::completed(
-        fixtures::CODEX_HAPPY,
-    )]));
-    let exec_only = RunStore::open(dir.path(), first.clone(), env()).or_fail()?;
+    let first = Arc::new(
+        ScriptedLauncher::new([Script::completed(fixtures::CODEX_HAPPY)])
+            .saving_sessions_in(dir.path()),
+    );
+    let exec_only = RunStore::open(dir.path(), first.clone(), env(dir.path())).or_fail()?;
     let started = exec_only.start(&StartRequest {
         delegate: codex(Isolation::Inherit)?,
         question: "q".to_owned(),
@@ -232,8 +238,10 @@ async fn a_consultation_started_without_a_driver_stays_on_exec() -> Result<()> {
         .wait_until_terminal(&started.run_id, Duration::from_secs(5))
         .await?;
 
-    let later = Arc::new(ScriptedLauncher::new([Script::running(RUNNING_CAPTURE)]));
-    let driving = RunStore::open(dir.path(), later.clone(), env())
+    let later = Arc::new(
+        ScriptedLauncher::new([Script::running(RUNNING_CAPTURE)]).saving_sessions_in(dir.path()),
+    );
+    let driving = RunStore::open(dir.path(), later.clone(), env(dir.path()))
         .or_fail()?
         .with_driver(DRIVER_PATH);
     driving.follow_up(&started.run_id, "And the session code?")?;
@@ -255,10 +263,11 @@ async fn a_consultation_started_without_a_driver_stays_on_exec() -> Result<()> {
 #[tokio::test]
 async fn a_consultation_started_by_an_exec_store_with_a_driver_stays_on_exec() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
-    let first = Arc::new(ScriptedLauncher::new([Script::completed(
-        fixtures::CODEX_HAPPY,
-    )]));
-    let exec_store = RunStore::open(dir.path(), first.clone(), env())
+    let first = Arc::new(
+        ScriptedLauncher::new([Script::completed(fixtures::CODEX_HAPPY)])
+            .saving_sessions_in(dir.path()),
+    );
+    let exec_store = RunStore::open(dir.path(), first.clone(), env(dir.path()))
         .or_fail()?
         .with_driver(DRIVER_PATH)
         .with_codex_exec();
@@ -276,8 +285,10 @@ async fn a_consultation_started_by_an_exec_store_with_a_driver_stays_on_exec() -
         .wait_until_terminal(&started.run_id, Duration::from_secs(5))
         .await?;
 
-    let later = Arc::new(ScriptedLauncher::new([Script::running(RUNNING_CAPTURE)]));
-    let driving = RunStore::open(dir.path(), later.clone(), env())
+    let later = Arc::new(
+        ScriptedLauncher::new([Script::running(RUNNING_CAPTURE)]).saving_sessions_in(dir.path()),
+    );
+    let driving = RunStore::open(dir.path(), later.clone(), env(dir.path()))
         .or_fail()?
         .with_driver(DRIVER_PATH);
     driving.follow_up(&started.run_id, "And the session code?")?;
@@ -308,7 +319,7 @@ async fn a_driven_consultation_followed_up_by_an_exec_store_runs_over_exec() -> 
         .await?;
 
     let later = Arc::new(ScriptedLauncher::new([Script::running(RUNNING_CAPTURE)]));
-    let exec_store = RunStore::open(harness.dir.path(), later.clone(), env())
+    let exec_store = RunStore::open(harness.dir.path(), later.clone(), env(harness.dir.path()))
         .or_fail()?
         .with_driver(DRIVER_PATH)
         .with_codex_exec();
@@ -696,7 +707,7 @@ async fn a_turn_that_cannot_be_steered_says_why() -> Result<()> {
 async fn a_store_without_a_driver_launches_codex_over_exec() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
     let launcher = Arc::new(ScriptedLauncher::new([Script::running(RUNNING_CAPTURE)]));
-    let store = RunStore::open(dir.path(), launcher.clone(), env()).or_fail()?;
+    let store = RunStore::open(dir.path(), launcher.clone(), env(dir.path())).or_fail()?;
 
     let started = store.start(&StartRequest {
         delegate: codex(Isolation::Inherit)?,
@@ -830,7 +841,7 @@ fn a_claude_turn_reads_stream_json_only_from_its_supervisor() -> Result<()> {
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).or_fail()?;
     std::fs::write(bin.join("claude.exe"), "").or_fail()?;
-    let mut env = env();
+    let mut env = env(dir.path());
     env.insert("PATH".to_owned(), bin.display().to_string());
 
     let direct = launched_claude(&RunStore::open(
@@ -871,7 +882,7 @@ fn a_claude_turn_reads_stream_json_only_from_its_supervisor() -> Result<()> {
 fn a_supervised_claude_that_would_start_through_a_shim_runs_in_exec_mode() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
     // A `PATH` with no `claude.exe` on it, where only a shim could start Claude.
-    let mut env = env();
+    let mut env = env(dir.path());
     env.insert("PATH".to_owned(), dir.path().display().to_string());
     let launched = launched_claude(
         &RunStore::open(
@@ -925,7 +936,7 @@ impl ClaudeTurn {
         let bin = dir.path().join("bin");
         std::fs::create_dir_all(&bin).or_fail()?;
         std::fs::write(bin.join("claude.exe"), "").or_fail()?;
-        let mut env = env();
+        let mut env = env(dir.path());
         env.insert("PATH".to_owned(), bin.display().to_string());
         let launcher = Arc::new(ScriptedLauncher::new([supervisor, Script::running("")]));
         let store = RunStore::open(dir.path(), launcher.clone(), env)
