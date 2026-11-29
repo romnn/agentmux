@@ -1345,13 +1345,8 @@ fn resolve(path: &Path) -> (PathBuf, Vec<PathBuf>) {
             continue;
         }
         let next = current.join(&part);
-        let Ok(metadata) = std::fs::symlink_metadata(&next) else {
-            current = next;
-            current.extend(pending.drain(..));
-            break;
-        };
         match std::fs::read_link(&next) {
-            Ok(target) if metadata.file_type().is_symlink() && links.len() < 40 => {
+            Ok(target) if links.len() < 40 => {
                 links.push(canonical(&current).join(&part));
                 if target.is_absolute() {
                     current = PathBuf::new();
@@ -1359,6 +1354,16 @@ fn resolve(path: &Path) -> (PathBuf, Vec<PathBuf>) {
                 for part in target.components().rev() {
                     pending.push_front(PathBuf::from(part.as_os_str()));
                 }
+            }
+            // Missing only when the filesystem says so: a component whose metadata is denied
+            // still counts as there.
+            Err(_)
+                if std::fs::symlink_metadata(&next)
+                    .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                current = next;
+                current.extend(pending.drain(..));
+                break;
             }
             _ => current = next,
         }
