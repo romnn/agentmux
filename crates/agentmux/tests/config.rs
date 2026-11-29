@@ -544,6 +544,7 @@ fn every_documented_config_example_parses() -> Result<()> {
                 "[blocked.",
                 "[codex.",
                 "[claude.",
+                "[opencode.",
                 "retention =",
             ]
             .iter()
@@ -1713,5 +1714,127 @@ fn an_agy_account_only_labels_its_one_login() -> Result<()> {
         elements_are![eq("personal")]
     );
     assert_that!(config.unknown, is_empty());
+    Ok(())
+}
+
+/// An opencode provider loads only when its endpoint is safe to hand opencode and it says whether
+/// it bills.
+///
+/// A provider bills when it reaches a host other than numeric loopback, or reads a key, and must
+/// then say `billing = "api"`; a keyless one on loopback bills nothing and must not.
+#[gtest]
+fn an_opencode_provider_must_say_whether_it_bills() -> Result<()> {
+    let cases = [
+        // Loads
+        (r#"base_url = "http://127.0.0.1:28282/v1""#, None),
+        (r#"base_url = "http://[::1]:11434/v1""#, None),
+        (
+            indoc::indoc! {r#"
+                base_url = "https://api.moonshot.ai/v1"
+                api_key_env = "MOONSHOT_API_KEY"
+                billing = "api"
+            "#},
+            None,
+        ),
+        // Refused
+        (r#"base_url = "http://example.com/v1""#, Some("plain HTTP")),
+        (
+            r#"base_url = "http://localhost:28282/v1""#,
+            Some("plain HTTP"),
+        ),
+        (
+            r#"base_url = "http://127.0.0.1:28282/v1?key=secret""#,
+            Some("a query or a fragment"),
+        ),
+        (
+            r#"base_url = "http://127.0.0.1:28282/v1#secret""#,
+            Some("a query or a fragment"),
+        ),
+        (
+            r#"base_url = "https://api.moonshot.ai/v1""#,
+            Some("must set `billing"),
+        ),
+        (
+            indoc::indoc! {r#"
+                base_url = "http://127.0.0.1:28282/v1"
+                api_key_env = "AIRTYPE_KEY"
+            "#},
+            Some("must set `billing"),
+        ),
+        (
+            indoc::indoc! {r#"
+                base_url = "http://127.0.0.1:28282/v1"
+                billing = "api"
+            "#},
+            Some("must not set `billing"),
+        ),
+        (
+            r#"base_url = "http://127.0.0.1:{env:PORT}/v1""#,
+            Some("containing `{`"),
+        ),
+        (
+            indoc::indoc! {r#"
+                base_url = "https://user:secret@api.example/v1"
+                billing = "api"
+            "#},
+            Some("carrying credentials"),
+        ),
+        (
+            indoc::indoc! {r#"
+                base_url = "https://api.example/v1"
+                api_key_env = "OPENCODE_KEY"
+                billing = "api"
+            "#},
+            Some("every opencode launch removes"),
+        ),
+    ];
+    for (provider, refusal) in cases {
+        let home = tempfile::tempdir().or_fail()?;
+        agentmux::testing::write_config_file(
+            home.path().join("agentmux.toml"),
+            format!(
+                "[opencode.providers.local]\n{provider}\n\
+                 [opencode.providers.local.models.qwen]\ncontext = 65536\n"
+            ),
+        )
+        .or_fail()?;
+
+        let loaded = Config::load(&env(home.path()), home.path());
+
+        match refusal {
+            None => expect_that!(loaded.map(|_| ()), ok(anything()), "{provider}"),
+            Some(reason) => {
+                let error = loaded.err().map(|error| error.to_string());
+                expect_that!(error, some(contains_substring(reason)), "{provider}");
+                // A password in the URL never reaches the message.
+                expect_that!(error, some(not(contains_substring("secret"))));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A project file may not define an opencode provider, which would choose where a conversation
+/// goes and which key pays.
+#[gtest]
+fn a_project_file_that_defines_an_opencode_provider_is_refused() -> Result<()> {
+    let home = tempfile::tempdir().or_fail()?;
+    let repo = home.path().join("work/cloned");
+    std::fs::create_dir_all(&repo).or_fail()?;
+    agentmux::testing::write_config_file(
+        repo.join("agentmux.toml"),
+        indoc::indoc! {r#"
+            [opencode.providers.local]
+            base_url = "http://127.0.0.1:28282/v1"
+        "#},
+    )
+    .or_fail()?;
+
+    let error = Config::load(&env(home.path()), &repo).expect_err("a project file defined one");
+
+    assert_that!(
+        error.to_string(),
+        contains_substring("may only select an account")
+    );
     Ok(())
 }

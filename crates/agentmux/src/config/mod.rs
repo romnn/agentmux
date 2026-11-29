@@ -44,10 +44,12 @@ use crate::delegate::{AccountAlias, Effort, ModelId, Vendor};
 use trust::refuse_if_untrusted;
 
 mod model_rules;
+mod opencode;
 mod permissions;
 mod trust;
 
 pub use model_rules::{BlockedModel, ModelRules, RefusedModel, ResolvedModel};
+pub use opencode::{NamedProvider, OpencodeConfig, OpencodeModel, OpencodeProvider};
 pub use permissions::{
     AgyDefaults, AgyLimits, AgyPolicy, BUILT_IN_MAX_SANDBOX, ClaudeDefaults, ClaudeLimits,
     ClaudePolicy, CodexDefaults, CodexLimits, CodexPolicy, LimitSource,
@@ -106,12 +108,13 @@ pub enum ConfigError {
         reason: &'static str,
     },
     /// A project file tried to define an account, a launch environment, a model rewrite, a
-    /// default effort, a blocked model, the retention window, or a vendor's permission defaults
-    /// or limits, rather than select an account.
+    /// default effort, a blocked model, the retention window, a vendor's permission defaults or
+    /// limits, or an opencode provider, rather than select an account.
     #[error(
         "{path} defines accounts, model rewrites, default efforts, blocked models, a retention, \
-         [codex], [claude] or [agy] permission defaults or limits, or a [launch] environment, and a \
-         project agentmux.toml may only select an account with [defaults.<vendor>]. Move the \
+         [codex], [claude] or [agy] permission defaults or limits, [opencode] providers, or a \
+         [launch] environment, and a project agentmux.toml may only select an account with \
+         [defaults.<vendor>]. Move the \
          definitions to your machine configuration: a file that travels with a repository must \
          not be able to name a credential, an endpoint, an environment variable, which model \
          answers your questions and how hard it thinks, which models you may ask for, what a \
@@ -725,6 +728,12 @@ pub struct Config {
     /// `[agy.defaults]` and `[agy.limits]`.
     #[serde(default)]
     pub agy: AgyPolicy,
+    /// The endpoints an opencode consultation may reach: `[opencode.providers.<id>]`.
+    ///
+    /// Only a machine file may set it: an endpoint decides where the conversation goes and which
+    /// key pays.
+    #[serde(default)]
+    pub opencode: OpencodeConfig,
     /// How long a consultation without `keep` survives after its delegate last wrote anything,
     /// written as a duration such as `"7d"`, `"1w"`, `"36h"` or `"2w 3d"`.
     ///
@@ -1121,6 +1130,7 @@ impl Config {
     /// against `request_env` — is a plain one.
     fn canonicalise_env_names(&mut self) {
         self.launch.canonicalise_env_names();
+        self.opencode.canonicalise_env_names();
         for accounts in self.accounts.values_mut() {
             for account in accounts.values_mut() {
                 account.launch.canonicalise_env_names();
@@ -1192,6 +1202,7 @@ impl Config {
         for &vendor in Vendor::VARIANTS {
             self.model_rules(vendor).validate(path)?;
         }
+        self.opencode.validate(path)?;
         self.launch.validate(path)
     }
 

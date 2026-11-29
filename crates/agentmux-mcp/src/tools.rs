@@ -1164,7 +1164,8 @@ bounded by your host's result limit, the file never is.
 
 Choose a delegate by naming `delegate` (`claude`, `codex`, `agy`, Google's Antigravity CLI, `pi`,
 whose model is `provider/id` from pi's own configuration, or `opencode`, whose model is
-`provider/id` of what it finds without configuration, such as a local Ollama), a `model` and an
+`provider/id` of what it finds without configuration, such as a local Ollama, or of a provider the
+machine's agentmux.toml defines), a `model` and an
 `effort`. For the
 model, prefer a family alias this machine defines — they are listed below when it defines any, and
 `quota` lists them too — and otherwise name the vendor's own identifier; `opus` and `sol` show an

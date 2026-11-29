@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
-use crate::config::{Account, ChosenBy, Config, Secret};
+use crate::config::{Account, ChosenBy, Config, NamedProvider, Secret};
 use crate::run::LaunchMode;
 use crate::run::layout::TurnDir;
 use crate::vendor::claude::{
@@ -757,7 +757,7 @@ pub enum Permissions {
     /// The pi coding agent, `pi`, which reaches the providers its own configuration names.
     Pi,
     /// The `opencode` CLI, which reaches the providers it finds without the user's
-    /// configuration, such as a local Ollama.
+    /// configuration, such as a local Ollama, and those the machine's agentmux.toml defines.
     Opencode,
 }
 
@@ -1486,23 +1486,25 @@ impl Delegate {
             env,
             billing,
             isolation,
-        } = self.admitted(plan.extra_env, plan.billing, host_env, config)?;
+        } = self.admitted(plan.extra_env, plan.billing, None, host_env, config)?;
         delegate.native(plan, isolation, env, billing, None)
     }
 
     /// This delegate, held to the machine file's limits, with the environment, the pricing and the
     /// isolation a launch of it starts from: its identity's layers and its request's environment,
     /// `extra_env`, on the pricing `billing` the consultation is pinned to, and nothing its vendor
-    /// sets.
+    /// sets but the key of `provider`, the opencode provider the consultation is pinned to.
     ///
     /// # Errors
     ///
     /// Returns the errors of [`Delegate::invocation`] for the account, the limits and the
-    /// request's environment.
+    /// request's environment, those of [`Delegate::resolve_billing`] for `provider`, and
+    /// [`DelegateError::Environment`] when the variable `provider` reads its key from is not set.
     pub(crate) fn admitted(
         &self,
         extra_env: &BTreeMap<String, String>,
         billing: Option<Billing>,
+        provider: Option<&NamedProvider>,
         host_env: &BTreeMap<String, String>,
         config: &Config,
     ) -> Result<Admitted, DelegateError> {
@@ -1510,7 +1512,14 @@ impl Delegate {
             mut env,
             policy,
             billing,
-        } = resolve_identity(self.vendor(), &self.account, config, host_env, billing)?;
+        } = resolve_identity(
+            self.vendor(),
+            &self.account,
+            config,
+            host_env,
+            billing,
+            provider,
+        )?;
         // Held here, the one step every launch a caller asks for goes through, so no turn runs
         // past a limit the owner set, however it was reached; an automatic resume continues a
         // turn that was held here, in the environment built here.
@@ -1528,6 +1537,35 @@ impl Delegate {
             .map(String::as_str)
             .collect();
         apply_request_env(&mut env, extra_env, &allowed, billing)?;
+        // Under the driver's own name, which only the provider opencode is handed reads, and never
+        // the configured one, which opencode's bundled catalog may bind to another provider: that
+        // one is removed, since `[launch]` may forward it under a name no scrub knows.
+        // Set after the request's names, so the key is the machine's whatever `request_env` lists.
+        if let Some(NamedProvider { id, provider }) = provider
+            && let Some(name) = &provider.api_key_env
+        {
+            let key = host_env.get(name).ok_or_else(|| {
+                DelegateError::Environment(format!(
+                    "the opencode provider `{id}` reads its key from ${name}, which is not set in \
+                     the environment agentmux was launched with."
+                ))
+            })?;
+            // The driver redacts the key by finding it in what opencode sends, which these
+            // characters, none of which a JSON serializer escapes, and this length make reliable.
+            let findable = key.len() >= 16
+                && key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._~-".contains(&byte));
+            if !findable {
+                return Err(DelegateError::Environment(format!(
+                    "the opencode provider `{id}` reads its key from ${name}, which holds no key \
+                     agentmux can keep out of its records: it needs at least 16 characters, each \
+                     a letter, a digit or one of `._~-`."
+                )));
+            }
+            env.remove(name);
+            env.insert(opencode::driver::KEY_ENV.to_owned(), key.clone());
+        }
         Ok(Admitted {
             isolation: delegate.resolved_isolation(config),
             delegate,
@@ -1641,6 +1679,9 @@ pub(crate) struct LaunchRequest<'a> {
     pub(crate) driver: Option<&'a Path>,
     /// Whether this Codex turn runs with `codex exec` even with a driver; only Codex reads it.
     pub(crate) codex_exec: bool,
+    /// The provider an opencode consultation's first turn pinned, when its model selects one;
+    /// only opencode reads it.
+    pub(crate) opencode_provider: Option<&'a NamedProvider>,
 }
 
 /// One turn's launch, as its vendor prepared it.
@@ -1681,13 +1722,14 @@ impl Delegate {
         host_env: &BTreeMap<String, String>,
         config: &Config,
     ) -> Result<BTreeMap<String, String>, DelegateError> {
-        Ok(resolve_identity(self.vendor(), &self.account, config, host_env, None)?.env)
+        Ok(resolve_identity(self.vendor(), &self.account, config, host_env, None, None)?.env)
     }
 
     /// The pricing this delegate runs on when a consultation asks for `requested`.
     ///
     /// Decided once, when a consultation starts, and pinned for its follow-ups, so a later turn
     /// cannot run on a pricing the first one was refused.
+    /// A run store decides an opencode consultation's from the provider its model selects.
     ///
     /// # Errors
     ///
@@ -1700,7 +1742,15 @@ impl Delegate {
         host_env: &BTreeMap<String, String>,
         config: &Config,
     ) -> Result<Billing, DelegateError> {
-        Ok(resolve_identity(self.vendor(), &self.account, config, host_env, requested)?.billing)
+        let identity = resolve_identity(
+            self.vendor(),
+            &self.account,
+            config,
+            host_env,
+            requested,
+            None,
+        )?;
+        Ok(identity.billing)
     }
 }
 
@@ -1714,33 +1764,43 @@ pub(crate) struct Identity<'c> {
     pub(crate) billing: Billing,
 }
 
-/// Resolve the identity a delegate of one vendor runs as, with or without a named account.
+/// Resolve the identity a delegate of one vendor runs as, with or without a named account, and
+/// on `provider` when it is an opencode delegate whose model selects a configured provider.
 ///
 /// # Errors
 ///
-/// Returns the account errors documented on [`Delegate::invocation`].
+/// Returns the account errors documented on [`Delegate::invocation`], the pricing errors of
+/// [`Delegate::resolve_billing`], [`DelegateError::ApiBillingNotPermitted`] when `requested` is
+/// [`Billing::Api`] and `provider` bills nothing, and [`DelegateError::Environment`] when
+/// `requested` is [`Billing::Subscription`] and `provider` runs on API pricing.
 pub(crate) fn resolve_identity<'c>(
     vendor: Vendor,
     account: &'c AccountChoice,
     config: &'c Config,
     host_env: &BTreeMap<String, String>,
     requested: Option<Billing>,
+    provider: Option<&NamedProvider>,
 ) -> Result<Identity<'c>, DelegateError> {
     let mut env = base_env(host_env);
     // The machine-wide layer, before any account chooses an identity.
     config.launch.apply(&mut env, host_env);
     let policy = AccountPolicy::resolve(vendor, account, config)?;
-    let billing = apply_account(&mut env, vendor, policy, host_env, requested)?;
+    let billing = match provider {
+        // opencode has no accounts, so the provider stands where one would.
+        Some(provider) => provider_billing(provider, requested)?,
+        None => apply_account(&mut env, vendor, policy, host_env, requested)?,
+    };
     // Whatever the machine's or the account's launch layer forwarded or set, a subscription
-    // delegate carries no key and no endpoint override.
-    if billing == Billing::Subscription {
+    // delegate carries no key and no endpoint override, and neither does a delegate on a
+    // provider, whose own key is all it may bill.
+    if billing == Billing::Subscription || provider.is_some() {
         let removed = scrub_billing_env(&mut env);
         if !removed.is_empty() {
             tracing::warn!(
                 %vendor,
                 ?removed,
-                "withholding variables that would bill per token; the account does not opt into \
-                 `billing = \"api\"`",
+                "withholding variables that would bill per token, which only an account opted \
+                 into `billing = \"api\"` may carry",
             );
         }
     }
@@ -2015,6 +2075,31 @@ fn apply_account(
     apply_credentials(env, vendor, alias, account, host_env)?;
     account.launch.apply(env, host_env);
     Ok(billing)
+}
+
+/// The pricing an opencode consultation on `provider` runs on when it asks for `requested`.
+///
+/// The machine file holds every provider that reaches a host other than loopback, or reads a key,
+/// to `billing = "api"`, and every other to none, so the provider decides and a caller may only
+/// agree.
+fn provider_billing(
+    NamedProvider { id, provider }: &NamedProvider,
+    requested: Option<Billing>,
+) -> Result<Billing, DelegateError> {
+    let billing = provider.billing.unwrap_or_default();
+    match (requested, billing) {
+        (Some(Billing::Api), Billing::Subscription) => Err(DelegateError::ApiBillingNotPermitted {
+            why: format!(
+                "the opencode provider `{id}` is keyless on loopback, which bills nothing"
+            ),
+        }),
+        (Some(Billing::Subscription), Billing::Api) => Err(DelegateError::Environment(format!(
+            "the opencode provider `{id}` runs on API pricing, because it reaches a host other \
+             than loopback or reads a key, but this consultation asked for subscription pricing. \
+             Leave `billing` unset, or ask for a model of a provider that bills nothing."
+        ))),
+        _ => Ok(billing),
+    }
 }
 
 /// Map one account's fields onto the variables its CLI reads.

@@ -77,8 +77,8 @@ pub struct DelegateParams {
     /// Choose the vendor you are NOT: your own harness already spawns same-vendor subagents
     /// natively, so agentmux is for the cross-vendor second opinion.
     /// `pi` reaches whichever providers its own configuration names, and `opencode` the ones it
-    /// finds without the user's configuration, such as a local Ollama; both take their `model` as
-    /// `provider/id`.
+    /// finds without the user's configuration, such as a local Ollama, and those the machine's
+    /// agentmux.toml defines; both take their `model` as `provider/id`.
     #[schemars(schema_with = "vendor_schema")]
     pub delegate: Vendor,
 

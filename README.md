@@ -729,13 +729,39 @@ runs the way it does, and what it still loads, is in
   database as its sessions, so every consultation runs in a home of its own, `opencode/` of its
   directory, with opencode's project configuration and Claude Code files off, and
   `ignore_user_config: false` is refused. A provider it reaches needs no login: a local Ollama,
-  LM Studio or vLLM, or one configured system-wide in `/etc/opencode`.
+  LM Studio or vLLM, one configured system-wide in `/etc/opencode`, or one your machine file
+  defines, below.
 - **It only reads.** Its session allows only `read`, `grep` and `glob`, and takes none of the
   `sandbox`, `network_access`, `permission_mode` or tool-list options.
 - **There are no opencode accounts**, and `quota` reports opencode as unavailable.
 - **A turn can be steered** until it ends; `cancel` interrupts it.
 - **Its session is kept with the consultation**, which a follow-up continues; `continue_fresh`
   starts another.
+
+Any other OpenAI-compatible endpoint is a provider in the machine file, and opencode is handed only
+the one a consultation's model names, as
+[ADR 0039](adr/0039-opencode-providers-from-the-machine-file.md) records:
+
+```toml
+# Keyless on loopback: bills nothing.
+[opencode.providers.airtype-local]
+base_url = "http://127.0.0.1:28282/v1"
+models."qwen-3.8-64K" = { context = 65536 }
+
+# Remote, or keyed: runs on API pricing, with the key read from this machine's environment.
+[opencode.providers.kimi]
+base_url = "https://api.moonshot.ai/v1"
+api_key_env = "MOONSHOT_API_KEY"
+billing = "api"
+models.kimi-k3 = { context = 262144, output = 32768, efforts = ["low", "high"] }
+```
+
+`--model airtype-local/qwen-3.8-64K` then reaches the first. A model's `efforts` are what the
+endpoint's `reasoning_effort` accepts, which `--effort` may then name; opencode offers `low`,
+`medium` and `high` when none are listed. `http://` is accepted only on
+`127.0.0.1` or `[::1]`, a remote or keyed provider must say `billing = "api"` and refuses a
+consultation that asks for `subscription`, and a follow-up is refused once its provider's
+`base_url` or `api_key_env` changes.
 
 opencode retries an overloaded provider itself, so agentmux does not resume a failed opencode turn.
 A turn's spend is every step's and compaction's usage, with cache reads and writes counted beside

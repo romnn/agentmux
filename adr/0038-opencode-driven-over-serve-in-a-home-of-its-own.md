@@ -66,6 +66,9 @@ itself.
 let a consultation bill any of the user's logins and be resumed by the user's own service.
 There is no `[opencode]` table and no opencode account; an `[accounts.opencode.*]` table is
 refused.
+That statement about the table is superseded by
+[0039](0039-opencode-providers-from-the-machine-file.md): `[opencode.providers.<id>]` defines the
+providers a consultation may reach, and opencode is handed the one its model selects.
 The launch removes every `OPENCODE_*` name, and the driver then sets, over every other layer:
 
 - `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and `XDG_{CONFIG,DATA,STATE,CACHE}_HOME` below

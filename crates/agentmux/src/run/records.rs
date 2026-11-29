@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::config::NamedProvider;
 use crate::delegate::{Billing, Delegate, ModelId, SessionRef};
 use crate::launch::{ExitStatus, Launched};
 use crate::transcript::{Outcome, ResumeAttempt, turn_index_of_number, turn_number};
@@ -82,6 +83,13 @@ pub struct Meta {
     /// `None` only for a consultation recorded before agentmux kept it, whose account decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billing: Option<Billing>,
+    /// The configured provider an opencode consultation's model selects, as its first turn found
+    /// it, which every follow-up hands opencode again.
+    ///
+    /// Pinned like the pricing, so a follow-up never sends the conversation to another endpoint
+    /// or bills another key; a follow-up the machine file no longer lets reach it is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode_provider: Option<NamedProvider>,
     /// Whether every Codex turn runs with `codex exec`, because the caller asked or the store that
     /// started the consultation drives none, kept for the follow-ups.
     #[serde(
