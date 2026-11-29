@@ -68,16 +68,15 @@ which the generated provider's `env` alone lists: opencode's bundled catalog bin
 The billing scrub still applies to a consultation on a provider, at admission and in the driver,
 which hands the key to opencode after it; only the variable's name is written down.
 **The driver keeps the key out of what it takes from opencode, since an endpoint may echo it.**
-Admission refuses a key shorter than 16 bytes or with a character outside `[A-Za-z0-9._~+=-]`,
-naming the variable; JSON escapes none of those characters, so the key appears as it is in any
+Admission refuses a key shorter than 16 bytes or with a character outside `[A-Za-z0-9._~-]`,
+naming the variable; no JSON serializer escapes those characters (Gson escapes `=`, for one), so the key appears as it is in any
 decoded string, and in JSON serialised inside one, at any depth.
 The driver routes each event of the turn by its original type and ids, then replaces every string
 value that holds the key with `[redacted]`, and writes an event without it byte for byte; an event
 whose type, routing id or member name holds the key is not written, and fails the turn as an
 incomplete capture.
 An HTTP reply's decoded body is cleaned the same way before any failure, warning or steer refusal
-quotes it: a refusal whose body is not JSON, or cannot be cleaned, is quoted without its body, and
-a successful reply that holds the key fails the turn.
+quotes it, and a body that is not JSON or cannot be cleaned is left out.
 agentmux's own records are written as they are, and on a keyed launch opencode's raw stderr is
 discarded, so only the driver's own diagnostics reach the turn's.
 

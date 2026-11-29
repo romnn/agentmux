@@ -1551,16 +1551,16 @@ impl Delegate {
                 ))
             })?;
             // The driver redacts the key by finding it in what opencode sends, which these
-            // characters, none of which JSON escapes, and this length make reliable.
+            // characters, none of which a JSON serializer escapes, and this length make reliable.
             let findable = key.len() >= 16
                 && key
                     .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"._~+=-".contains(&byte));
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._~-".contains(&byte));
             if !findable {
                 return Err(DelegateError::Environment(format!(
                     "the opencode provider `{id}` reads its key from ${name}, which holds no key \
                      agentmux can keep out of its records: it needs at least 16 characters, each \
-                     a letter, a digit or one of `._~+=-`."
+                     a letter, a digit or one of `._~-`."
                 )));
             }
             env.remove(name);

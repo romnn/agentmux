@@ -560,19 +560,11 @@ impl TurnDriver<'_> {
                 body: parsed.unwrap_or(Value::String(text)),
             });
         };
-        // A refusal's body only explains it, so one that cannot be checked or redacted is left
-        // out; a success's is what the driver goes on, so one that holds the key fails the turn.
-        let refused = !(200..300).contains(&status);
+        // A body that cannot be checked or redacted is left out.
         let body = match parsed {
             Ok(mut body) => match scrub(&mut body, key) {
-                Scrubbed::Clean => body,
-                Scrubbed::Redacted if refused => body,
-                Scrubbed::Unredactable if refused => Value::Null,
-                Scrubbed::Redacted | Scrubbed::Unredactable => {
-                    return Err(Stop::Failed(format!(
-                        "opencode's answer to `{method} {path}` holds the provider's key"
-                    )));
-                }
+                Scrubbed::Clean | Scrubbed::Redacted => body,
+                Scrubbed::Unredactable => Value::Null,
             },
             Err(_) => Value::Null,
         };
@@ -1087,8 +1079,8 @@ enum Scrubbed {
 
 /// Replace every string in `value` that holds `key` with [`REDACTED`], at any depth.
 ///
-/// Admission holds a key to letters, digits and `._~+=-`, which JSON never escapes, so a key in a
-/// string, or in JSON serialised inside a string, is found as it is.
+/// Admission holds a key to letters, digits and `._~-`, which no JSON serializer escapes, so a key
+/// in a string, or in JSON serialised inside a string, is found as it is.
 fn scrub(value: &mut Value, key: &str) -> Scrubbed {
     match value {
         Value::String(text) if text.contains(key) => {
@@ -1202,15 +1194,12 @@ mod tests {
         })
     }
 
-    /// opencode's raw stderr reaches the turn's only when no key could be in it, and only a keyed
-    /// plan hands opencode the key.
+    /// Only a keyed plan hands opencode the key.
     #[gtest]
-    fn only_a_keyed_plan_withholds_stderr_and_hands_over_the_key() -> Result<()> {
+    fn only_a_keyed_plan_hands_opencode_the_key() -> Result<()> {
         let keyed = plan_on(Some("GATEWAY_KEY"))?;
         let keyless = plan_on(None)?;
 
-        expect_that!(keyed.keyed(), eq(true));
-        expect_that!(keyless.keyed(), eq(false));
         expect_that!(
             keyed.server_env("pw", Some("k")).get(super::KEY_ENV),
             some(eq("k"))

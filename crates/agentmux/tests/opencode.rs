@@ -1263,11 +1263,15 @@ fn an_echoed_key_is_redacted_from_refusals() -> Result<()> {
     Ok(())
 }
 
-/// A provider key too short to find reliably, or with a character JSON may escape, is refused
-/// before anything runs.
+/// A provider key too short to find reliably, or with a character a JSON serializer may escape, is
+/// refused before anything runs.
 #[gtest]
 fn a_key_the_driver_cannot_find_is_refused() -> Result<()> {
-    for key in ["sk-short", "sk-has/a/slash-0123456789"] {
+    for key in [
+        "sk-short",
+        "sk-has/a/slash-0123456789",
+        "sk-base64-padded-0123456789==",
+    ] {
         let (store, launcher, dir) = store_configured(PROVIDERS, &[("MOONSHOT_API_KEY", key)])?;
 
         let refused = start_opencode(&store, dir.path(), "kimi/kimi-k3", None, &[])?;
