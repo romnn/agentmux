@@ -5,11 +5,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{AccountChoice, Delegate, Effort, Invocation, ModelId, Permissions};
 use agentmux::launch::{ExitStatus, LaunchError, LaunchSpec, Launched, Launcher, Liveness};
 use agentmux::run::{ListFilter, Retention, RunError, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher};
-use agentmux::vendor::codex::{CodexPermissions, SandboxMode};
+use agentmux::vendor::codex::CodexPermissions;
 use googletest::prelude::*;
 
 /// The host environment of a store kept in `dir`, with a home beside the store.

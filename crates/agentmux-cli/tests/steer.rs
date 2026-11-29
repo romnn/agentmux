@@ -18,11 +18,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{AccountChoice, Delegate, Effort, Isolation, ModelId, Permissions};
 use agentmux::launch::ProcessLauncher;
 use agentmux::run::{Retention, RunId, RunStore, StartRequest, TURN_END_NOTICE};
 use agentmux::transcript::Outcome;
-use agentmux::vendor::codex::{CodexPermissions, SandboxMode};
+use agentmux::vendor::codex::CodexPermissions;
 use codex_app_server_mock::scenario::{CONFIG_FILE, Config, HELPER, Scenario, ServerExitMode};
 use googletest::prelude::*;
 

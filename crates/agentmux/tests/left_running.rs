@@ -9,13 +9,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{AccountChoice, Delegate, Effort, ModelId, Permissions};
 use agentmux::left_running::{LeftProcess, LeftRunning, ProcessFate};
 use agentmux::report::Warning;
 use agentmux::run::{Retention, RunId, RunStore, StartRequest, TurnLeftRunning};
 use agentmux::testing::{Script, ScriptedLauncher, fixtures};
 use agentmux::transcript::Outcome;
-use agentmux::vendor::codex::{CodexPermissions, SandboxMode};
+use agentmux::vendor::codex::CodexPermissions;
 use googletest::prelude::*;
 
 /// The host environment of a store kept in `dir`, with a home beside the store that the scripted

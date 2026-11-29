@@ -9,12 +9,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{AccountChoice, Delegate, Effort, Isolation, ModelId, Permissions};
 use agentmux::run::{AutoResume, Retention, RunStatus, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher};
 use agentmux::transcript::{FailureKind, Outcome, UsageWindow};
 use agentmux::vendor::claude::ClaudePermissions;
-use agentmux::vendor::codex::{CodexPermissions, SandboxMode};
+use agentmux::vendor::codex::CodexPermissions;
 use chrono::Utc;
 use googletest::prelude::*;
 

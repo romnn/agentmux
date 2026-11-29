@@ -13,7 +13,8 @@ use crate::accounting::{ReadSpend, Scope, Tokens};
 use crate::config::PermissionRefusal;
 use crate::delegate::{
     CredentialVars, Delegate, DelegateError, DriverPlan, Effort, Invocation, Isolation,
-    LaunchRequest, ModelId, PreparedLaunch, TurnPlan, Vendor, release_of, reroutes_within,
+    LaunchRequest, ModelId, PreparedLaunch, SandboxMode, TurnPlan, Vendor, release_of,
+    reroutes_within,
 };
 use crate::run::LaunchMode;
 use crate::transcript::Usage;
@@ -200,8 +201,6 @@ fn is_rollout_of(name: &str, thread_id: &str) -> bool {
         .and_then(|name| name.get("YYYY-MM-DDThh-mm-ss-".len()..))
         .is_some_and(|ids| ids.split_once('_').map_or(ids, |(thread, _)| thread) == thread_id)
 }
-
-pub use crate::delegate::SandboxMode;
 
 /// What a Codex delegate's commands may do: its sandbox mode and whether they reach the network.
 ///

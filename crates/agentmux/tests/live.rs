@@ -18,12 +18,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{AccountChoice, Delegate, Effort, Isolation, ModelId, Permissions};
 use agentmux::launch::ProcessLauncher;
 use agentmux::run::{Retention, RunStore, StartRequest};
 use agentmux::transcript::Outcome;
 use agentmux::vendor::claude::ClaudePermissions;
-use agentmux::vendor::codex::{CodexPermissions, SandboxMode};
+use agentmux::vendor::codex::CodexPermissions;
 use googletest::prelude::*;
 
 /// The cheapest model on each side that still exercises the whole path.

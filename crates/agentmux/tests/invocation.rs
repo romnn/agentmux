@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use agentmux::appserver::DriverPlan;
 use agentmux::config::{Account, Config, Defaults, Secret};
+use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{
     AccountAlias, AccountChoice, Billing, Delegate, DelegateError, Effort, Invocation, Isolation,
     ModelId, Permissions, SessionRef, TurnPlan, Vendor,
@@ -17,7 +18,7 @@ use agentmux::delegate::{
 use agentmux::run::{Retention, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher};
 use agentmux::vendor::claude::ClaudePermissions;
-use agentmux::vendor::codex::{CodexPermissions, SandboxMode};
+use agentmux::vendor::codex::CodexPermissions;
 use googletest::prelude::*;
 
 fn model(id: &str) -> Result<ModelId> {
@@ -2094,11 +2095,12 @@ fn an_agy_delegate_that_may_build_writes_only_its_working_directory() -> Result<
     Ok(())
 }
 
-/// An agy delegate given full access runs every command outside any sandbox, while agy's own file
-/// tools still write only the working directory.
+/// An agy delegate given full access runs every command outside any sandbox, even one the user's
+/// own settings switch on, while agy's own file tools still write only the working directory.
 #[gtest]
 fn an_agy_delegate_with_full_access_runs_every_command_unsandboxed() -> Result<()> {
     let machine = AgyMachine::new()?;
+    machine.user_settings(r#"{"enableTerminalSandbox": true}"#)?;
     let invocation = machine
         .launch_with(Isolation::Inherit, SandboxMode::DangerFullAccess, None, &[])?
         .or_fail()?;
@@ -2111,6 +2113,10 @@ fn an_agy_delegate_with_full_access_runs_every_command_unsandboxed() -> Result<(
         eq(&serde_json::json!("request-review"))
     );
     assert_that!(
+        settings["enableTerminalSandbox"],
+        eq(&serde_json::json!(false))
+    );
+    assert_that!(
         settings["permissions"]["allow"],
         eq(&serde_json::json!([
             "write_file(/work/project/)",
@@ -2121,22 +2127,23 @@ fn an_agy_delegate_with_full_access_runs_every_command_unsandboxed() -> Result<(
 }
 
 /// A path agy's rules cannot name refuses a delegate that may write, rather than granting
-/// whatever agy would read the rule as.
+/// whatever agy would read the rule as: one with a character the rule syntax gives a meaning, and
+/// a relative one, which agy would read below its workspace root.
 #[gtest]
 fn an_agy_delegate_that_may_write_refuses_a_path_its_rules_cannot_name() -> Result<()> {
     let machine = AgyMachine::new()?;
-    let read_dir = std::path::PathBuf::from("/state/runs/r0)");
-    let launched = machine.launch_with(
-        Isolation::Inherit,
-        SandboxMode::WorkspaceWrite,
-        None,
-        std::slice::from_ref(&read_dir),
-    )?;
-
-    assert_that!(
-        launched,
-        err(matches_pattern!(DelegateError::AgyPathUnnameable { .. }))
-    );
+    for read_dir in ["/state/runs/r0)", "state/runs/r0"] {
+        let launched = machine.launch_with(
+            Isolation::Inherit,
+            SandboxMode::WorkspaceWrite,
+            None,
+            &[std::path::PathBuf::from(read_dir)],
+        )?;
+        assert_that!(
+            launched,
+            err(matches_pattern!(DelegateError::AgyPathUnnameable { .. }))
+        );
+    }
     Ok(())
 }
 

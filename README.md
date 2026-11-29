@@ -679,17 +679,19 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   and fetching a URL asks, which headless agy denies. The two modes that write need the owner to
   raise `[agy.limits] max_sandbox`, which is `read_only` unless set:
   - `workspace_write` runs commands in agy's terminal sandbox (`--sandbox`, `accept-edits`,
-    `proceed-in-sandbox`), where only the working directory is writable: `.git`, your home and
-    `/tmp` are read-only, other directories are not there, and a command asking to leave the
-    sandbox is refused. agy's own file tools may write the working directory, and not its `.git`.
-    Where the sandbox cannot start, every command is refused; on Ubuntu 23.10 and later it needs
-    an AppArmor profile granting agy's binary `userns`. The sandbox hides your home, so building
+    `proceed-in-sandbox`), and a command asking to leave the sandbox is refused. agy documents
+    its own temporary and build-cache directories as writable there too; probed on Linux, the
+    working directory was writable, while `.git`, the home and `/tmp` were read-only and other
+    directories were not there. agy's own file tools may write the working directory, and not
+    its `.git`. Where the sandbox cannot start, every command is refused: where AppArmor
+    restricts unprivileged user namespaces, as Ubuntu does by default, it needs a profile granting
+    agy's binary `userns`. The sandbox hides your home, so building
     with `cargo` needs `ignore_user_config: false`, and tools under hidden paths such as mise's
     shims are not found. A hard link already in the working directory still writes through to its
     target, and the project's own tooling still runs.
-  - `danger_full_access` runs every command outside any sandbox, so a command may write anywhere
-    you can, agentmux's state directory included; agy's own file tools still write only the
-    working directory.
+  - `danger_full_access` runs every command outside any sandbox, even one your settings switch
+    on, so a command may write anywhere you can, agentmux's state directory included; agy's own
+    file tools still write only the working directory.
 
   `--settings` replaces your whole `permissions` table, so a delegate in your own home carries over
   the `deny` and `ask` rules of your `~/.gemini/antigravity-cli/settings.json`, and not its `allow`

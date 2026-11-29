@@ -16,11 +16,12 @@ use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
 use std::time::{Duration, Instant};
 
 use agentmux::appserver::{DriverOutcome, DriverPlan, DriverTimeouts, drive_with};
+use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{AccountChoice, Billing, ModelId, Permissions, SessionRef, Vendor};
 use agentmux::driver::mailbox::{Mailbox, SteerId, SteerReply};
 use agentmux::stream::{self, Fold};
 use agentmux::transcript::{MessageSource, Outcome, render_turn};
-use agentmux::vendor::codex::{AppServerSettings, CodexPermissions, SandboxMode};
+use agentmux::vendor::codex::{AppServerSettings, CodexPermissions};
 use codex_app_server_mock::conformance::{self, Side};
 use codex_app_server_mock::fixtures::{self, THREAD_ID, TURN_ID, TokenCounts};
 use codex_app_server_mock::{Peer, PeerError};

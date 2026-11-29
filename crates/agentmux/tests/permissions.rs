@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use agentmux::appserver::DriverPlan;
 use agentmux::config::{Config, ConfigError, PermissionRefusal};
+use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{
     AccountAlias, AccountChoice, Delegate, DelegateError, Effort, Invocation, Isolation, ModelId,
     PermissionOptions, Permissions, SessionRef, TurnPlan, Vendor,
@@ -18,7 +19,7 @@ use agentmux::delegate::{
 use agentmux::run::{ListFilter, NotResumable, Retention, RunError, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher, fixtures};
 use agentmux::vendor::claude::{ClaudePermissionMode, ClaudePermissions, ClaudeTool};
-use agentmux::vendor::codex::{CodexPermissions, SandboxMode, codex_supports_permission_profiles};
+use agentmux::vendor::codex::{CodexPermissions, codex_supports_permission_profiles};
 use googletest::prelude::*;
 
 /// Where every machine file in these tests claims to live, so a refusal can be checked to name it.

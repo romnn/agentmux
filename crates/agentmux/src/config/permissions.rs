@@ -24,9 +24,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use strum::VariantArray as _;
 
+use crate::delegate::SandboxMode;
 use crate::delegate::{Isolation, Vendor};
 use crate::vendor::claude::{ClaudePermissionMode, ClaudePermissions, ClaudeTool};
-use crate::vendor::codex::{CodexPermissions, SandboxMode};
+use crate::vendor::codex::CodexPermissions;
 
 use super::{Account, AccountAlias, ConfigError};
 

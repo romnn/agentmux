@@ -35,7 +35,11 @@ Probes of agy 1.5.20 on Linux, with each overlay passed through `--settings`, es
   the file tools read it instead, while the sandboxed shell cannot see it.
 - The sandbox hides the home, so under the isolated home `cargo` finds no toolchain; in the user's
   own home it builds.
-- With `command(*)` allowed and no `--sandbox`, every command runs, outside any sandbox.
+- With `command(*)` allowed and no `--sandbox`, every command runs outside any sandbox, unless
+  the user's settings save `enableTerminalSandbox: true`, which still runs them in one that
+  mounts the working directory read-only; `enableTerminalSandbox: false` in the overlay wins.
+- agy documents its own temporary and build-cache directories as writable in the sandbox; the
+  probes above are of one Linux host.
 
 ## Decision
 
@@ -57,7 +61,8 @@ and deny rules for MCP calls, browser actions and downloads:
   `write_file(<cwd>/.git/)`, and sets `allowNonWorkspaceAccess: false`.
   Where the sandbox cannot start, agentmux detects nothing: every command is refused.
 - `danger_full_access` keeps agy's default mode and `request-review`, allows `command(*)` and the
-  same file writes, and passes no `--sandbox`: commands are not confined.
+  same file writes, passes no `--sandbox` and sets `enableTerminalSandbox: false`: commands are
+  not confined.
 
 The working directory in those rules is the one the launch runs the child in (`TurnPlan::cwd`),
 never the server's own.
@@ -75,8 +80,11 @@ must render byte for byte alike; the mode is in the delegate record and in what 
 
 - `workspace_write` confines commands to a checkout the caller trusts: a hard link already in it
   writes outside, and the project's own `.agents` tooling still runs.
-- On Ubuntu 23.10 and later, `workspace_write` needs an AppArmor profile granting agy's binary
-  `userns`; without it the delegate can edit files but run no command.
+- Where AppArmor restricts unprivileged user namespaces, as Ubuntu does by default,
+  `workspace_write` needs a profile granting agy's binary `userns`; without it the delegate can
+  edit files but run no command.
+- A builder's working directory is the caller's to choose: one that holds agentmux's machine file
+  or its state directory lets the builder edit them, as a Codex `workspace_write` delegate can.
 - A builder needs `ignore_user_config: false` to find toolchains in the user's home, and does not
   find tools under paths the sandbox hides.
 - `danger_full_access` lets a command write anywhere the user can, agentmux's state directory and

@@ -175,8 +175,8 @@ pub enum DelegateError {
     /// cannot name.
     #[error(
         "cannot launch agy: an agy delegate that may write is granted {path} by a permission rule, \
-         and agy's rules cannot name a path that holds `(`, `)` or `*` or is not UTF-8. Run it \
-         from another directory, or with sandbox=\"read_only\"."
+         and agy's rules cannot name a path that is relative, holds `(`, `)` or `*`, or is not \
+         UTF-8. Run it from another directory, or with sandbox=\"read_only\"."
     )]
     AgyPathUnnameable {
         /// The path.

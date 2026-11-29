@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{
     AccountAlias, AccountChoice, Delegate, Effort, Isolation, ModelId, PermissionOptions,
     Permissions, Vendor,
@@ -19,7 +20,7 @@ use agentmux::delegate::{
 use agentmux::run::{Retention, RunId, RunStore, StartRequest};
 use agentmux::testing::{RecordedLaunch, Script, ScriptedLauncher, fixtures};
 use agentmux::vendor::claude::{ClaudePermissionMode, ClaudePermissions, ClaudeTool};
-use agentmux::vendor::codex::{CodexPermissions, SandboxMode};
+use agentmux::vendor::codex::CodexPermissions;
 use googletest::prelude::*;
 use serde_json::{Value, json};
 

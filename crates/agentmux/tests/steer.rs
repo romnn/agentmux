@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use agentmux::appserver::DriverPlan;
+use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{
     AccountChoice, Billing, Delegate, Effort, Isolation, ModelId, Permissions,
 };
@@ -25,7 +26,7 @@ use agentmux::run::{
 use agentmux::testing::{Script, ScriptedLauncher, fixtures};
 use agentmux::transcript::{Outcome, TurnState};
 use agentmux::vendor::claude::ClaudePermissions;
-use agentmux::vendor::codex::{CodexPermissions, SandboxMode};
+use agentmux::vendor::codex::CodexPermissions;
 use googletest::prelude::*;
 
 /// Where a test pretends the agentmux executable lives.

@@ -194,7 +194,9 @@ const AGY_ALWAYS_DENIED: [&str; 3] = ["mcp(*)", "execute_url(*)", "download_url(
 ///   which runs commands in that sandbox and asks, so denies, before one leaves it.
 ///   `auto` mounts it writable too, but lets a reviewing model approve leaving the sandbox.
 /// - [`SandboxMode::DangerFullAccess`]: `agentMode: ""` and `toolPermission: "request-review"`
-///   with every command allowed, outside any sandbox.
+///   with every command allowed, and `enableTerminalSandbox: false`, without which a user's
+///   saved setting would still run commands in a sandbox that mounts the working directory
+///   read-only.
 ///
 /// Both write modes allow native file writes inside the working directory and deny them in its
 /// `.git`, grant reads of `plan.read_dirs` by rule, and set `allowNonWorkspaceAccess: false` so the
@@ -242,13 +244,18 @@ fn agy_settings(
             .chain([format!("write_file({cwd}/.git/)")])
             .chain(user_deny)
             .collect();
-        serde_json::json!({
+        let mut settings = serde_json::json!({
             "agentMode": agent_mode,
             "toolPermission": tool_permission,
             "allowNonWorkspaceAccess": false,
             "permissions": {"allow": allow, "deny": deny, "ask": user_rules.ask},
             "useG1Credits": false,
-        })
+        });
+        if let (SandboxMode::DangerFullAccess, Some(settings)) = (sandbox, settings.as_object_mut())
+        {
+            settings.insert("enableTerminalSandbox".to_owned(), false.into());
+        }
+        settings
     };
     Ok(settings.to_string())
 }
@@ -257,11 +264,12 @@ fn agy_settings(
 ///
 /// # Errors
 ///
-/// Returns [`DelegateError::AgyPathUnnameable`] for a path that holds a character agy's rule
-/// syntax gives a meaning, or that is not UTF-8.
+/// Returns [`DelegateError::AgyPathUnnameable`] for a path that is relative, which agy would read
+/// below its workspace root rather than below the directory it was launched in, that holds a
+/// character agy's rule syntax gives a meaning, or that is not UTF-8.
 fn rule_path(path: &Path) -> Result<&str, DelegateError> {
     path.to_str()
-        .filter(|text| !text.contains(['(', ')', '*']))
+        .filter(|text| path.is_absolute() && !text.contains(['(', ')', '*']))
         .map(|text| text.trim_end_matches('/'))
         .ok_or_else(|| DelegateError::AgyPathUnnameable {
             path: path.to_path_buf(),
