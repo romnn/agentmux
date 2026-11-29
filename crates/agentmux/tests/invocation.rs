@@ -1902,6 +1902,11 @@ struct AgyMachine {
     home: tempfile::TempDir,
 }
 
+/// The directory an agy turn of an [`AgyMachine`] runs in, absolute on every platform.
+fn agy_workspace(machine: &AgyMachine) -> std::path::PathBuf {
+    machine.home.path().join("project")
+}
+
 impl AgyMachine {
     fn new() -> Result<Self> {
         Ok(Self {
@@ -1934,7 +1939,7 @@ impl AgyMachine {
             extra_env: &BTreeMap::new(),
             billing: None,
             read_dirs,
-            cwd: Path::new("/work/project"),
+            cwd: &agy_workspace(self),
         };
         let delegate = Delegate {
             model: model("gemini-3.8-flash-low")?,
@@ -2059,7 +2064,8 @@ fn an_agy_follow_up_names_its_conversation_and_its_read_dirs() -> Result<()> {
 fn an_agy_delegate_that_may_build_writes_only_its_working_directory() -> Result<()> {
     let machine = AgyMachine::new()?;
     machine.user_settings(PERMISSIVE_AGY_SETTINGS)?;
-    let read_dir = std::path::PathBuf::from("/state/runs/r0");
+    let workspace = agy_workspace(&machine).display().to_string();
+    let read_dir = machine.home.path().join("runs").join("r0");
     let invocation = machine
         .launch_with(
             Isolation::Inherit,
@@ -2079,12 +2085,15 @@ fn an_agy_delegate_that_may_build_writes_only_its_working_directory() -> Result<
             "toolPermission": "proceed-in-sandbox",
             "allowNonWorkspaceAccess": false,
             "permissions": {
-                "allow": ["write_file(/work/project/)", "read_file(/state/runs/r0/)"],
+                "allow": [
+                    format!("write_file({workspace}/)"),
+                    format!("read_file({}/)", read_dir.display()),
+                ],
                 "deny": [
                     "mcp(*)",
                     "execute_url(*)",
                     "download_url(*)",
-                    "write_file(/work/project/.git/)",
+                    format!("write_file({workspace}/.git/)"),
                     "read_file(/work/project/barred.txt)",
                 ],
                 "ask": ["read_url(*)"],
@@ -2101,6 +2110,7 @@ fn an_agy_delegate_that_may_build_writes_only_its_working_directory() -> Result<
 fn an_agy_delegate_with_full_access_runs_every_command_unsandboxed() -> Result<()> {
     let machine = AgyMachine::new()?;
     machine.user_settings(r#"{"enableTerminalSandbox": true}"#)?;
+    let workspace = agy_workspace(&machine).display().to_string();
     let invocation = machine
         .launch_with(Isolation::Inherit, SandboxMode::DangerFullAccess, None, &[])?
         .or_fail()?;
@@ -2119,7 +2129,7 @@ fn an_agy_delegate_with_full_access_runs_every_command_unsandboxed() -> Result<(
     assert_that!(
         settings["permissions"]["allow"],
         eq(&serde_json::json!([
-            "write_file(/work/project/)",
+            format!("write_file({workspace}/)"),
             "command(*)"
         ]))
     );
@@ -2132,16 +2142,19 @@ fn an_agy_delegate_with_full_access_runs_every_command_unsandboxed() -> Result<(
 #[gtest]
 fn an_agy_delegate_that_may_write_refuses_a_path_its_rules_cannot_name() -> Result<()> {
     let machine = AgyMachine::new()?;
-    for read_dir in ["/state/runs/r0)", "state/runs/r0"] {
+    let unnameable = machine.home.path().join("r0)");
+    for read_dir in [unnameable, std::path::PathBuf::from("runs").join("r0")] {
         let launched = machine.launch_with(
             Isolation::Inherit,
             SandboxMode::WorkspaceWrite,
             None,
-            &[std::path::PathBuf::from(read_dir)],
+            std::slice::from_ref(&read_dir),
         )?;
         assert_that!(
             launched,
-            err(matches_pattern!(DelegateError::AgyPathUnnameable { .. }))
+            err(matches_pattern!(DelegateError::AgyPathUnnameable {
+                path: eq(&read_dir)
+            }))
         );
     }
     Ok(())

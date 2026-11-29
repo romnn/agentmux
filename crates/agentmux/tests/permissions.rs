@@ -100,7 +100,7 @@ fn build(
         extra_env: &extra_env,
         billing: None,
         read_dirs: &[],
-        cwd: Path::new("/work/project"),
+        cwd: &std::env::temp_dir(),
     };
     delegate.invocation(&plan, &host_env(), config)
 }
