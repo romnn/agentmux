@@ -41,6 +41,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::config::NamedProvider;
 use crate::delegate::{Billing, Effort, ModelId, SessionRef};
 use crate::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply};
 use crate::driver::{
@@ -60,6 +61,9 @@ pub const MESSAGE_PREFIX: &str = "msg_agentmux_";
 
 /// The longest one request to opencode may take, so the driver sees a cancellation within it.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The provider package opencode 2.4.1 drives an OpenAI-compatible endpoint with.
+const OPENAI_COMPATIBLE: &str = "@opencode/ai/providers/openai-compatible";
 
 /// Everything the driver needs to run one opencode turn, written into the turn directory before
 /// the launch.
@@ -88,6 +92,10 @@ pub struct OpencodePlan {
     /// The turn's directory, which holds every file the driver reads or writes besides its
     /// capture.
     pub turn_dir: PathBuf,
+    /// The configured provider the model selects, which opencode is handed; absent for a model of
+    /// opencode's own catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<NamedProvider>,
 }
 
 /// The session one opencode turn runs in.
@@ -117,10 +125,11 @@ impl OpencodePlan {
     }
 
     /// What opencode runs with over the launch's environment: the consultation's own home, the
-    /// switches that keep the project's configuration and the user's Claude Code files out, and
-    /// `password`.
+    /// switches that keep the project's configuration and the user's Claude Code files out,
+    /// `password`, and the plan's provider.
     fn server_env(&self, password: &str) -> BTreeMap<String, String> {
         let below = |name: &str| self.home.join(name).to_string_lossy().into_owned();
+        let provider = self.provider.as_ref().map(config_content);
         [
             ("HOME", below("")),
             ("USERPROFILE", below("")),
@@ -137,9 +146,50 @@ impl OpencodePlan {
             ("OPENCODE_PASSWORD", password.to_owned()),
         ]
         .into_iter()
+        .chain(provider.map(|content| ("OPENCODE_CONFIG_CONTENT", content)))
         .map(|(name, value)| (name.to_owned(), value))
         .collect()
     }
+}
+
+/// opencode's configuration for `provider` alone, in opencode 2.4.1's shape: an OpenAI-compatible
+/// endpoint, the variable its key is read from, and each model's limits and efforts.
+///
+/// Built from the machine file's fields, which hold no `{`, so opencode substitutes nothing into
+/// it.
+/// Listed efforts become the model's variants, each sent as `reasoning_effort`.
+fn config_content(NamedProvider { id, provider }: &NamedProvider) -> String {
+    let models: serde_json::Map<String, Value> = provider
+        .models
+        .iter()
+        .map(|(model, limits)| {
+            let mut limit = serde_json::Map::new();
+            limit.insert("context".to_owned(), json!(limits.context));
+            if let Some(output) = limits.output {
+                limit.insert("output".to_owned(), json!(output));
+            }
+            let mut definition = serde_json::Map::new();
+            definition.insert("limit".to_owned(), Value::Object(limit));
+            if !limits.efforts.is_empty() {
+                let reasoning = json!({ "supported": true, "effort": limits.efforts });
+                definition.insert("capabilities".to_owned(), json!({ "reasoning": reasoning }));
+            }
+            (model.clone(), Value::Object(definition))
+        })
+        .collect();
+    let mut definition = serde_json::Map::new();
+    definition.insert("package".to_owned(), json!(OPENAI_COMPATIBLE));
+    definition.insert(
+        "settings".to_owned(),
+        json!({ "baseURL": provider.base_url }),
+    );
+    if let Some(name) = &provider.api_key_env {
+        definition.insert("env".to_owned(), json!([name]));
+    }
+    definition.insert("models".to_owned(), Value::Object(models));
+    let mut providers = serde_json::Map::new();
+    providers.insert(id.clone(), Value::Object(definition));
+    json!({ "providers": providers }).to_string()
 }
 
 /// Run the turn a plan describes, as the `opencode-serve` subcommand.
@@ -988,4 +1038,77 @@ fn event_type(data: &str) -> String {
 /// The string at `key` of `value`, or nothing.
 fn text<'v>(value: &'v Value, key: &str) -> &'v str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+#[cfg(test)]
+mod tests {
+    use googletest::prelude::*;
+
+    use super::config_content;
+    use crate::config::{NamedProvider, OpencodeModel, OpencodeProvider};
+    use crate::delegate::{Billing, Effort};
+
+    /// A keyless provider on loopback is an OpenAI-compatible endpoint with its models' limits.
+    #[gtest]
+    fn a_keyless_provider_names_its_endpoint_and_limits() {
+        let provider = NamedProvider {
+            id: "airtype-local".to_owned(),
+            provider: OpencodeProvider {
+                base_url: "http://127.0.0.1:28282/v1".to_owned(),
+                api_key_env: None,
+                billing: None,
+                models: [(
+                    "qwen-3.8-64K".to_owned(),
+                    OpencodeModel {
+                        context: 65536,
+                        output: None,
+                        efforts: Vec::new(),
+                    },
+                )]
+                .into(),
+            },
+        };
+
+        expect_that!(
+            config_content(&provider),
+            eq(
+                r#"{"providers":{"airtype-local":{"models":{"qwen-3.8-64K":{"limit":{"context":65536}}},"package":"@opencode/ai/providers/openai-compatible","settings":{"baseURL":"http://127.0.0.1:28282/v1"}}}}"#
+            )
+        );
+    }
+
+    /// A keyed provider names the variable its key is read from, never the key, and a model's
+    /// listed efforts become its reasoning variants.
+    #[gtest]
+    fn a_keyed_provider_names_the_variable_of_its_key() -> Result<()> {
+        let provider = NamedProvider {
+            id: "kimi".to_owned(),
+            provider: OpencodeProvider {
+                base_url: "https://api.moonshot.ai/v1".to_owned(),
+                api_key_env: Some("MOONSHOT_API_KEY".to_owned()),
+                billing: Some(Billing::Api),
+                models: [(
+                    "kimi-k3".to_owned(),
+                    OpencodeModel {
+                        context: 262_144,
+                        output: Some(32768),
+                        efforts: ["low", "high", "xhigh"]
+                            .into_iter()
+                            .map(Effort::parse)
+                            .collect::<std::result::Result<_, _>>()
+                            .or_fail()?,
+                    },
+                )]
+                .into(),
+            },
+        };
+
+        expect_that!(
+            config_content(&provider),
+            eq(
+                r#"{"providers":{"kimi":{"env":["MOONSHOT_API_KEY"],"models":{"kimi-k3":{"capabilities":{"reasoning":{"effort":["low","high","xhigh"],"supported":true}},"limit":{"context":262144,"output":32768}}},"package":"@opencode/ai/providers/openai-compatible","settings":{"baseURL":"https://api.moonshot.ai/v1"}}}}"#
+            )
+        );
+        Ok(())
+    }
 }

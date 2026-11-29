@@ -92,6 +92,7 @@ fn plan(dir: &Path) -> Result<OpencodePlan> {
         cwd: dir.to_path_buf(),
         billing: Billing::Subscription,
         turn_dir: dir.to_path_buf(),
+        provider: None,
     })
 }
 
@@ -781,5 +782,203 @@ fn a_follow_up_into_a_missing_session_fails() -> Result<()> {
         matches_pattern!(DriverOutcome::Failed(contains_substring("has no session")))
     );
     expect_that!(driven.capture, eq(""));
+    Ok(())
+}
+
+/// A store whose machine file says `config`, whose host environment holds `host` beside the path
+/// to that file, and whose every turn plays opencode's recorded capture; the launcher records what
+/// each turn's driver was started with.
+fn store_configured(
+    config: &str,
+    host: &[(&str, &str)],
+) -> Result<(
+    RunStore,
+    std::sync::Arc<ScriptedLauncher>,
+    tempfile::TempDir,
+)> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let config_path = dir.path().join("agentmux.toml");
+    agentmux::testing::write_config_file(&config_path, config).or_fail()?;
+    let mut host_env: std::collections::BTreeMap<String, String> = host
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+    host_env.insert(
+        agentmux::config::CONFIG_PATH_ENV.to_owned(),
+        config_path.to_string_lossy().into_owned(),
+    );
+    let turn =
+        || agentmux::testing::Script::completed(agentmux::testing::fixtures::OPENCODE_TOOL_USE);
+    let launcher = std::sync::Arc::new(ScriptedLauncher::new([turn(), turn()]));
+    let store = RunStore::open(dir.path().join("store"), launcher.clone(), host_env)
+        .or_fail()?
+        .with_driver("/opt/agentmux");
+    Ok((store, launcher, dir))
+}
+
+/// Start an opencode consultation of `model` in `dir`, asking for `billing` and setting `env`.
+fn start_opencode(
+    store: &RunStore,
+    dir: &Path,
+    model: &str,
+    billing: Option<Billing>,
+    env: &[(&str, &str)],
+) -> Result<std::result::Result<RunId, agentmux::run::RunError>> {
+    let delegate = Delegate::from_parts(
+        Vendor::Opencode,
+        model,
+        None,
+        None,
+        PermissionOptions::default(),
+    )
+    .or_fail()?;
+    Ok(store
+        .start(&StartRequest {
+            delegate,
+            question: "q".to_owned(),
+            cwd: dir.to_path_buf(),
+            retention: Retention::Ttl,
+            env: env
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+            billing,
+            force_codex_exec: false,
+            label: None,
+        })
+        .map(|status| status.run_id))
+}
+
+/// The plan the driver of `launch` runs under, which its arguments name.
+fn plan_of(launch: &agentmux::testing::RecordedLaunch) -> Result<OpencodePlan> {
+    OpencodePlan::read(Path::new(launch.args.get(1).or_fail()?)).or_fail()
+}
+
+/// Every file below `dir`, as text.
+fn every_file(dir: &Path) -> Result<Vec<String>> {
+    let mut texts = Vec::new();
+    for entry in std::fs::read_dir(dir).or_fail()? {
+        let path = entry.or_fail()?.path();
+        if path.is_dir() {
+            texts.extend(every_file(&path)?);
+        } else {
+            texts.push(String::from_utf8_lossy(&std::fs::read(&path).or_fail()?).into_owned());
+        }
+    }
+    Ok(texts)
+}
+
+/// Two providers: `kimi`, remote and keyed, and `airtype-local`, keyless on loopback.
+const PROVIDERS: &str = indoc::indoc! {r#"
+    [launch]
+    request_env = ["MOONSHOT_API_KEY"]
+
+    [opencode.providers.kimi]
+    base_url = "https://api.moonshot.ai/v1"
+    api_key_env = "MOONSHOT_API_KEY"
+    billing = "api"
+    models.kimi-k3 = { context = 262144 }
+
+    [opencode.providers.airtype-local]
+    base_url = "http://127.0.0.1:28282/v1"
+    models.qwen = { context = 65536 }
+"#};
+
+/// A keyed provider runs on API pricing with the machine's key, which no record holds, and opencode
+/// is handed that provider alone.
+#[gtest]
+fn a_keyed_provider_runs_on_api_pricing_with_the_machines_key() -> Result<()> {
+    let (store, launcher, dir) =
+        store_configured(PROVIDERS, &[("MOONSHOT_API_KEY", "sk-machine")])?;
+
+    // The caller sets the key's variable too, which `request_env` allows.
+    let id = start_opencode(
+        &store,
+        dir.path(),
+        "kimi/kimi-k3",
+        None,
+        &[("MOONSHOT_API_KEY", "sk-caller")],
+    )?
+    .or_fail()?;
+
+    let launches = launcher.launches();
+    let launch = launches.first().or_fail()?;
+    let plan = plan_of(launch)?;
+    // The provider decides the pricing, and the key the driver hands on is the machine's.
+    expect_that!(store.status(&id).or_fail()?.billing, some(eq(Billing::Api)));
+    expect_that!(plan.billing, eq(Billing::Api));
+    expect_that!(launch.env.get("MOONSHOT_API_KEY"), some(eq("sk-machine")));
+    // Only the selected provider is in the plan, which names its key's variable.
+    let provider = plan.provider.or_fail()?;
+    expect_that!(provider.id, eq("kimi"));
+    expect_that!(provider.provider.api_key_env, some(eq("MOONSHOT_API_KEY")));
+    // No record of the store holds the key itself.
+    expect_that!(
+        every_file(&dir.path().join("store"))?,
+        each(not(contains_substring("sk-machine")))
+    );
+    Ok(())
+}
+
+/// A consultation that asks for subscription pricing is refused a provider that bills.
+#[gtest]
+fn a_keyed_provider_refuses_subscription_pricing() -> Result<()> {
+    let (store, launcher, dir) =
+        store_configured(PROVIDERS, &[("MOONSHOT_API_KEY", "sk-machine")])?;
+
+    let refused = start_opencode(
+        &store,
+        dir.path(),
+        "kimi/kimi-k3",
+        Some(Billing::Subscription),
+        &[],
+    )?;
+
+    expect_that!(
+        refused.map_err(|error| error.to_string()),
+        err(contains_substring("asked for subscription pricing"))
+    );
+    expect_that!(launcher.launches(), is_empty());
+    Ok(())
+}
+
+/// A follow-up hands opencode the provider its first turn pinned, and is refused once the machine
+/// file points that provider elsewhere or drops it.
+#[gtest]
+fn a_follow_up_keeps_its_provider_and_refuses_a_moved_one() -> Result<()> {
+    let (store, launcher, dir) = store_configured(PROVIDERS, &[])?;
+    let config = dir.path().join("agentmux.toml");
+    let id = start_opencode(&store, dir.path(), "airtype-local/qwen", None, &[])?.or_fail()?;
+
+    // A new context size for the same endpoint changes nothing for this consultation.
+    let resized = PROVIDERS.replace("context = 65536", "context = 8192");
+    agentmux::testing::write_config_file(&config, &resized).or_fail()?;
+    store.follow_up(&id, "and?").or_fail()?;
+    let launches = launcher.launches();
+    let first = plan_of(launches.first().or_fail()?)?.provider.or_fail()?;
+    let second = plan_of(launches.get(1).or_fail()?)?.provider.or_fail()?;
+    expect_that!(second, eq(&first));
+    expect_that!(
+        first.provider.models.get("qwen").map(|model| model.context),
+        some(eq(65536))
+    );
+
+    // Another port, or no such provider at all, is another endpoint.
+    for moved in [
+        PROVIDERS.replace("28282", "28283"),
+        PROVIDERS.replace(
+            "[opencode.providers.airtype-local]",
+            "[opencode.providers.other]",
+        ),
+    ] {
+        agentmux::testing::write_config_file(&config, &moved).or_fail()?;
+        expect_that!(
+            store.follow_up(&id, "and then?"),
+            err(matches_pattern!(agentmux::run::RunError::NotResumable(
+                matches_pattern!(agentmux::run::NotResumable::OpencodeProviderChanged { .. })
+            )))
+        );
+    }
+    expect_that!(launcher.launches().len(), eq(2));
     Ok(())
 }

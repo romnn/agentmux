@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **An opencode consultation can reach an OpenAI-compatible endpoint the machine file defines,**
+  local or remote; `[opencode.providers.<id>]` names its `base_url`, models and, for a paid one,
+  `api_key_env` and `billing = "api"`.
 - **opencode is a fifth delegate, and its running turns can be steered.** `--delegate opencode`
   (`delegate: "opencode"`) runs `opencode serve` read-only, in a home of the consultation's own,
   on the model named as `provider/id`.

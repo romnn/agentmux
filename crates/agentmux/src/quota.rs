@@ -181,7 +181,8 @@ impl ProbeTarget {
         host_env: &BTreeMap<String, String>,
     ) -> Result<Self, crate::delegate::DelegateError> {
         let account = crate::delegate::AccountChoice::from(alias.cloned());
-        let env = crate::delegate::resolve_identity(vendor, &account, config, host_env, None)?.env;
+        let env =
+            crate::delegate::resolve_identity(vendor, &account, config, host_env, None, None)?.env;
         Ok(match vendor {
             Vendor::Claude => claude::quota::probe_target(&env),
             Vendor::Codex => codex::quota::probe_target(&env, host_env),

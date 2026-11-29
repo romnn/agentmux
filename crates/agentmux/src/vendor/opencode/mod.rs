@@ -54,8 +54,8 @@ pub(crate) fn native_args(
 }
 
 /// How a run store launches `invocation`, opencode's own command for one turn of `delegate`:
-/// always through the driver, with the home in `opencode/` of the consultation's directory and the
-/// session a first turn names.
+/// always through the driver, with the home in `opencode/` of the consultation's directory, the
+/// session a first turn names, and the provider the consultation is pinned to.
 ///
 /// # Errors
 ///
@@ -86,6 +86,7 @@ pub(crate) fn prepare(
         cwd: request.cwd.to_path_buf(),
         billing: invocation.billing(),
         turn_dir: request.turn.root.clone(),
+        provider: request.opencode_provider.cloned(),
     };
     invocation.set_driver_command(
         driver,

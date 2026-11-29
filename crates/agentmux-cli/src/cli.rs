@@ -207,7 +207,8 @@ pub struct DelegateArgs {
     /// Which CLI to consult: `claude` reaches Anthropic models, `codex` reaches GPT models,
     /// `agy`, Google's Antigravity CLI, reaches Gemini models, `pi` reaches whichever providers
     /// its own configuration names, and `opencode` the ones it finds without the user's
-    /// configuration, such as a local Ollama; both take the model as `provider/id`.
+    /// configuration, such as a local Ollama, and those the machine's agentmux.toml defines; both
+    /// take the model as `provider/id`.
     #[arg(long, value_enum)]
     pub delegate: Vendor,
 

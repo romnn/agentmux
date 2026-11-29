@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 
-use crate::config::{RefusedModel, ResolvedModel};
+use crate::config::{NamedProvider, RefusedModel, ResolvedModel};
 use crate::delegate::{
     AccountChoice, Admitted, Billing, Delegate, DriverPlan, Invocation, Isolation, LaunchRequest,
     ModelId, PermissionOptions, Permissions, PreparedLaunch, SessionRef, TurnPlan, Vendor,
@@ -123,18 +123,22 @@ pub(super) enum Resolution<'a> {
 }
 
 impl Resolution<'_> {
-    /// What `delegate`'s launch for `plan` starts from, with `host_env` the environment the store
-    /// was opened with.
+    /// What a launch of `delegate`, a turn of the consultation `meta` records, starts from, with
+    /// `host_env` the environment the store was opened with.
     fn resolve(
         self,
         delegate: &Delegate,
-        plan: &TurnPlan<'_>,
+        meta: &Meta,
         host_env: &BTreeMap<String, String>,
     ) -> Result<Admitted, RunError> {
         Ok(match self {
-            Self::Configured(config) => {
-                delegate.admitted(plan.extra_env, plan.billing, host_env, config)?
-            }
+            Self::Configured(config) => delegate.admitted(
+                &meta.env,
+                meta.billing,
+                meta.opencode_provider.as_ref(),
+                host_env,
+                config,
+            )?,
             // Nothing is resolved again: the identity, the request's environment, the billing scrub
             // and the recursion marker are already in the environment the supervisor holds, and
             // the delegate is held to the limits the turn it continues was admitted under.
@@ -288,7 +292,13 @@ impl RunStore {
             delegate,
             rewritten_from,
         } = Self::pin_defaults(&request.delegate, &config, admission)?;
-        let billing = delegate.resolve_billing(request.billing, &self.host_env, &config)?;
+        let opencode_provider = config.opencode.selected_by(&delegate);
+        let billing = delegate.resolve_billing(
+            request.billing,
+            opencode_provider.as_ref(),
+            &self.host_env,
+            &config,
+        )?;
         let (run_id, dir) = self.create_run_dir()?;
         let meta = Meta {
             env: request.env.clone(),
@@ -296,6 +306,7 @@ impl RunStore {
             delegate,
             rewritten_from,
             billing: Some(billing),
+            opencode_provider,
             // A store that runs Codex with `exec` says so for the follow-ups, whichever store
             // continues the consultation.
             force_codex_exec: request.force_codex_exec || self.codex_exec || self.driver.is_none(),
@@ -498,6 +509,18 @@ impl RunStore {
             // Re-read each turn rather than cached at `start`: a follow-up hours later should see
             // the configuration as it is now, not as it was.
             let config = crate::config::Config::load(&self.host_env, &meta.cwd)?;
+            if let Some(NamedProvider { id, provider }) = &meta.opencode_provider {
+                let same = config.opencode.providers.get(id).is_some_and(|now| {
+                    now.base_url == provider.base_url && now.api_key_env == provider.api_key_env
+                });
+                if !same {
+                    return Err(NotResumable::OpencodeProviderChanged {
+                        run_id: run_id.clone(),
+                        provider: id.clone(),
+                    }
+                    .into());
+                }
+            }
             let ran_with = delegate.isolation;
             let delegate = delegate.with_options(overrides)?.held_to_limits(&config)?;
             match delegate.permissions {
@@ -712,7 +735,13 @@ impl RunStore {
             isolation,
             ..
         } = delegate
-            .admitted(&meta.env, meta.billing, &self.host_env, &config)
+            .admitted(
+                &meta.env,
+                meta.billing,
+                meta.opencode_provider.as_ref(),
+                &self.host_env,
+                &config,
+            )
             .ok()?;
         if let Permissions::Agy = delegate.permissions {
             agy::point_at_home(&mut env, isolation, Some(&self.root)).ok()?;
@@ -803,6 +832,30 @@ fn child_config_dir(vendor: Vendor, env: &BTreeMap<String, String>, cwd: &Path) 
     vendor.config_dir(env).map(|dir| cwd.join(dir))
 }
 
+/// The session store of a `vendor` delegate with `config_dir` that this process cannot write to,
+/// warned of for turn `index` of `meta`'s consultation.
+///
+/// A delegate inherits whatever confines this process, so a session store this process cannot
+/// write to is one the delegate cannot save into, and a follow-up would resume a session that was
+/// never kept.
+fn unsaved_session_store(
+    vendor: Vendor,
+    config_dir: Option<&Path>,
+    meta: &Meta,
+    index: u32,
+) -> Option<PathBuf> {
+    let store = config_dir
+        .and_then(|dir| vendor.session_store(dir))
+        .filter(|store| !can_create_files_in(store))?;
+    tracing::warn!(
+        run_id = %meta.run_id,
+        turn = index,
+        store = %store.display(),
+        "the delegate cannot save its session there, so this consultation cannot be followed up",
+    );
+    Some(store)
+}
+
 /// Write the plan a turn's driver runs under where that driver reads it.
 fn write_driver_plan(turn: &TurnDir, plan: &DriverPlan) -> Result<(), RunError> {
     match plan {
@@ -867,7 +920,7 @@ impl RunStore {
             env,
             billing,
             isolation,
-        } = resolution.resolve(delegate, &plan, &self.host_env)?;
+        } = resolution.resolve(delegate, meta, &self.host_env)?;
 
         let mut invocation = admitted.native(&plan, isolation, env, billing, Some(&self.root))?;
         // The store's own root, resolved, rather than whatever the host exported: an agentmux
@@ -903,27 +956,15 @@ impl RunStore {
                 supervisor: self.supervisor.is_some(),
                 driver: self.driver.as_ref().map(super::Executable::path),
                 codex_exec: meta.force_codex_exec || self.codex_exec,
+                opencode_provider: meta.opencode_provider.as_ref(),
             },
         )?;
         if let Some(driver_plan) = &driver_plan {
             write_driver_plan(turn, driver_plan)?;
         }
 
-        // A delegate inherits whatever confines this process, so a session store this process
-        // cannot write to is one the delegate cannot save into, and a follow-up would resume a
-        // session that was never kept.
-        let unsaved_session_store = config_dir
-            .as_deref()
-            .and_then(|dir| admitted.vendor().session_store(dir))
-            .filter(|store| !can_create_files_in(store));
-        if let Some(store) = &unsaved_session_store {
-            tracing::warn!(
-                run_id = %meta.run_id,
-                turn = index,
-                store = %store.display(),
-                "the delegate cannot save its session there, so this consultation cannot be followed up",
-            );
-        }
+        let unsaved_session_store =
+            unsaved_session_store(admitted.vendor(), config_dir.as_deref(), meta, index);
 
         // Recorded before the spawn so a launch that fails still leaves evidence of what was
         // tried, and so a later fold can tell whether a resume opened the session it asked for

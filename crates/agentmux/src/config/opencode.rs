@@ -1,0 +1,176 @@
+//! `[opencode.providers.<id>]` in a machine file: the OpenAI-compatible endpoints an opencode
+//! consultation may reach, which its home of its own cannot find by itself.
+//!
+//! The driver hands opencode the one provider a consultation's model selects, generated from these
+//! fields alone, so nothing else of the user's opencode configuration reaches it (ADR 0039).
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use super::{ConfigError, check_env_name};
+use crate::delegate::{Billing, Delegate, Effort, Vendor};
+
+/// `[opencode]` in a machine file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpencodeConfig {
+    /// The providers by id, the `provider` of a model named `provider/id`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub providers: BTreeMap<String, OpencodeProvider>,
+}
+
+/// `[opencode.providers.<id>]`: one OpenAI-compatible endpoint.
+///
+/// A provider bills when it reaches a host other than `127.0.0.1` or `[::1]`, or reads a key, and
+/// then must set `billing = "api"`; a keyless one on loopback must not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpencodeProvider {
+    /// The endpoint: `https://`, or `http://` on `127.0.0.1` or `[::1]`, without credentials.
+    pub base_url: String,
+    /// The machine environment variable holding the key, when the endpoint needs one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
+    /// Which pricing a consultation on this provider runs on; `subscription` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing: Option<Billing>,
+    /// The models opencode is told of, by the id the endpoint serves each under.
+    #[serde(default)]
+    pub models: BTreeMap<String, OpencodeModel>,
+}
+
+/// `[opencode.providers.<id>.models.<id>]`: how much one model takes and gives, in tokens, and
+/// the reasoning efforts it accepts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpencodeModel {
+    /// The context window.
+    pub context: u64,
+    /// The longest answer, or opencode's default when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<u64>,
+    /// The efforts the endpoint's `reasoning_effort` accepts, each of which a consultation may
+    /// then ask for; opencode offers `low`, `medium` and `high` when none are listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<Effort>,
+}
+
+/// One provider under its id: the one an opencode consultation's model selects, which its first
+/// turn pins for every follow-up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedProvider {
+    /// The id, which opencode lists the provider's models under.
+    pub id: String,
+    /// The definition, which holds no secret: a key is named, never written.
+    pub provider: OpencodeProvider,
+}
+
+impl OpencodeConfig {
+    /// The provider `delegate`'s model selects, when it is an opencode delegate whose model names
+    /// a configured provider.
+    ///
+    /// Any other model is left to opencode's own catalog, such as the local Ollama it discovers.
+    #[must_use]
+    pub fn selected_by(&self, delegate: &Delegate) -> Option<NamedProvider> {
+        if delegate.vendor() != Vendor::Opencode {
+            return None;
+        }
+        let (id, _) = delegate.model.as_str().split_once('/')?;
+        let provider = self.providers.get(id)?;
+        Some(NamedProvider {
+            id: id.to_owned(),
+            provider: provider.clone(),
+        })
+    }
+
+    pub(super) fn canonicalise_env_names(&mut self) {
+        for provider in self.providers.values_mut() {
+            if let Some(name) = provider.api_key_env.as_mut() {
+                *name = super::canonical_env_name(name);
+            }
+        }
+    }
+
+    /// Refuse a provider that could leak a key, bill without saying so, or have opencode
+    /// substitute something into its configuration.
+    pub(super) fn validate(&self, path: &Path) -> Result<(), ConfigError> {
+        let invalid = |what, value: &str, reason| ConfigError::InvalidName {
+            path: path.to_path_buf(),
+            what,
+            value: value.to_owned(),
+            reason,
+        };
+        for (id, provider) in &self.providers {
+            // Each refusal names the provider rather than quoting a value, because the URL may
+            // carry a password.
+            let mut values = [id, &provider.base_url]
+                .into_iter()
+                .chain(&provider.api_key_env)
+                .chain(provider.models.keys());
+            // opencode reads `{env:…}` and `{file:…}` in the configuration it is handed.
+            if values.any(|value| value.contains('{')) {
+                return Err(invalid(
+                    "the opencode provider",
+                    id,
+                    "has a value containing `{`, which opencode would read as a reference to a \
+                     variable or a file",
+                ));
+            }
+            let loopback = endpoint(&provider.base_url)
+                .map_err(|reason| invalid("the opencode provider", id, reason))?;
+            if let Some(name) = &provider.api_key_env {
+                check_env_name(name).map_err(|reason| invalid("the variable", name, reason))?;
+                if name.to_ascii_uppercase().starts_with("OPENCODE_") {
+                    return Err(invalid(
+                        "the variable",
+                        name,
+                        "is an `OPENCODE_` name, which every opencode launch removes",
+                    ));
+                }
+            }
+            let bills = !loopback || provider.api_key_env.is_some();
+            match (bills, provider.billing == Some(Billing::Api)) {
+                (true, false) => {
+                    return Err(invalid(
+                        "the opencode provider",
+                        id,
+                        "reaches a host other than 127.0.0.1 or [::1], or reads a key, so it \
+                         must set `billing = \"api\"`",
+                    ));
+                }
+                (false, true) => {
+                    return Err(invalid(
+                        "the opencode provider",
+                        id,
+                        "is keyless on 127.0.0.1 or [::1], which bills nothing, so it must not \
+                         set `billing = \"api\"`",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether `url`, a provider's endpoint, is on loopback, or why opencode must not be pointed at it.
+///
+/// Only the numeric loopback hosts count, because a name such as `localhost` resolves however the
+/// machine says.
+fn endpoint(url: &str) -> Result<bool, &'static str> {
+    let uri: ureq::http::Uri = url.parse().map_err(|_| "has a `base_url` that is no URL")?;
+    let authority = uri
+        .authority()
+        .ok_or("has a `base_url` that is no absolute URL")?;
+    if authority.as_str().contains('@') {
+        return Err("has a `base_url` carrying credentials, which belong in `api_key_env`");
+    }
+    let loopback = matches!(authority.host(), "127.0.0.1" | "[::1]");
+    match uri.scheme_str() {
+        Some("https") => Ok(loopback),
+        Some("http") if loopback => Ok(true),
+        Some("http") => {
+            Err("has a plain HTTP `base_url` to a host other than 127.0.0.1 or [::1]; use https://")
+        }
+        _ => Err("has a `base_url` that is neither https:// nor http://"),
+    }
+}

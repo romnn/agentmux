@@ -261,6 +261,21 @@ pub enum NotResumable {
         run_id: RunId,
     },
 
+    /// The machine file no longer lets an opencode consultation reach the provider its first turn
+    /// ran on.
+    #[error(
+        "consultation {run_id} ran on the opencode provider `{provider}`, which the machine's \
+         agentmux.toml no longer defines with the same `base_url` and `api_key_env`, so a \
+         follow-up would send the conversation to another endpoint or bill another key. Restore \
+         the provider, or start a new consultation."
+    )]
+    OpencodeProviderChanged {
+        /// Which consultation.
+        run_id: RunId,
+        /// The provider's id.
+        provider: String,
+    },
+
     /// The consultation was cancelled, so the delegate was stopped part-way through a turn.
     #[error(
         "consultation {run_id} was cancelled, so its delegate was stopped part-way through a \
