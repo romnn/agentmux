@@ -178,17 +178,8 @@ pub fn warnings(status: &RunStatus) -> String {
                 resumable,
             } => out.push_str(&status_asked_warning(questions, steerable, resumable)),
             Warning::LeftRunning(left_running) => out.push_str(&left_running_warning(left_running)),
-            Warning::SessionNotSaved { store: session_store_path } => {
-                out.push_str(&indoc::formatdoc! {"
-                    warning:    this consultation cannot be followed up: {fact}.
-                                Launching from an agent's sandboxed shell does that, because the delegate
-                                inherits the sandbox. The answer is unaffected; for a follow-up, start a
-                                new consultation through the agentmux MCP server, which runs outside the
-                                sandbox.
-                    ",
-                    fact = describe_unsaved_session_store(session_store_path),
-                });
-            }
+            Warning::SessionNotSaved { store } => out.push_str(&session_not_saved_warning(store)),
+            Warning::FollowUpRefused { reason } => out.push_str(&follow_up_refused_warning(reason)),
             Warning::BrokeContinuity => out.push_str(
                 "warning:    a follow-up did not resume the earlier session.\n\
                  \x20           The delegate CLI accepted the resume and silently started a new\n\
@@ -269,6 +260,26 @@ impl ReplyPath {
     }
 }
 
+/// The status warning for a session the delegate could not save in `store`.
+fn session_not_saved_warning(store: &std::path::Path) -> String {
+    indoc::formatdoc! {"
+        warning:    this consultation cannot be followed up: {fact}.
+                    Launching from an agent's sandboxed shell does that, because the delegate
+                    inherits the sandbox. The answer is unaffected; for a follow-up, start a
+                    new consultation through the agentmux MCP server, which runs outside the
+                    sandbox.
+        ",
+        fact = describe_unsaved_session_store(store),
+    }
+}
+
+/// The status warning for a follow-up that would be refused for `reason`.
+fn follow_up_refused_warning(reason: &str) -> String {
+    format!(
+        "warning:    a follow-up with the consultation's own settings would be refused: {reason}\n"
+    )
+}
+
 /// The `asked:` block of a status, which summarises the questions and names the way a reply can
 /// go.
 fn status_asked_warning(questions: &[TurnQuestion], steerable: bool, resumable: bool) -> String {
@@ -305,14 +316,18 @@ fn asked_warning(questions: &[TurnQuestion], reply: ReplyPath, detail: QuestionD
             "The turn has ended; only a `follow_up` can reply now, where `status` reports the \
              consultation resumable."
         }
-        ReplyPath::Nowhere => "No reply can reach the delegate now.",
+        // Nothing to recommend: whatever else status warns of, such as a refused follow-up, says
+        // what a reply would take.
+        ReplyPath::Nowhere => "",
     };
     let mut out = format!(
         "asked:      the delegate asked {} question(s) without waiting for an answer, carrying on\n\
-         \x20           meanwhile. agentmux does not track whether one was answered.\n\
-         \x20           {reply}\n",
+         \x20           meanwhile. agentmux does not track whether one was answered.\n",
         questions.len()
     );
+    if !reply.is_empty() {
+        let _ = writeln!(out, "            {reply}");
+    }
     let lines = match detail {
         QuestionDetail::Full => report::asked_lines(questions),
         QuestionDetail::Summary => report::asked_summary_lines(questions),

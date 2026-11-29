@@ -60,6 +60,12 @@ pub enum Warning<'a> {
         /// Where it would have been saved.
         store: &'a Path,
     },
+    /// A follow-up of the delegate's session with the consultation's own settings would be
+    /// refused, for the reason given.
+    FollowUpRefused {
+        /// Why, as the follow-up would say it.
+        reason: &'a str,
+    },
     /// A follow-up asked to continue a session and opened a new one, so it answered with no
     /// memory of the earlier turns.
     BrokeContinuity,
@@ -113,6 +119,9 @@ impl RunStatus {
         warnings.extend(self.left_running.iter().map(Warning::LeftRunning));
         if let Some(store) = &self.unsaved_session_store {
             warnings.push(Warning::SessionNotSaved { store });
+        }
+        if let Some(reason) = &self.follow_up_refused {
+            warnings.push(Warning::FollowUpRefused { reason });
         }
         if self.broke_continuity {
             warnings.push(Warning::BrokeContinuity);

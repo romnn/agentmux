@@ -1993,6 +1993,10 @@ fn a_rollout_is_found_where_the_requests_environment_sent_the_child() -> Result<
     // And the follow-up is neither offered nor launched, refused for that same store.
     assert_that!(again.resumable, eq(false));
     assert_that!(
+        again.follow_up_refused.as_deref(),
+        some(contains_substring("no longer in"))
+    );
+    assert_that!(
         store.follow_up(&started.run_id, "and now?"),
         err(matches_pattern!(RunError::NotResumable(eq(
             &NotResumable::SessionUnavailable {

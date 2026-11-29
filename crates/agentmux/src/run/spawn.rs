@@ -518,43 +518,8 @@ impl RunStore {
             let meta = self.meta(run_id)?;
             let state = run.fold_and_publish(&meta)?.state;
             let session = Self::resumable_session(run_id, &state)?;
-            let mut delegate =
-                self.current_delegate(&meta, state.newest.map(|newest| newest.index))?;
-            // A record from before isolation was pinned could only have run isolated.
-            if delegate.isolation.is_none() {
-                delegate.isolation = Some(Isolation::Isolated);
-            }
-            // Re-read each turn rather than cached at `start`: a follow-up hours later should see
-            // the configuration as it is now, not as it was.
-            let config = crate::config::Config::load(&self.host_env, &meta.cwd)?;
-            if let Some(NamedProvider { id, provider }) = &meta.opencode_provider {
-                let same = config.opencode.providers.get(id).is_some_and(|now| {
-                    now.base_url == provider.base_url && now.api_key_env == provider.api_key_env
-                });
-                if !same {
-                    return Err(NotResumable::OpencodeProviderChanged {
-                        run_id: run_id.clone(),
-                        provider: id.clone(),
-                    }
-                    .into());
-                }
-            }
-            let ran_with = delegate.isolation;
-            let delegate = delegate.with_options(overrides)?.held_to_limits(&config)?;
-            match delegate.permissions {
-                // Isolation decides which home agy runs in, and so where its conversation is kept.
-                Permissions::Agy if delegate.isolation != ran_with => {
-                    return Err(NotResumable::AgyIsolationChange {
-                        run_id: run_id.clone(),
-                    }
-                    .into());
-                }
-                Permissions::Claude(_)
-                | Permissions::Codex(_)
-                | Permissions::Agy
-                | Permissions::Pi
-                | Permissions::Opencode => {}
-            }
+            let delegate = self.current_delegate(&meta, state.newest.map(|newest| newest.index))?;
+            let (delegate, config) = self.prepare_follow_up(&meta, delegate, overrides)?;
             let index = u32::try_from(state.transcript.turns.len()).unwrap_or(u32::MAX);
             let next = NextTurn {
                 delegate: &delegate,
@@ -566,6 +531,55 @@ impl RunStore {
             run.launch_turn(&meta, &next, Resolution::Configured(&config))?;
         }
         self.status(run_id)
+    }
+
+    /// The delegate and configuration a follow-up of `meta`'s consultation launches with, from
+    /// `delegate`, the one its newest turn ran as, and the caller's `overrides`.
+    ///
+    /// These are every refusal a follow-up has before it claims its turn, so `status` asks them
+    /// too and advertises only a follow-up that would be accepted.
+    pub(super) fn prepare_follow_up(
+        &self,
+        meta: &Meta,
+        mut delegate: Delegate,
+        overrides: PermissionOptions,
+    ) -> Result<(Delegate, crate::config::Config), RunError> {
+        // A record from before isolation was pinned could only have run isolated.
+        if delegate.isolation.is_none() {
+            delegate.isolation = Some(Isolation::Isolated);
+        }
+        // Re-read each turn rather than cached at `start`: a follow-up hours later should see the
+        // configuration as it is now, not as it was.
+        let config = crate::config::Config::load(&self.host_env, &meta.cwd)?;
+        if let Some(NamedProvider { id, provider }) = &meta.opencode_provider {
+            let same = config.opencode.providers.get(id).is_some_and(|now| {
+                now.base_url == provider.base_url && now.api_key_env == provider.api_key_env
+            });
+            if !same {
+                return Err(NotResumable::OpencodeProviderChanged {
+                    run_id: meta.run_id.clone(),
+                    provider: id.clone(),
+                }
+                .into());
+            }
+        }
+        let ran_with = delegate.isolation;
+        let delegate = delegate.with_options(overrides)?.held_to_limits(&config)?;
+        match delegate.permissions {
+            // Isolation decides which home agy runs in, and so where its conversation is kept.
+            Permissions::Agy if delegate.isolation != ran_with => {
+                return Err(NotResumable::AgyIsolationChange {
+                    run_id: meta.run_id.clone(),
+                }
+                .into());
+            }
+            Permissions::Claude(_)
+            | Permissions::Codex(_)
+            | Permissions::Agy
+            | Permissions::Pi
+            | Permissions::Opencode => {}
+        }
+        Ok((delegate, config))
     }
 
     /// The delegate a consultation's next turn starts from: the consultation's own, with the
@@ -729,36 +743,34 @@ impl RunStore {
         }
     }
 
-    /// The configuration directory a follow-up of `delegate` would run with, resolved as its
-    /// launch resolves it but without anything the launch does, or `None` when it cannot be.
-    ///
-    /// An isolated agy delegate's is in the home this store keeps for it, named without being
-    /// made.
-    /// pi and opencode keep no store, so theirs is not resolved; nor is a directory whose
-    /// configuration or admission fails, which the follow-up reports itself.
-    pub(super) fn follow_up_config_dir(&self, meta: &Meta, delegate: &Delegate) -> Option<PathBuf> {
-        if let Permissions::Pi | Permissions::Opencode = delegate.permissions {
-            return None;
-        }
-        // A record from before isolation was pinned could only have run isolated, as the
-        // follow-up reads it.
-        let delegate = Delegate {
-            isolation: delegate.isolation.or(Some(Isolation::Isolated)),
-            ..delegate.clone()
-        };
-        let config = crate::config::Config::load(&self.host_env, &meta.cwd).ok()?;
+    /// Why a follow-up of `meta`'s consultation, continuing `session` as `delegate`, the
+    /// delegate its newest turn ran as, would be refused, checked as the follow-up checks it but
+    /// without claiming or launching anything.
+    pub(super) fn refuse_follow_up(
+        &self,
+        meta: &Meta,
+        delegate: Delegate,
+        session: &SessionRef,
+    ) -> Result<(), RunError> {
+        let (delegate, config) =
+            self.prepare_follow_up(meta, delegate, PermissionOptions::default())?;
         let Admitted {
             delegate,
             mut env,
             isolation,
             ..
-        } = delegate
-            .admitted(&meta.env, meta.billing, None, &self.host_env, &config)
-            .ok()?;
+        } = Resolution::Configured(&config).resolve(&delegate, meta, &self.host_env)?;
+        // An isolated agy delegate's directory is in the home this store keeps for it, named
+        // without being made.
         if let Permissions::Agy = delegate.permissions {
-            agy::point_at_home(&mut env, isolation, Some(&self.root)).ok()?;
+            agy::point_at_home(&mut env, isolation, Some(&self.root))?;
         }
-        child_config_dir(delegate.vendor(), &env, &meta.cwd)
+        let config_dir = child_config_dir(delegate.vendor(), &env, &meta.cwd);
+        Ok(Self::refuse_unheld_session(
+            meta,
+            config_dir.as_deref(),
+            session,
+        )?)
     }
 
     /// Refuse a launch for the reasons that belong to this process rather than to any run.
