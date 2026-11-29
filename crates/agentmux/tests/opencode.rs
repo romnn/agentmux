@@ -252,14 +252,13 @@ impl Server {
     }
 }
 
-/// A run store whose one opencode consultation is still running a turn that wrote `capture`, and
-/// that consultation, as a turn the driver is running looks to the store.
-fn running_in_a_store(capture: &str) -> Result<(RunStore, RunId, tempfile::TempDir)> {
+/// A run store whose one opencode consultation runs a turn as `driver` plays it, and that
+/// consultation.
+fn running_in_a_store(
+    driver: agentmux::testing::Script,
+) -> Result<(RunStore, RunId, tempfile::TempDir)> {
     let dir = tempfile::tempdir().or_fail()?;
-    let launcher =
-        std::sync::Arc::new(ScriptedLauncher::new([agentmux::testing::Script::running(
-            capture,
-        )]));
+    let launcher = std::sync::Arc::new(ScriptedLauncher::new([driver]));
     let store = RunStore::open(dir.path(), launcher, std::collections::BTreeMap::new())
         .or_fail()?
         .with_driver("/opt/agentmux");
@@ -451,7 +450,8 @@ async fn a_cancel_interrupts_the_running_question() -> Result<()> {
     );
     expect_that!(driven.captured("agentmux.turn.ended"), is_empty());
 
-    let (store, id, _dir) = running_in_a_store(&driven.capture)?;
+    let (store, id, _dir) =
+        running_in_a_store(agentmux::testing::Script::running(&driven.capture))?;
     let cancelled = store.cancel(&id).await?;
     expect_that!(cancelled.outcome, eq(&Outcome::Cancelled));
     expect_that!(cancelled.resumable, eq(false));
@@ -463,7 +463,9 @@ async fn a_cancel_interrupts_the_running_question() -> Result<()> {
     Ok(())
 }
 
-/// A question that ends on its own while the caller cancels has won the race, and completes.
+/// A question that ends on its own while the caller cancels has won the race, and completes: its
+/// terminal event and the driver's end reach the capture only once the store is stopping the
+/// driver.
 #[gtest]
 #[tokio::test(start_paused = true)]
 async fn a_question_that_ends_before_the_interrupt_completes() -> Result<()> {
@@ -483,7 +485,18 @@ async fn a_question_that_ends_before_the_interrupt_completes() -> Result<()> {
     let driven = run(&plan, script)?;
 
     expect_that!(driven.outcome, eq(&DriverOutcome::TurnEnded));
-    let (store, id, _dir) = running_in_a_store(&driven.capture)?;
+    // Split before the terminal event's line.
+    let at = driven
+        .capture
+        .find("session.execution.succeeded")
+        .or_fail()?;
+    let line_start = driven.capture[..at]
+        .rfind('\n')
+        .map_or(0, |newline| newline + 1);
+    let (running, ended) = driven.capture.split_at(line_start);
+    let (store, id, _dir) = running_in_a_store(agentmux::testing::Script::flushes_when_stopped(
+        running, ended,
+    ))?;
     let cancelled = store.cancel(&id).await?;
     expect_that!(
         cancelled.outcome,
