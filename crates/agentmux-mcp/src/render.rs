@@ -291,11 +291,13 @@ fn status_asked_warning(
     steerable: bool,
     resumable: bool,
 ) -> String {
-    asked_warning(
-        questions,
-        ReplyPath::of(steerable, resumable),
-        QuestionDetail::Summary { replied },
-    )
+    // Once a caller message followed every question, advising a reply would only invite a second.
+    let reply = if replied < questions.len() {
+        ReplyPath::of(steerable, resumable)
+    } else {
+        ReplyPath::Nowhere
+    };
+    asked_warning(questions, reply, QuestionDetail::Summary { replied })
 }
 
 /// How much of each question an `asked:` block shows.

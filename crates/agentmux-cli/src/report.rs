@@ -121,7 +121,7 @@ fn warning_lines(warning: &Warning<'_>) -> Vec<String> {
         } => {
             let mut lines = vec![format!(
                 "  ASKED       {} question(s), each asked without waiting for an answer; agentmux \
-                 does not track replies",
+                 cannot tell whether one was answered",
                 questions.len()
             )];
             lines.extend(

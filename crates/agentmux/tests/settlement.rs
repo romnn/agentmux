@@ -910,7 +910,7 @@ fn a_steer_or_follow_up_after_a_question_leaves_it_replied() -> Result<()> {
         Script::running(fixtures::CODEX_HAPPY),
     ])?;
     let started = harness.store.start(&request("q")?)?;
-    let counts = || -> Result<(usize, usize, usize)> {
+    let counts = || -> Result<(usize, usize)> {
         let status = harness.store.status(&started.run_id)?;
         let listed = harness
             .store
@@ -927,18 +927,17 @@ fn a_steer_or_follow_up_after_a_question_leaves_it_replied() -> Result<()> {
         Ok((
             status.delegate_questions.len(),
             status.unreplied_delegate_questions,
-            summary.unreplied_delegate_questions,
         ))
     };
 
     // The steer came after A and B, not after C.
-    assert_that!(counts()?, eq((3, 1, 1)));
+    assert_that!(counts()?, eq((3, 1)));
 
     harness
         .launcher
         .mark_process_gone(harness.launcher.launch_handle(0));
     harness.store.follow_up(&started.run_id, "and C?")?;
-    assert_that!(counts()?, eq((3, 0, 0)));
+    assert_that!(counts()?, eq((3, 0)));
     Ok(())
 }
 

@@ -545,8 +545,8 @@ pub struct Turn {
     ///
     /// The questions before it count as followed by a caller message; see
     /// [`crate::run::RunStatus::unreplied_delegate_questions`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub questions_before_last_steer: Option<usize>,
+    #[serde(skip)]
+    pub(crate) questions_before_last_steer: Option<usize>,
     /// How the turn ended.
     pub outcome: Outcome,
     /// Event types the parser met but does not model.

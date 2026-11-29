@@ -1049,6 +1049,29 @@ fn a_window_with_room_left_does_not_time_the_retry() -> Result<()> {
     Ok(())
 }
 
+/// Once a steer followed every question, the warning still lists them but advises no reply, which
+/// would only send the answer twice.
+#[gtest]
+fn questions_a_steer_followed_ask_for_no_reply() -> Result<()> {
+    let events = indoc::indoc! {r#"
+        {"type":"thread.started","thread_id":"01a0"}
+        {"type":"turn.started"}
+        {"type":"agentmux.question","id":"call_1","asked_at":"2026-11-05T03:06:13Z","questions":[{"title":"Assume valid namespace names?"}]}
+        {"type":"agentmux.steer","text":"Valid names only."}
+        {"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}
+    "#};
+    let (_store, status, _dir) = consult(events)?;
+
+    let warnings = agentmux_mcp::render::warnings(&status);
+    assert_that!(warnings, contains_substring("turn 1 question 1, asked"));
+    assert_that!(
+        warnings,
+        contains_substring("a steer or follow-up has followed it")
+    );
+    assert_that!(warnings, not(contains_substring("reply with `follow_up`")));
+    Ok(())
+}
+
 /// Questions the delegate asked are said above the transcript, numbered, with their options and
 /// the way to reply, marking those a steer followed, and `list` counts the others, without ever
 /// claiming one was answered.
