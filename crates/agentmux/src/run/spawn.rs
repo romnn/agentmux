@@ -12,6 +12,7 @@ use crate::delegate::{
 };
 use crate::launch::{LaunchInput, LaunchSpec, Liveness};
 use crate::transcript::{Outcome, ResumeAttempt};
+use crate::vendor::agy;
 
 use super::auto_resume::AutoResumePlan;
 use super::error::{NotResumable, RunError};
@@ -690,22 +691,27 @@ impl RunStore {
     /// The configuration directory a follow-up of `delegate` would run with, resolved as its
     /// launch resolves it but without anything the launch does, or `None` when it cannot be.
     ///
-    /// An isolated agy delegate runs in a home its launch makes, and pi keeps no store, so
-    /// neither is resolved; nor is a directory whose configuration or admission fails, which the
-    /// follow-up reports itself.
+    /// An isolated agy delegate's is in the home this store keeps for it, named without being
+    /// made.
+    /// pi keeps no store, so its is not resolved; nor is a directory whose configuration or
+    /// admission fails, which the follow-up reports itself.
     pub(super) fn follow_up_config_dir(&self, meta: &Meta, delegate: &Delegate) -> Option<PathBuf> {
-        match delegate.permissions {
-            Permissions::Agy if !delegate.isolation.is_some_and(Isolation::inherits) => {
-                return None;
-            }
-            Permissions::Pi => return None,
-            Permissions::Claude(_) | Permissions::Codex(_) | Permissions::Agy => {}
+        if let Permissions::Pi = delegate.permissions {
+            return None;
         }
         let config = crate::config::Config::load(&self.host_env, &meta.cwd).ok()?;
-        let admitted = delegate
+        let Admitted {
+            delegate,
+            mut env,
+            isolation,
+            ..
+        } = delegate
             .admitted(&meta.env, meta.billing, &self.host_env, &config)
             .ok()?;
-        child_config_dir(admitted.delegate.vendor(), &admitted.env, &meta.cwd)
+        if let Permissions::Agy = delegate.permissions {
+            agy::point_at_home(&mut env, isolation, Some(&self.root)).ok()?;
+        }
+        child_config_dir(delegate.vendor(), &env, &meta.cwd)
     }
 
     /// Refuse a launch for the reasons that belong to this process rather than to any run.

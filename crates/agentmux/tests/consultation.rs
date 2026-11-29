@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use agentmux::delegate::{
     AccountAlias, AccountChoice, Delegate, Effort, Isolation, ModelId, PermissionOptions,
-    Permissions,
+    Permissions, Vendor,
 };
 use agentmux::launch::Launcher as _;
 use agentmux::run::{
@@ -640,6 +640,9 @@ fn an_agy_follow_up_cannot_change_its_isolation() -> Result<()> {
 
 /// An isolated agy consultation runs every turn in the one home the store keeps for agy, so a
 /// follow-up finds the conversation the first turn saved there.
+///
+/// `status` looks for it in that same home: once the conversation is deleted from it, a follow-up
+/// is neither offered nor launched.
 #[gtest]
 fn an_isolated_agy_consultation_runs_every_turn_in_the_stores_agy_home() -> Result<()> {
     let harness = harness([
@@ -666,6 +669,31 @@ fn an_isolated_agy_consultation_runs_every_turn_in_the_stores_agy_home() -> Resu
         elements_are![some(eq(&home)), some(eq(&home))]
     );
     assert_that!(home.is_dir(), eq(true));
+
+    // The conversation is held there, so another follow-up is offered.
+    let conversations = home.join(".gemini/antigravity-cli/conversations");
+    assert_that!(harness.store.status(&started.run_id)?.resumable, eq(true));
+
+    // Deleted from that home, it is neither offered nor launched.
+    std::fs::remove_file(
+        agentmux::testing::saved_session(
+            Vendor::Agy,
+            &conversations,
+            "e4c7ded7-2bf0-480b-9326-24191d51e4ba",
+        )
+        .or_fail()?,
+    )?;
+    assert_that!(harness.store.status(&started.run_id)?.resumable, eq(false));
+    assert_that!(
+        harness.store.follow_up(&started.run_id, "And now?"),
+        err(matches_pattern!(RunError::NotResumable(eq(
+            &NotResumable::SessionUnavailable {
+                run_id: started.run_id.clone(),
+                store: conversations.clone(),
+            }
+        ))))
+    );
+    assert_that!(harness.launcher.launches().len(), eq(2));
     Ok(())
 }
 
