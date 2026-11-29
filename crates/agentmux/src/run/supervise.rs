@@ -396,7 +396,7 @@ mod tests {
         ExitRecord, InvocationRecord, LaunchMode, ProducerCommand, SupervisorPhase, SupervisorPlan,
         SupervisorRecord, read_json, write_json,
     };
-    use crate::run::{Retention, RunId, RunStore, StartRequest};
+    use crate::run::{NotResumable, Retention, RunError, RunId, RunStore, StartRequest};
     use crate::testing::{Script, ScriptedLauncher};
     use crate::vendor::codex::CodexPermissions;
 
@@ -509,14 +509,25 @@ mod tests {
     /// A driven Codex turn that failed overloaded under a plan an earlier agentmux wrote settles
     /// through `status` and `wait`, which read that plan, and its supervisor resumes the
     /// consultation over the app-server, as the store that wrote the plan drove it.
+    ///
+    /// The supervisor asks again whether codex holds the session as the resume is due, so a
+    /// rollout deleted after the resume was scheduled is not resumed while it is gone.
     #[gtest]
     #[tokio::test]
     async fn an_earlier_plan_settles_and_resumes_over_the_app_server() -> Result<()> {
         let dir = tempfile::tempdir().or_fail()?;
-        let env: BTreeMap<String, String> = [("PATH", "/usr/bin"), ("HOME", "/home/dev")]
-            .into_iter()
-            .map(|(name, value)| (name.to_owned(), value.to_owned()))
-            .collect();
+        let home = tempfile::tempdir().or_fail()?;
+        let day = home.path().join(".codex/sessions/2026/09/07");
+        std::fs::create_dir_all(&day).or_fail()?;
+        let rollout =
+            day.join("rollout-2026-09-07T01-53-34-01a0784a-915b-7d92-a381-b53d765296c4.jsonl");
+        std::fs::write(&rollout, "").or_fail()?;
+        let env: BTreeMap<String, String> = [
+            ("PATH".to_owned(), "/usr/bin".to_owned()),
+            ("HOME".to_owned(), home.path().display().to_string()),
+        ]
+        .into_iter()
+        .collect();
         let launcher = Arc::new(ScriptedLauncher::new([
             Script::running(OVERLOADED),
             Script::running(""),
@@ -582,9 +593,21 @@ mod tests {
             .await?;
         assert_that!(settled.turn_number(), eq(1));
 
-        // The supervisor restores the store from the plan and resumes over the app-server.
+        // The supervisor restores the store from the plan; with the rollout deleted since the
+        // resume was scheduled, it refuses to resume and leaves no turn behind.
         let plan: SupervisorPlan = serde_json::from_str(&plan_text).or_fail()?;
         let resumer = open()?.launching_as(&plan);
+        std::fs::remove_file(&rollout).or_fail()?;
+        assert_that!(
+            resumer.resume_when_due(&plan).await,
+            err(matches_pattern!(RunError::NotResumable(matches_pattern!(
+                NotResumable::SessionUnavailable { .. }
+            ))))
+        );
+        assert_that!(resumer.turn_dir(&run_id, 1).root.exists(), eq(false));
+
+        // With the rollout back, it resumes over the app-server.
+        std::fs::write(&rollout, "").or_fail()?;
         assert_that!(
             resumer.resume_when_due(&plan).await?,
             eq(&super::Resumption::Resumed)

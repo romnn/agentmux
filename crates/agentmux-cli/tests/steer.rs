@@ -96,6 +96,10 @@ fn cli_harness_playing(scenario: Scenario) -> Result<CliTestHarness> {
     let client_messages_path = root.path().join("requests.jsonl");
     let server_env_path = root.path().join("codex-env.txt");
     let command_pids_path = root.path().join("commands.txt");
+    // The rollout of the fake's thread, which a follow-up resumes, where codex keeps it.
+    let day = home.join(".codex/sessions/2026/09/07");
+    std::fs::create_dir_all(&day).or_fail()?;
+    std::fs::write(day.join("rollout-2026-09-07T01-53-34-th-fake.jsonl"), "").or_fail()?;
     configure(
         &home.join(".codex"),
         &Config {

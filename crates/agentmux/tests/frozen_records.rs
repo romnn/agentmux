@@ -37,9 +37,24 @@ impl Machine {
         let home = tempfile::tempdir().or_fail()?;
         let state = tempfile::tempdir().or_fail()?;
         let work = home.path().join("claude-work");
-        std::fs::create_dir(&work).or_fail()?;
         let personal = home.path().join("codex-personal");
-        std::fs::create_dir(&personal).or_fail()?;
+        // The sessions the fixtures announce, saved where each account's CLI keeps them, so
+        // every follow-up finds the session it resumes.
+        let project = work.join("projects/-frozen");
+        std::fs::create_dir_all(&project).or_fail()?;
+        for session in [
+            "85ff2d6a-ec24-47cf-a4f8-486a5bb06814",
+            "850f440b-be0f-411e-aaf3-bc8fdcc6b6b8",
+        ] {
+            std::fs::write(project.join(format!("{session}.jsonl")), "").or_fail()?;
+        }
+        let day = personal.join("sessions/2026/09/07");
+        std::fs::create_dir_all(&day).or_fail()?;
+        std::fs::write(
+            day.join("rollout-2026-09-07T01-53-34-01a0784a-915b-7d92-a381-b53d765296c4.jsonl"),
+            "",
+        )
+        .or_fail()?;
         let config_path = home.path().join("agentmux.toml");
         agentmux::testing::write_config_file(
             &config_path,

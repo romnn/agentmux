@@ -1491,13 +1491,14 @@ impl Delegate {
             env,
             billing,
             isolation,
-        } = self.admitted(plan, host_env, config)?;
+        } = self.admitted(plan.extra_env, plan.billing, host_env, config)?;
         delegate.native(plan, isolation, env, billing, None)
     }
 
     /// This delegate, held to the machine file's limits, with the environment, the pricing and the
-    /// isolation a launch of it starts from: its identity's layers and its request's, and nothing
-    /// its vendor sets.
+    /// isolation a launch of it starts from: its identity's layers and its request's environment,
+    /// `extra_env`, on the pricing `billing` the consultation is pinned to, and nothing its vendor
+    /// sets.
     ///
     /// # Errors
     ///
@@ -1505,7 +1506,8 @@ impl Delegate {
     /// request's environment.
     pub(crate) fn admitted(
         &self,
-        plan: &TurnPlan<'_>,
+        extra_env: &BTreeMap<String, String>,
+        billing: Option<Billing>,
         host_env: &BTreeMap<String, String>,
         config: &Config,
     ) -> Result<Admitted, DelegateError> {
@@ -1513,7 +1515,7 @@ impl Delegate {
             mut env,
             policy,
             billing,
-        } = resolve_identity(self.vendor(), &self.account, config, host_env, plan.billing)?;
+        } = resolve_identity(self.vendor(), &self.account, config, host_env, billing)?;
         // Held here, the one step every launch a caller asks for goes through, so no turn runs
         // past a limit the owner set, however it was reached; an automatic resume continues a
         // turn that was held here, in the environment built here.
@@ -1530,7 +1532,7 @@ impl Delegate {
             )
             .map(String::as_str)
             .collect();
-        apply_request_env(&mut env, plan.extra_env, &allowed, billing)?;
+        apply_request_env(&mut env, extra_env, &allowed, billing)?;
         Ok(Admitted {
             isolation: delegate.resolved_isolation(config),
             delegate,

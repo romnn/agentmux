@@ -327,8 +327,9 @@ impl RunStore {
         if state.newest.map(|newest| newest.index) != Some(plan.turn_index) {
             return Ok(Resumption::Superseded);
         }
-        let store = self.auto_resume_session_store(&meta, plan.turn_index)?;
-        let session = Self::resumable_session(&meta, &state, store.as_deref())?;
+        // The launch asks whether the vendor still holds the session, of the store this turn's
+        // environment resolves.
+        let session = Self::resumable_session(&plan.run_id, &state)?;
         let mut delegate = self.current_delegate(&meta, Some(plan.turn_index))?;
         if delegate.isolation.is_none() {
             delegate.isolation = Some(Isolation::Isolated);
@@ -349,23 +350,6 @@ impl RunStore {
             }),
         )?;
         Ok(Resumption::Resumed)
-    }
-
-    /// The session store an automatic resume of the turn at `turn_index` would resume from: the
-    /// one that turn's delegate ran with, because the resume runs in that turn's environment.
-    ///
-    /// Read from the turn's record rather than resolved by whoever asks, so the decision to
-    /// schedule a resume does not depend on which process settles the turn.
-    fn auto_resume_session_store(
-        &self,
-        meta: &Meta,
-        turn_index: u32,
-    ) -> Result<Option<PathBuf>, RunError> {
-        let record =
-            read_json::<InvocationRecord>(&self.turn_dir(&meta.run_id, turn_index).invocation())?;
-        Ok(record
-            .and_then(|record| record.config_dir)
-            .and_then(|config_dir| meta.delegate.vendor().session_store(&config_dir)))
     }
 }
 
@@ -409,7 +393,9 @@ impl LockedRun<'_> {
         else {
             return Ok(());
         };
-        let before = read_json::<InvocationRecord>(&dir.invocation())?
+        let record = read_json::<InvocationRecord>(&dir.invocation())?;
+        let before = record
+            .as_ref()
             .and_then(|record| record.auto_resume)
             .map_or(0, |resume| resume.attempt);
         let attempt = before.saturating_add(1);
@@ -423,11 +409,16 @@ impl LockedRun<'_> {
         let supervised = read_json::<SupervisorRecord>(&dir.supervisor())?.is_some_and(|record| {
             is_this_process(record.launched) || !self.store.child_has_gone(record.launched)
         });
-        if !supervised {
-            return Ok(());
-        }
-        let store = self.store.auto_resume_session_store(meta, turn_index)?;
-        if RunStore::resumable_session(meta, state, store.as_deref()).is_err() {
+        // The store asked is the one this turn ran with, which is where its resume, run in this
+        // turn's environment, looks; read from its record, so the decision does not depend on
+        // which process settles the turn.
+        let config_dir = record.and_then(|record| record.config_dir);
+        let resumable = RunStore::resumable_session(&self.run_id, state)
+            .and_then(|session| {
+                RunStore::refuse_unheld_session(meta, config_dir.as_deref(), &session)
+            })
+            .is_ok();
+        if !supervised || !resumable {
             return Ok(());
         }
         let delay = TimeDelta::from_std(plan.policy.delay_before(attempt)).unwrap_or_default();

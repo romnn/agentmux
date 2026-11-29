@@ -1706,7 +1706,7 @@ fn an_inheriting_account_is_recorded_and_stays_recorded() -> Result<()> {
     let home = tempfile::tempdir().or_fail()?;
     let config_path = home.path().join("agentmux.toml");
     let account_dir = home.path().join(".claude-personal");
-    std::fs::create_dir_all(&account_dir).or_fail()?;
+    save_claude_session(&account_dir)?;
     let write_config = |inherit: bool| -> Result<()> {
         agentmux::testing::write_config_file(
             &config_path,
@@ -1890,6 +1890,8 @@ fn a_consultation_on_the_cli_login_stays_there_when_a_default_appears() -> Resul
 ///
 /// Re-deriving the directory from the account would ignore what the request's environment did
 /// to it, search the account's own home, find nothing, and cache that.
+/// A follow-up is judged by the same directory: offered while the rollout is there, refused once
+/// it is gone, whatever the account's own home holds.
 #[gtest]
 fn a_rollout_is_found_where_the_requests_environment_sent_the_child() -> Result<()> {
     let home = tempfile::tempdir().or_fail()?;
@@ -1898,11 +1900,15 @@ fn a_rollout_is_found_where_the_requests_environment_sent_the_child() -> Result<
         &config_path,
         "[launch]\nrequest_env = [\"CODEX_HOME\"]\n",
     )?;
+    // The account's own store, which holds nothing of this consultation.
+    std::fs::create_dir_all(home.path().join(".codex/sessions"))?;
     let codex_home = home.path().join("elsewhere");
     let day = codex_home.join("sessions/2026/09/07");
     std::fs::create_dir_all(&day)?;
+    let rollout =
+        day.join("rollout-2026-09-07T01-53-34-01a0784a-915b-7d92-a381-b53d765296c4.jsonl");
     std::fs::write(
-        day.join("rollout-2026-09-07T01-53-34-01a0784a-915b-7d92-a381-b53d765296c4.jsonl"),
+        &rollout,
         indoc::indoc! {r#"
             {"type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":53.0,"window_minutes":10080,"resets_at":1789303382}}}}
         "#},
@@ -1937,11 +1943,24 @@ fn a_rollout_is_found_where_the_requests_environment_sent_the_child() -> Result<
     assert_that!(window.window.as_deref(), some(eq("codex")));
     assert_that!(window.used_percent, some(eq(53.0)));
     assert_that!(window.exhausted, eq(false));
+    // The session is held where the follow-up's child will look, so a follow-up is offered.
+    assert_that!(status.resumable, eq(true));
 
     // It was cached as it was found: with the rollout gone, the next read still has it.
-    std::fs::remove_dir_all(&codex_home)?;
+    std::fs::remove_file(&rollout)?;
     let again = store.status(&started.run_id).or_fail()?;
     assert_that!(again.usage_window, some(eq(&window)));
+    // And the follow-up is neither offered nor launched, refused for that same store.
+    assert_that!(again.resumable, eq(false));
+    assert_that!(
+        store.follow_up(&started.run_id, "and now?"),
+        err(matches_pattern!(RunError::NotResumable(eq(
+            &NotResumable::SessionUnavailable {
+                run_id: started.run_id.clone(),
+                store: codex_home.join("sessions"),
+            }
+        ))))
+    );
     Ok(())
 }
 
@@ -2536,10 +2555,10 @@ fn a_failure_whose_detail_quotes_stderr_does_not_repeat_it() -> Result<()> {
 }
 
 /// A store whose home is `home`, ready to launch one happy Claude consultation.
-/// Save the session [`fixtures::CLAUDE_HAPPY`] announces under `home`, where Claude keeps it, and
-/// return its transcript.
-fn save_claude_session(home: &Path) -> Result<PathBuf> {
-    let project = home.join(".claude/projects/-work-project");
+/// Save the session [`fixtures::CLAUDE_HAPPY`] announces in Claude's configuration directory
+/// `config_dir`, where Claude keeps it, and return its transcript.
+fn save_claude_session(config_dir: &Path) -> Result<PathBuf> {
+    let project = config_dir.join("projects/-work-project");
     std::fs::create_dir_all(&project)?;
     let transcript = project.join("85ff2d6a-ec24-47cf-a4f8-486a5bb06814.jsonl");
     std::fs::write(&transcript, "")?;
@@ -2617,7 +2636,7 @@ fn a_follow_up_launched_from_a_confined_shell_is_caught_too() -> Result<()> {
 
     let home = tempfile::tempdir().or_fail()?;
     let projects = home.path().join(".claude/projects");
-    save_claude_session(home.path())?;
+    save_claude_session(&home.path().join(".claude"))?;
     let dir = tempfile::tempdir().or_fail()?;
     let mut host = env();
     host.insert(
@@ -2709,7 +2728,7 @@ fn a_missing_configuration_directory_raises_nothing() -> Result<()> {
 fn a_session_store_agentmux_can_write_raises_nothing_and_keeps_nothing() -> Result<()> {
     let home = tempfile::tempdir().or_fail()?;
     let projects = home.path().join(".claude/projects");
-    save_claude_session(home.path())?;
+    save_claude_session(&home.path().join(".claude"))?;
     let harness = store_with_home(home.path())?;
 
     let started = harness.store.start(&request(claude()?, "q"))?;
@@ -2730,7 +2749,7 @@ fn a_session_store_agentmux_can_write_raises_nothing_and_keeps_nothing() -> Resu
 #[gtest]
 fn a_session_its_vendor_no_longer_holds_is_not_followed_up() -> Result<()> {
     let home = tempfile::tempdir().or_fail()?;
-    let transcript = save_claude_session(home.path())?;
+    let transcript = save_claude_session(&home.path().join(".claude"))?;
     let harness = store_with_home(home.path())?;
 
     // Saved where Claude keeps it, the session is offered for a follow-up.
