@@ -131,8 +131,8 @@ impl Default for DriverTimeouts {
 pub enum DriverOutcome {
     /// The turn closed and the capture ends in the terminal event that says how.
     TurnEnded,
-    /// The caller cancelled the turn; the capture carries no terminal event, so the store's own
-    /// record of the cancellation decides it.
+    /// The caller cancelled the turn, which the store's own record of the cancellation decides,
+    /// whatever the capture ends in.
     Cancelled,
     /// The turn never reached an end the capture could record: the server could not be started,
     /// refused to set the turn up, went away part-way through, or the capture could not be

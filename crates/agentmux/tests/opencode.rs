@@ -9,8 +9,9 @@
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agentmux::delegate::{Billing, Effort, ModelId, SessionRef};
@@ -99,7 +100,7 @@ fn id_of(request: &Request) -> Value {
 }
 
 /// opencode 2.4.1 with one model, `ollama/qwen`, whose one variant is `high`, which starts the
-/// question it is sent; every other request goes to `rest`.
+/// question it is sent and takes it; every other request goes to `rest`.
 fn set_up_then(
     mut rest: impl FnMut(&Request, &Sender<Value>) -> (u16, Value) + Send + 'static,
 ) -> Script {
@@ -115,6 +116,10 @@ fn set_up_then(
             (200, json!({"data": {"id": SESSION}}))
         } else if request.is("POST", &prompt) && request.body.get("delivery").is_none() {
             let _ = events.send(event("session.execution.started", &json!({})));
+            let _ = events.send(event(
+                "session.inbox.delivered",
+                &json!({"inboxID": id_of(request)}),
+            ));
             (200, json!({"data": {"id": id_of(request)}}))
         } else {
             rest(request, events)
@@ -124,25 +129,47 @@ fn set_up_then(
 
 /// Serve `script` on loopback and run the driver against it with short deadlines, as the
 /// `opencode-serve` subcommand would.
+///
+/// The server stops once the driver has: it ends its event stream, takes one more connection to
+/// see that it is done, and is joined with every connection it answered.
 fn run(plan: &OpencodePlan, script: Script) -> Result<DriverRun> {
     let listener = TcpListener::bind("127.0.0.1:0").or_fail()?;
     let port = listener.local_addr().or_fail()?.port();
     let (received, requests) = channel();
     let (events, stream) = channel();
-    let server = Server {
-        script: Arc::new(Mutex::new(script)),
-        events,
-        stream: Arc::new(Mutex::new(Some(stream))),
+    let server = &Server {
+        script: Mutex::new(script),
+        events: events.clone(),
+        stream: Mutex::new(Some(stream)),
         received,
     };
-    std::thread::spawn(move || {
-        for connection in listener.incoming() {
-            let Ok(connection) = connection else { return };
-            let server = server.clone();
-            std::thread::spawn(move || server.answer(connection));
-        }
-    });
+    let done = &AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            for connection in listener.incoming() {
+                let Ok(connection) = connection else { return };
+                if done.load(Ordering::SeqCst) {
+                    return;
+                }
+                scope.spawn(move || server.answer(connection));
+            }
+        });
+        let driven = drive(plan, port);
+        done.store(true, Ordering::SeqCst);
+        let _ = events.send(Value::Null);
+        let _ = TcpStream::connect(("127.0.0.1", port));
+        driven
+    })
+    .map(|(outcome, capture)| DriverRun {
+        outcome,
+        capture,
+        requests: requests.try_iter().collect(),
+    })
+}
 
+/// Run the driver against the scripted server on `port`, returning how the turn ended and its
+/// capture.
+fn drive(plan: &OpencodePlan, port: u16) -> Result<(DriverOutcome, String)> {
     let (from_server, mut announce) = std::io::pipe().or_fail()?;
     writeln!(announce, r#"{{"url":"http://127.0.0.1:{port}"}}"#).or_fail()?;
     let mut capture = Vec::new();
@@ -159,20 +186,15 @@ fn run(plan: &OpencodePlan, script: Script) -> Result<DriverRun> {
             steer_settlement: Duration::from_millis(300),
         },
     );
-    Ok(DriverRun {
-        outcome,
-        capture: String::from_utf8(capture).or_fail()?,
-        requests: requests.try_iter().collect(),
-    })
+    Ok((outcome, String::from_utf8(capture).or_fail()?))
 }
 
 /// The scripted server's state, shared by the thread of each connection.
-#[derive(Clone)]
 struct Server {
-    script: Arc<Mutex<Script>>,
+    script: Mutex<Script>,
     events: Sender<Value>,
     /// The event stream's events, which the one connection that subscribes takes.
-    stream: Arc<Mutex<Option<Receiver<Value>>>>,
+    stream: Mutex<Option<Receiver<Value>>>,
     received: Sender<Request>,
 }
 
@@ -315,20 +337,24 @@ fn a_steer_the_turn_ends_without_is_rejected() -> Result<()> {
     Ok(())
 }
 
-/// A cancellation seen before the question is sent stops the setup: no prompt reaches opencode,
-/// and the turn ends cancelled.
+/// A cancellation seen during the setup stops it at the next request: a follow-up that reads its
+/// inbox as the caller cancels deletes nothing, sends no question, and ends cancelled.
 #[gtest]
-fn a_cancel_before_the_prompt_sends_nothing_more() -> Result<()> {
+fn a_cancel_during_the_setup_sends_nothing_more() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
-    let plan = plan(dir.path())?;
+    let mut plan = plan(dir.path())?;
+    plan.session.continues = true;
     let marker = dir.path().join("cancelling");
-    let mut script = set_up_then(|_, _| (404, Value::Null));
-    let script: Script = Box::new(move |request, events| {
-        // The caller cancels while the session is created.
-        if request.is("POST", "/api/session") {
-            let _ = std::fs::write(&marker, "");
+    let inbox = format!("/api/session/{SESSION}/inbox");
+    let script = set_up_then({
+        let inbox = inbox.clone();
+        move |request, _| {
+            if request.is("GET", &inbox) {
+                let _ = std::fs::write(&marker, "");
+                return (200, json!({"data": [{"id": "msg_agentmux_old"}]}));
+            }
+            (204, Value::Null)
         }
-        script(request, events)
     });
 
     let driven = run(&plan, script)?;
@@ -336,13 +362,13 @@ fn a_cancel_before_the_prompt_sends_nothing_more() -> Result<()> {
     expect_that!(driven.outcome, eq(&DriverOutcome::Cancelled));
     expect_that!(
         driven.calls().last().map(String::as_str),
-        some(eq("POST /api/session"))
+        some(eq(format!("GET {inbox}").as_str()))
     );
     Ok(())
 }
 
 /// A cancellation once the question runs interrupts it, and the interruption ends the turn as the
-/// store records a cancellation, so the capture has no terminal event.
+/// store records a cancellation; the capture keeps the interruption opencode reported.
 #[gtest]
 fn a_cancel_interrupts_the_running_question() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
@@ -373,14 +399,20 @@ fn a_cancel_interrupts_the_running_question() -> Result<()> {
         driven.calls().last().map(String::as_str),
         some(eq(format!("POST /api/session/{SESSION}/interrupt").as_str()))
     );
-    expect_that!(driven.captured("session.execution.interrupted"), is_empty());
+    expect_that!(
+        driven.captured("session.execution.interrupted"),
+        elements_are![eq(&event(
+            "session.execution.interrupted",
+            &json!({"reason": "user"})
+        ))]
+    );
     Ok(())
 }
 
-/// A cancellation before opencode starts the question sends nothing, because there is nothing to
-/// interrupt yet; with no start within the grace, the turn ends cancelled.
+/// A cancellation before opencode takes the question sends nothing, because there is nothing to
+/// interrupt yet; with the question not taken within the grace, the turn ends cancelled.
 #[gtest]
-fn no_interrupt_is_sent_before_the_question_starts() -> Result<()> {
+fn no_interrupt_is_sent_before_opencode_takes_the_question() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
     let plan = plan(dir.path())?;
     let marker = dir.path().join("cancelling");
@@ -400,6 +432,57 @@ fn no_interrupt_is_sent_before_the_question_starts() -> Result<()> {
         driven.calls().last().map(String::as_str),
         some(eq(format!("POST /api/session/{SESSION}/prompt").as_str()))
     );
+    Ok(())
+}
+
+/// A run of the session that ends before opencode took the question was not the question's, so it
+/// fails the turn rather than completing it.
+#[gtest]
+fn a_terminal_before_the_question_is_taken_does_not_complete_the_turn() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let mut set_up = set_up_then(|_, _| (404, Value::Null));
+    let script: Script = Box::new(move |request, events| {
+        if request.is("POST", &format!("/api/session/{SESSION}/prompt")) {
+            let _ = events.send(event("session.execution.started", &json!({})));
+            let _ = events.send(event("session.execution.succeeded", &json!({})));
+            return (200, json!({"data": {"id": id_of(request)}}));
+        }
+        set_up(request, events)
+    });
+
+    let driven = run(&plan, script)?;
+
+    expect_that!(
+        driven.outcome,
+        matches_pattern!(DriverOutcome::Failed(contains_substring(
+            "before it took the question"
+        )))
+    );
+    Ok(())
+}
+
+/// A question whose request times out may still have reached opencode, so the driver follows the
+/// event stream, which says it was taken and ran to its end.
+#[gtest]
+fn a_question_whose_request_times_out_is_followed() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let mut set_up = set_up_then(|_, _| (404, Value::Null));
+    let script: Script = Box::new(move |request, events| {
+        let answer = set_up(request, events);
+        if request.path.ends_with("/prompt") {
+            let _ = events.send(event("session.execution.succeeded", &json!({})));
+            // Longer than the test's setup deadline, which bounds the request.
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        answer
+    });
+
+    let driven = run(&plan, script)?;
+
+    expect_that!(driven.outcome, eq(&DriverOutcome::TurnEnded));
+    expect_that!(driven.captured("session.execution.succeeded"), len(eq(1)));
     Ok(())
 }
 
@@ -459,12 +542,12 @@ fn a_model_or_variant_opencode_lacks_fails_the_setup() -> Result<()> {
     Ok(())
 }
 
-/// Only opencode 2.4.1 and later 2.x releases are driven: an earlier 2.x and a 3.x are both
-/// refused, naming the release.
+/// Only opencode 2.4.1 and later 2.x releases are driven: an earlier 2.x, a prerelease of the
+/// audited one and a 3.x are all refused, naming the release.
 #[gtest]
 fn a_release_outside_the_audited_line_is_refused() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
-    for version in ["2.3.9", "3.0.0"] {
+    for version in ["2.3.9", "2.4.1-beta.1", "3.0.0"] {
         let mut set_up = set_up_then(|_, _| (404, Value::Null));
         let script: Script = Box::new(move |request, events| {
             if request.is("GET", "/api/info") {

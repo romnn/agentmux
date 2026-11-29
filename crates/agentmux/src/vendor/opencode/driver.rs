@@ -14,7 +14,8 @@
 //!   POST /api/session, or GET a follow-up's ->  the session agentmux named
 //!   DELETE the follow-up's parked steers   ->
 //!   POST …/prompt (the question)           ->
-//!                                          <-  session.execution.started: steering opens
+//!                                          <-  session.inbox.delivered: the question was taken,
+//!                                              and steering opens
 //!   POST …/prompt, delivery "steer"        ->
 //!                                          <-  session.inbox.delivered: that steer was taken
 //!   POST …/interrupt (when `cancelling`)   ->
@@ -253,7 +254,7 @@ pub fn drive_with(
     timeouts: DriverTimeouts,
 ) -> DriverOutcome {
     let (announce, announced) = channel();
-    std::thread::spawn(move || read_announcements(from_server, &announce));
+    std::thread::spawn(move || read_announcement(from_server, &announce));
     let credentials =
         base64::engine::general_purpose::STANDARD.encode(format!("opencode:{password}"));
     let agent = ureq::Agent::config_builder()
@@ -272,33 +273,34 @@ pub fn drive_with(
         agent,
         authorization: format!("Basic {credentials}"),
         base_url: String::new(),
-        setup_deadline: Instant::now() + timeouts.setup_response,
-        cancellation_observed_at: None,
-        started: false,
+        deadline: Some(Instant::now() + timeouts.setup_response),
+        cancelled: false,
+        question_id: message_id(),
+        prompted: false,
+        delivered: false,
         ended: false,
         steers: Vec::new(),
     };
-    let outcome = match driver.set_up(&announced) {
-        Ok(feed) => match driver.prompt(question) {
-            Ok(()) => driver.follow(&feed).unwrap_or_else(DriverOutcome::Failed),
-            Err(SetupExit::Cancelled) => DriverOutcome::Cancelled,
-            Err(SetupExit::Failed(reason)) => DriverOutcome::Failed(reason),
-        },
-        Err(SetupExit::Cancelled) => DriverOutcome::Cancelled,
-        Err(SetupExit::Failed(reason)) => DriverOutcome::Failed(reason),
+    let outcome = match driver
+        .set_up(&announced)
+        .and_then(|feed| driver.follow(&feed, question))
+    {
+        Ok(outcome) => outcome,
+        Err(Stop::Cancelled) => DriverOutcome::Cancelled,
+        Err(Stop::Failed(reason)) => DriverOutcome::Failed(reason),
     };
     driver.answer_unsettled_steers();
     outcome
 }
 
-/// Hand opencode's first line, the address it announces, to the driver, and drain the rest so
+/// Hand opencode's first line, the address it announces, to the driver, and discard the rest so
 /// opencode never blocks on a full pipe.
-fn read_announcements(from_server: impl BufRead, announce: &Sender<String>) {
-    for line in from_server.lines() {
-        let Ok(line) = line else { return };
-        // Only the first line is read, and the rest wait unread until the turn is over.
-        let _ = announce.send(line);
+fn read_announcement(mut from_server: impl BufRead, announce: &Sender<String>) {
+    let mut line = String::new();
+    if from_server.read_line(&mut line).is_ok_and(|read| read > 0) {
+        let _ = announce.send(line.trim_end().to_owned());
     }
+    let _ = std::io::copy(&mut from_server, &mut std::io::sink());
 }
 
 /// What the event stream hands over.
@@ -347,12 +349,18 @@ fn read_feed(agent: &ureq::Agent, request: ureq::http::Request<()>, feed: &Sende
     let _ = feed.send(Feed::Lost(String::new()));
 }
 
-/// Why a turn stopped before its question was sent.
-enum SetupExit {
-    /// The caller cancelled.
+/// Why a turn stopped before its terminal event.
+enum Stop {
+    /// The caller cancelled before the question was sent.
     Cancelled,
     /// opencode refused, went away, or the capture could not be written.
     Failed(String),
+}
+
+impl From<String> for Stop {
+    fn from(reason: String) -> Self {
+        Self::Failed(reason)
+    }
 }
 
 /// One answer of opencode's.
@@ -377,12 +385,19 @@ struct TurnDriver<'a> {
     authorization: String,
     /// The origin opencode announced.
     base_url: String,
-    /// When everything before the question must be done.
-    setup_deadline: Instant,
-    /// When the driver first saw the caller's cancellation.
-    cancellation_observed_at: Option<Instant>,
-    /// Whether opencode started executing the question, which is when it takes a steer.
-    started: bool,
+    /// When the step under way must be done: the setup, opencode taking the question, or the
+    /// cancellation's grace; nothing bounds a question opencode took.
+    deadline: Option<Instant>,
+    /// Whether the driver has seen the caller's cancellation.
+    cancelled: bool,
+    /// The question's message id, which `session.inbox.delivered` names once opencode takes it.
+    question_id: String,
+    /// Whether the question was sent, after which a cancellation interrupts it rather than stopping
+    /// the setup.
+    prompted: bool,
+    /// Whether opencode took the question, which opens steering and gives an interrupt something
+    /// to stop.
+    delivered: bool,
     /// Whether the session's terminal event arrived.
     ended: bool,
     steers: Vec<IssuedSteer>,
@@ -396,45 +411,53 @@ impl TurnDriver<'_> {
             .map_err(|err| format!("cannot write the event capture: {err}"))
     }
 
-    /// Whether the caller has cancelled, remembering when the driver first saw it.
+    /// Whether the caller has cancelled.
+    ///
+    /// Once the driver sees it, the cancellation's grace is the deadline of whatever is under way.
     fn notice_cancellation(&mut self) -> bool {
-        if self.cancellation_observed_at.is_none() && self.plan.turn().cancelling().exists() {
-            self.cancellation_observed_at = Some(Instant::now());
+        if !self.cancelled && self.plan.turn().cancelling().exists() {
+            self.cancelled = true;
+            self.deadline = Some(Instant::now() + self.timeouts.interrupt_completion);
         }
-        self.cancellation_observed_at.is_some()
+        self.cancelled
     }
 
-    /// Whether the cancellation's grace is over.
-    fn cancellation_grace_over(&self) -> bool {
-        self.cancellation_observed_at
-            .is_some_and(|at| at.elapsed() >= self.timeouts.interrupt_completion)
+    fn deadline_passed(&self) -> bool {
+        self.deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
     }
 
     /// Send opencode `method` on `path`, with `body` as JSON when there is one.
-    fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Reply, String> {
-        // Bounded by the cancellation's grace once there is one, so no request outlasts it.
-        let timeout = match self.cancellation_observed_at {
-            Some(at) => (at + self.timeouts.interrupt_completion)
+    ///
+    /// Nothing is sent once the caller has cancelled before the question went, and no request
+    /// outlasts the deadline of the step under way.
+    fn request(&mut self, method: &str, path: &str, body: Option<&Value>) -> Result<Reply, Stop> {
+        if self.notice_cancellation() && !self.prompted {
+            return Err(Stop::Cancelled);
+        }
+        let timeout = self.deadline.map_or(REQUEST_TIMEOUT, |deadline| {
+            deadline
                 .saturating_duration_since(Instant::now())
-                .min(REQUEST_TIMEOUT),
-            None => REQUEST_TIMEOUT,
-        };
-        let builder = ureq::http::Request::builder()
+                .min(REQUEST_TIMEOUT)
+        });
+        let failed =
+            |err: &dyn std::fmt::Display| format!("opencode's `{method} {path}` failed: {err}");
+        let mut builder = ureq::http::Request::builder()
             .method(method)
             .uri(format!("{}{path}", self.base_url))
             .header("authorization", &self.authorization);
-        let failed =
-            |err: &dyn std::fmt::Display| format!("opencode's `{method} {path}` failed: {err}");
-        let sent = match body {
-            Some(body) => builder
-                .header("content-type", "application/json")
-                .body(body.to_string())
-                .map(|request| self.run(request, timeout)),
-            None => builder.body(()).map(|request| self.run(request, timeout)),
-        };
-        let mut response = sent
-            .map_err(|err| failed(&err))?
+        if body.is_some() {
+            builder = builder.header("content-type", "application/json");
+        }
+        let request = builder
+            .body(body.map(Value::to_string).unwrap_or_default())
             .map_err(|err| failed(&err))?;
+        let request = self
+            .agent
+            .configure_request(request)
+            .timeout_global(Some(timeout))
+            .build();
+        let mut response = self.agent.run(request).map_err(|err| failed(&err))?;
         let text = response
             .body_mut()
             .read_to_string()
@@ -445,55 +468,44 @@ impl TurnDriver<'_> {
         })
     }
 
-    fn run<S: ureq::AsSendBody>(
-        &self,
-        request: ureq::http::Request<S>,
-        timeout: Duration,
-    ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
-        let request = self
-            .agent
-            .configure_request(request)
-            .timeout_global(Some(timeout))
-            .build();
-        self.agent.run(request)
-    }
-
     /// [`Self::request`] for a step opencode must take, which fails the turn unless it answered
     /// `ok`.
     fn expect(
-        &self,
+        &mut self,
         method: &str,
         path: &str,
         body: Option<&Value>,
         ok: u16,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, Stop> {
         let Reply { status, body } = self.request(method, path, body)?;
         if status != ok {
-            return Err(format!(
+            return Err(Stop::Failed(format!(
                 "opencode answered `{method} {path}` with {status}: {body}"
-            ));
+            )));
         }
         Ok(body)
     }
 
     /// Try `attempt` until it yields, the setup deadline passes, which yields `None`, or the
     /// caller cancels.
+    ///
+    /// An attempt the deadline cut short is one more that found nothing.
     fn poll<T>(
         &mut self,
-        mut attempt: impl FnMut(&mut Self) -> Result<Option<T>, String>,
-    ) -> Result<Option<T>, SetupExit> {
+        mut attempt: impl FnMut(&mut Self) -> Result<Option<T>, Stop>,
+    ) -> Result<Option<T>, Stop> {
         loop {
             if self.notice_cancellation() {
-                return Err(SetupExit::Cancelled);
+                return Err(Stop::Cancelled);
             }
-            if let Some(found) = attempt(self).map_err(SetupExit::Failed)? {
-                return Ok(Some(found));
-            }
-            if Instant::now() >= self.setup_deadline {
-                return Ok(None);
+            match attempt(self) {
+                Ok(Some(found)) => return Ok(Some(found)),
+                Err(Stop::Failed(_)) | Ok(None) if self.deadline_passed() => return Ok(None),
+                Err(stop) => return Err(stop),
+                Ok(None) => {}
             }
             if (self.server_exited)() {
-                return Err(SetupExit::Failed(
+                return Err(Stop::Failed(
                     "opencode exited before the turn started".to_owned(),
                 ));
             }
@@ -505,22 +517,21 @@ impl TurnDriver<'_> {
     /// session, all within the setup deadline.
     ///
     /// Returns the event stream.
-    fn set_up(&mut self, announced: &Receiver<String>) -> Result<Receiver<Feed>, SetupExit> {
+    fn set_up(&mut self, announced: &Receiver<String>) -> Result<Receiver<Feed>, Stop> {
         let setup_response = self.timeouts.setup_response;
-        let deadline = |what: &str| {
-            SetupExit::Failed(format!("opencode did not {what} within {setup_response:?}"))
-        };
+        let deadline =
+            |what: &str| Stop::Failed(format!("opencode did not {what} within {setup_response:?}"));
         let url = self
             .poll(|_| match announced.try_recv() {
                 Ok(line) => Ok(Some(line)),
                 Err(TryRecvError::Empty) => Ok(None),
-                Err(TryRecvError::Disconnected) => {
-                    Err("opencode exited before it announced its address".to_owned())
-                }
+                Err(TryRecvError::Disconnected) => Err(Stop::Failed(
+                    "opencode exited before it announced its address".to_owned(),
+                )),
             })?
             .ok_or_else(|| deadline("announce its address"))?;
         self.base_url = loopback_origin(&url).ok_or_else(|| {
-            SetupExit::Failed(format!(
+            Stop::Failed(format!(
                 "opencode announced `{url}`, which is no loopback HTTP origin"
             ))
         })?;
@@ -532,16 +543,16 @@ impl TurnDriver<'_> {
                 match status {
                     200 => Ok(Some(text(&body, "version").to_owned())),
                     503 => Ok(None),
-                    _ => Err(format!(
+                    _ => Err(Stop::Failed(format!(
                         "opencode answered `GET /api/info` with {status}: {body}"
-                    )),
+                    ))),
                 }
             })?
             .ok_or_else(|| deadline("come up"))?;
         if !supported_release(&version) {
-            return Err(SetupExit::Failed(format!(
+            return Err(Stop::Failed(format!(
                 "opencode {version} is not a release agentmux drives: it needs 2.4.1 or a later \
-                 2.x"
+                 2.x release"
             )));
         }
 
@@ -551,34 +562,33 @@ impl TurnDriver<'_> {
             .header("authorization", &self.authorization)
             .header("accept", "text/event-stream")
             .body(())
-            .map_err(|err| SetupExit::Failed(err.to_string()))?;
+            .map_err(|err| Stop::Failed(err.to_string()))?;
         let agent = self.agent.clone();
         std::thread::spawn(move || read_feed(&agent, events, &feed_sender));
         self.poll(|_| match feed.try_recv() {
             Ok(Feed::Event(data)) => Ok((event_type(&data) == "server.connected").then_some(())),
-            Ok(Feed::Lost(why)) => Err(format!("opencode's event stream ended at once{why}")),
+            Ok(Feed::Lost(why)) => Err(Stop::Failed(format!(
+                "opencode's event stream ended at once{why}"
+            ))),
             Err(TryRecvError::Empty) => Ok(None),
-            Err(TryRecvError::Disconnected) => {
-                Err("opencode's event stream ended at once".to_owned())
-            }
+            Err(TryRecvError::Disconnected) => Err(Stop::Failed(
+                "opencode's event stream ended at once".to_owned(),
+            )),
         })?
         .ok_or_else(|| deadline("open its event stream"))?;
 
         // The catalog fills in while opencode's provider plugins settle.
         let wanted = self.plan.model.as_str();
-        let mut offered: Vec<String> = Vec::new();
+        let mut catalog = Value::Null;
         let model = self.poll(|driver| {
-            let models = driver.expect("GET", "/api/model", None, 200)?;
-            let models = models
-                .get("data")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            offered = models.iter().map(model_name).collect();
-            Ok(models.into_iter().find(|model| model_name(model) == wanted))
+            catalog = driver.expect("GET", "/api/model", None, 200)?;
+            Ok(models(&catalog)
+                .find(|model| model_name(model) == wanted)
+                .cloned())
         })?;
         let Some(model) = model else {
-            return Err(SetupExit::Failed(format!(
+            let offered: Vec<String> = models(&catalog).map(model_name).collect();
+            return Err(Stop::Failed(format!(
                 "opencode does not offer `{wanted}`; it offers: {}",
                 offered.join(", ")
             )));
@@ -592,7 +602,7 @@ impl TurnDriver<'_> {
                 variants.extend(listed.iter().map(|variant| text(variant, "id")));
             }
             if !variants.contains(&effort.as_str()) {
-                return Err(SetupExit::Failed(format!(
+                return Err(Stop::Failed(format!(
                     "`{wanted}` has no variant `{effort}`; it has `{}`",
                     variants.join("`, `")
                 )));
@@ -600,27 +610,26 @@ impl TurnDriver<'_> {
             model_ref.insert("variant".to_owned(), json!(effort.as_str()));
         }
 
-        self.open_session(&Value::Object(model_ref))
-            .map_err(SetupExit::Failed)?;
+        self.open_session(&Value::Object(model_ref))?;
         Ok(feed)
     }
 
     /// Create the session, or find the one a follow-up continues, name it in the capture, and
     /// delete the steers an earlier turn left parked in it.
-    fn open_session(&mut self, model_ref: &Value) -> Result<(), String> {
+    fn open_session(&mut self, model_ref: &Value) -> Result<(), Stop> {
         let id = self.plan.session.id.as_str().to_owned();
         let path = format!("/api/session/{id}");
         let session = if self.plan.session.continues {
             let Reply { status, body } = self.request("GET", &path, None)?;
             if status == 404 {
-                return Err(format!(
+                return Err(Stop::Failed(format!(
                     "opencode has no session `{id}`, which this follow-up continues"
-                ));
+                )));
             }
             if status != 200 {
-                return Err(format!(
+                return Err(Stop::Failed(format!(
                     "opencode answered `GET {path}` with {status}: {body}"
-                ));
+                )));
             }
             body
         } else {
@@ -642,22 +651,25 @@ impl TurnDriver<'_> {
         };
         let found = session.pointer("/data/id").and_then(Value::as_str);
         if found != Some(id.as_str()) {
-            return Err(format!(
+            return Err(Stop::Failed(format!(
                 "opencode opened the session `{}`, not `{id}`",
                 found.unwrap_or("")
-            ));
+            )));
         }
         self.record(&json!({"type": "session", "id": id}).to_string())?;
 
         if self.plan.session.continues {
+            // An inbox that cannot be read could hide a parked steer, which the question would
+            // then deliver.
             let inbox = self.expect("GET", &format!("{path}/inbox"), None, 200)?;
             let parked = inbox
                 .get("data")
                 .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+                .ok_or_else(|| format!("opencode's inbox of `{id}` is no list: {inbox}"))?;
             for item in parked {
-                let item_id = text(&item, "id");
+                let item_id = item.get("id").and_then(Value::as_str).ok_or_else(|| {
+                    format!("opencode's inbox of `{id}` holds an item without an id: {item}")
+                })?;
                 if item_id.starts_with(MESSAGE_PREFIX) {
                     self.expect("DELETE", &format!("{path}/inbox/{item_id}"), None, 204)?;
                 }
@@ -666,46 +678,71 @@ impl TurnDriver<'_> {
         Ok(())
     }
 
-    /// Send the question, unless the caller has cancelled.
-    fn prompt(&mut self, question: &str) -> Result<(), SetupExit> {
-        if self.notice_cancellation() {
-            return Err(SetupExit::Cancelled);
-        }
+    /// Send the question within the setup deadline, then give opencode as long again to take it.
+    ///
+    /// Only a refusal fails the turn: a request that broke may still have reached opencode, and
+    /// the event stream says whether it took the question.
+    fn prompt(&mut self, question: &str) -> Result<(), Stop> {
         let path = format!("/api/session/{}/prompt", self.plan.session.id.as_str());
-        let prompt = json!({"id": message_id(), "text": question});
-        self.expect("POST", &path, Some(&prompt), 200)
-            .map(drop)
-            .map_err(SetupExit::Failed)
+        let prompt = json!({"id": self.question_id, "text": question});
+        let sent = self.request("POST", &path, Some(&prompt));
+        self.prompted = true;
+        self.deadline = Some(Instant::now() + self.timeouts.setup_response);
+        match sent {
+            Ok(Reply { status: 200, .. }) => Ok(()),
+            Ok(Reply { status, body }) => Err(Stop::Failed(format!(
+                "opencode answered `POST {path}` with {status}: {body}"
+            ))),
+            Err(Stop::Failed(reason)) => {
+                eprintln!("agentmux: {reason}");
+                Ok(())
+            }
+            Err(Stop::Cancelled) => Err(Stop::Cancelled),
+        }
     }
 
-    /// Follow the turn from its question until its session's terminal event, steering it and
-    /// honouring a cancellation.
+    /// Send the question, then follow the turn until its session's terminal event, steering it
+    /// and honouring a cancellation.
     ///
-    /// A cancellation interrupts the execution once it has started; before that the driver
+    /// A cancellation interrupts the question once opencode has taken it; before that the driver
     /// sends nothing and waits within the grace.
-    fn follow(&mut self, feed: &Receiver<Feed>) -> Result<DriverOutcome, String> {
-        let start_deadline = Instant::now() + self.timeouts.setup_response;
+    fn follow(&mut self, feed: &Receiver<Feed>, question: &str) -> Result<DriverOutcome, Stop> {
         let mut interrupt_sent = false;
         let mut last_control_poll_at = Instant::now();
         loop {
-            match feed.recv_timeout(POLL_INTERVAL) {
+            // Until the question is sent the stream is only drained, so a loss already queued
+            // stops the turn before the question goes.
+            let received = if self.prompted {
+                feed.recv_timeout(POLL_INTERVAL)
+            } else {
+                feed.try_recv().map_err(|err| match err {
+                    TryRecvError::Empty => RecvTimeoutError::Timeout,
+                    TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
+                })
+            };
+            match received {
                 Ok(Feed::Event(data)) => {
                     if let Some(outcome) = self.handle_event(&data)? {
                         return Ok(outcome);
                     }
                 }
                 Ok(Feed::Lost(why)) => {
-                    return Err(format!(
+                    return Err(Stop::Failed(format!(
                         "opencode's event stream ended before the turn did{why}, so its capture \
                          is incomplete"
-                    ));
+                    )));
                 }
                 Err(RecvTimeoutError::Timeout) if (self.server_exited)() => {
-                    return Err("opencode exited before the turn ended".to_owned());
+                    return Err(Stop::Failed(
+                        "opencode exited before the turn ended".to_owned(),
+                    ));
                 }
+                Err(RecvTimeoutError::Timeout) if !self.prompted => self.prompt(question)?,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err("opencode's event stream ended before the turn did".to_owned());
+                    return Err(Stop::Failed(
+                        "opencode's event stream ended before the turn did".to_owned(),
+                    ));
                 }
             }
             // The files are looked at on a clock rather than per event.
@@ -714,27 +751,27 @@ impl TurnDriver<'_> {
             }
             last_control_poll_at = Instant::now();
             if self.notice_cancellation() {
-                if self.cancellation_grace_over() {
+                if self.deadline_passed() {
                     return Ok(DriverOutcome::Cancelled);
                 }
-                if self.started && !interrupt_sent {
+                if self.delivered && !interrupt_sent {
                     interrupt_sent = true;
                     let path = format!("/api/session/{}/interrupt", self.plan.session.id.as_str());
                     // One that failed leaves the turn to the grace, which ends it cancelled all
                     // the same.
-                    if let Err(reason) = self.expect("POST", &path, None, 200) {
+                    if let Err(Stop::Failed(reason)) = self.expect("POST", &path, None, 200) {
                         eprintln!("agentmux: {reason}");
                     }
                 }
                 continue;
             }
-            if !self.started && Instant::now() >= start_deadline {
-                return Err(format!(
-                    "opencode did not start the question within {:?}",
+            if self.deadline_passed() {
+                return Err(Stop::Failed(format!(
+                    "opencode did not take the question within {:?}",
                     self.timeouts.setup_response
-                ));
+                )));
             }
-            if self.started
+            if self.delivered
                 && let Some(claim) = self.mailbox.claim_next()
             {
                 self.steer(claim);
@@ -745,7 +782,7 @@ impl TurnDriver<'_> {
     /// Record one event of the turn's session, and act on what it says.
     ///
     /// Returns how the turn ended once its terminal event arrived.
-    fn handle_event(&mut self, data: &str) -> Result<Option<DriverOutcome>, String> {
+    fn handle_event(&mut self, data: &str) -> Result<Option<DriverOutcome>, Stop> {
         let event: Value = serde_json::from_str(data).map_err(|err| {
             format!(
                 "opencode's event stream lost its framing ({err}), so its capture is incomplete"
@@ -755,18 +792,17 @@ impl TurnDriver<'_> {
         if event.pointer("/data/sessionID").and_then(Value::as_str) != Some(session) {
             return Ok(None);
         }
-        let kind = text(&event, "type");
-        // An execution the cancellation interrupted ends as the store records it.
-        if kind == "session.execution.interrupted" && self.cancellation_observed_at.is_some() {
-            self.ended = true;
-            return Ok(Some(DriverOutcome::Cancelled));
-        }
         self.record(data)?;
+        let kind = text(&event, "type");
         match kind {
-            "session.execution.started" => self.started = true,
             "session.inbox.delivered" => {
                 let inbox_id = event.pointer("/data/inboxID").and_then(Value::as_str);
-                if let Some(at) = self
+                if inbox_id == Some(self.question_id.as_str()) {
+                    self.delivered = true;
+                    if !self.cancelled {
+                        self.deadline = None;
+                    }
+                } else if let Some(at) = self
                     .steers
                     .iter()
                     .position(|steer| Some(steer.id.as_str()) == inbox_id)
@@ -789,8 +825,22 @@ impl TurnDriver<'_> {
             "session.execution.succeeded"
             | "session.execution.failed"
             | "session.execution.interrupted" => {
+                // A run of the session that ends before opencode took the question was not the
+                // question's, which stays parked for the next follow-up to delete.
+                if !self.delivered {
+                    return Err(Stop::Failed(
+                        "opencode ended a run of the session before it took the question"
+                            .to_owned(),
+                    ));
+                }
                 self.ended = true;
-                return Ok(Some(DriverOutcome::TurnEnded));
+                // An execution the cancellation interrupted ends as the store records it.
+                let cancelled = kind == "session.execution.interrupted" && self.cancelled;
+                return Ok(Some(if cancelled {
+                    DriverOutcome::Cancelled
+                } else {
+                    DriverOutcome::TurnEnded
+                }));
             }
             _ => {}
         }
@@ -884,20 +934,25 @@ fn loopback_origin(announcement: &str) -> Option<String> {
         .then(|| format!("http://{authority}"))
 }
 
-/// Whether `version` is of the release line this driver was checked against: 2.4.1 or a later
-/// 2.x.
+/// Whether `version` is a release of the line this driver was checked against: 2.4.1 or a later
+/// 2.x, and no prerelease or build of one.
 ///
 /// Earlier 2.x releases read the catalog's `GITHUB_TOKEN` as a Copilot login.
 fn supported_release(version: &str) -> bool {
-    let mut numbers = version
-        .split(['.', '-', '+'])
-        .map(|part| part.parse::<u64>().ok());
-    match (numbers.next(), numbers.next(), numbers.next()) {
-        (Some(Some(major)), Some(Some(minor)), Some(Some(patch))) => {
-            major == 2 && (minor, patch) >= (4, 1)
-        }
+    let numbers: Vec<Option<u64>> = version.split('.').map(|part| part.parse().ok()).collect();
+    match numbers.as_slice() {
+        [Some(major), Some(minor), Some(patch)] => *major == 2 && (*minor, *patch) >= (4, 1),
         _ => false,
     }
+}
+
+/// The models a `/api/model` answer lists.
+fn models(catalog: &Value) -> impl Iterator<Item = &Value> {
+    catalog
+        .get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
 }
 
 /// A catalog model's name, `provider/id`.
