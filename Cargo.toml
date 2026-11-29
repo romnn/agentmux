@@ -132,6 +132,11 @@ mimalloc = "0.1"
 # second cannot collide.
 uuid = { version = "1", features = ["v4"] }
 directories = "6"
+# The opencode driver's HTTP client, for opencode's loopback server only: no TLS, no proxy, no
+# compression.
+ureq = { version = "3.5.2", default-features = false }
+# Encodes the opencode server's Basic credentials; ureq already depends on it.
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 
 # Unix process-group and signal handling.
 # A delegate CLI spawns its own children, so a cancelled run must signal the whole group

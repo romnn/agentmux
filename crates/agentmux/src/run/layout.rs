@@ -97,6 +97,10 @@ impl TurnDir {
     pub(crate) fn pi_plan_path(&self) -> PathBuf {
         self.root.join("pi-rpc.json")
     }
+    /// The plan an opencode turn's driver runs under.
+    pub(crate) fn opencode_plan_path(&self) -> PathBuf {
+        self.root.join("opencode-serve.json")
+    }
     /// The plan the turn's supervisor runs under.
     pub(super) fn supervisor_plan_path(&self) -> PathBuf {
         self.root.join("supervisor-plan.json")
@@ -129,7 +133,7 @@ impl TurnDir {
             .iter()
             .any(|record| record.exists())
     }
-    /// Where steered messages wait for the driver of a driven Codex or pi turn, or for the
+    /// Where steered messages wait for the driver of a driven Codex, pi or opencode turn, or for the
     /// supervisor of a Claude turn that reads its input from it.
     pub(crate) fn steer_dir(&self) -> PathBuf {
         self.root.join("steer")

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **opencode is a fifth delegate, and its running turns can be steered.** `--delegate opencode`
+  (`delegate: "opencode"`) runs `opencode serve` read-only, in a home of the consultation's own,
+  on the model named as `provider/id`.
 - **pi is a fourth delegate, and its running turns can be steered.** `--delegate pi`
   (`delegate: "pi"`) runs `pi --mode rpc` with your pi configuration, read-only, on the model
   named as `provider/id`.

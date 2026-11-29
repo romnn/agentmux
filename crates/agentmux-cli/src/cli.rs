@@ -4,9 +4,10 @@
 //!
 //! The same twelve verbs the MCP server exposes, plus `mcp` to serve them, `accounts` to show what
 //! this machine defines, and `prune` to remove consultations by hand.
-//! Three more are hidden: `supervise`, the process the run store launches for every turn to start
-//! its delegate and settle it, and `codex-app-server` and `pi-rpc`, the drivers it launches as the
-//! delegate of a Codex turn it runs over `codex app-server` and of a pi turn.
+//! Four more are hidden: `supervise`, the process the run store launches for every turn to start
+//! its delegate and settle it, and `codex-app-server`, `pi-rpc` and `opencode-serve`, the drivers
+//! it launches as the delegate of a Codex turn it runs over `codex app-server`, of a pi turn and
+//! of an opencode turn.
 //! A human debugging a delegation and an agent calling the tool are exercising exactly the same
 //! code path, which is the point: if `agentmux ask` works from a terminal, the tool works.
 
@@ -146,6 +147,12 @@ pub enum Command {
     #[command(name = "pi-rpc", hide = true)]
     PiRpc(DriverArgs),
 
+    /// Drive one opencode turn over `opencode serve --stdio`.
+    ///
+    /// Launched by the run store as a consultation's delegate, never by hand.
+    #[command(name = "opencode-serve", hide = true)]
+    OpencodeServe(DriverArgs),
+
     /// Start one turn's delegate, wait for it, and settle the turn.
     ///
     /// Launched by the run store for every turn, never by hand.
@@ -162,7 +169,7 @@ pub enum CodexLaunchArg {
     Exec,
 }
 
-/// The plan a driven Codex or pi turn runs under.
+/// The plan a driven Codex, pi or opencode turn runs under.
 #[derive(Debug, Args)]
 pub struct DriverArgs {
     /// The plan the run store wrote into the turn's directory.
@@ -198,8 +205,9 @@ pub struct McpArgs {
 #[derive(Debug, Args)]
 pub struct DelegateArgs {
     /// Which CLI to consult: `claude` reaches Anthropic models, `codex` reaches GPT models,
-    /// `agy`, Google's Antigravity CLI, reaches Gemini models, and `pi` reaches whichever
-    /// providers its own configuration names, by `provider/id`.
+    /// `agy`, Google's Antigravity CLI, reaches Gemini models, `pi` reaches whichever providers
+    /// its own configuration names, and `opencode` the ones it finds without the user's
+    /// configuration, such as a local Ollama; both take the model as `provider/id`.
     #[arg(long, value_enum)]
     pub delegate: Vendor,
 
@@ -269,6 +277,7 @@ pub struct PermissionArgs {
     /// both modes, so do not point it at a checkout you do not trust.
     /// A follow-up cannot change it for an agy consultation.
     /// `--delegate pi` refuses `true`: pi always loads the user's configuration.
+    /// `--delegate opencode` refuses `false`: opencode always runs in a home of its own.
     #[arg(
         long,
         num_args = 0..=1,

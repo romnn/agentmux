@@ -43,7 +43,7 @@ cargo install --git https://github.com/romnn/agentmux agentmux-cli
 
 There is no crates.io release: the name is taken by an unrelated crate.
 
-You also need whichever delegate CLIs you intend to use (`claude`, `codex`, `agy`, `pi`) on your
+You also need whichever delegate CLIs you intend to use (`claude`, `codex`, `agy`, `pi`, `opencode`) on your
 `PATH`, already authenticated.
 
 ### Use as an MCP server
@@ -85,8 +85,8 @@ tool_timeout_sec = 600
 `--deny <vendor>` keeps the server to the job it exists for. Each registration denies the vendor of
 the harness it is registered in, because that harness already spawns same-vendor subagents itself —
 natively, in-process, and under its own supervision, which is cheaper and better managed than
-anything `agentmux` can start for it. So under Claude Code the tools offer `codex`, `agy` and `pi`,
-and under Codex they offer `claude`, `agy` and `pi`.
+anything `agentmux` can start for it. So under Claude Code the tools offer `codex`, `agy`, `pi` and
+`opencode`, and under Codex they offer `claude`, `agy`, `pi` and `opencode`.
 
 A denied vendor is left out of the `delegate` choices `ask` and `start` advertise, so a calling
 model does not spend a call discovering it; one that names it anyway is refused before any process
@@ -717,6 +717,30 @@ pi retries an overloaded provider itself, so agentmux does not resume a failed p
 spend is every usage pi reported during it, with cache reads and writes counted beside the input;
 pi's price is an estimate from its model catalog and is not kept.
 
+### opencode
+
+`--delegate opencode` runs [opencode](https://opencode.ai) 2.4.1 or a later 2.x as a server of its
+own, `opencode serve --stdio`, on loopback: `--model` is `provider/id`, as opencode lists it, such
+as `ollama/qwen3.6:27b-64k` for a local Ollama model, which it finds without configuration. Why it
+runs the way it does, and what it still loads, is in
+[ADR 0038](adr/0038-opencode-driven-over-serve-in-a-home-of-its-own.md):
+
+- **It never loads your configuration or your logins.** opencode keeps its logins in the same
+  database as its sessions, so every consultation runs in a home of its own, `opencode/` of its
+  directory, with opencode's project configuration and Claude Code files off, and
+  `ignore_user_config: false` is refused. A provider it reaches needs no login: a local Ollama,
+  LM Studio or vLLM, or one configured system-wide in `/etc/opencode`.
+- **It only reads.** Its session allows only `read`, `grep` and `glob`, and takes none of the
+  `sandbox`, `network_access`, `permission_mode` or tool-list options.
+- **There are no opencode accounts**, and `quota` reports opencode as unavailable.
+- **A turn can be steered** until it ends; `cancel` interrupts it.
+- **Its session is kept with the consultation**, which a follow-up continues; `continue_fresh`
+  starts another.
+
+opencode retries an overloaded provider itself, so agentmux does not resume a failed opencode turn.
+A turn's spend is every step's and compaction's usage, with cache reads and writes counted beside
+the input; opencode's price is an estimate from its model catalog and is not kept.
+
 ### What the delegate does and does not see
 
 The child environment is built as an **allowlist from empty**, never by filtering a denylist. It
@@ -757,7 +781,7 @@ agentmux steer <run-id> 'Leave the tests alone; the bug is in src/run.rs.'
 ```
 
 `status` says `steerable: yes` while a turn can take one: a **Claude turn until it has reported
-its result**, a **pi turn until it settles**, and a **Codex turn whose delegate loads its account's
+its result**, a **pi turn until it settles**, an **opencode turn until it ends**, and a **Codex turn whose delegate loads its account's
 configuration**, which is the default, because only `codex app-server` accepts input for a running
 Codex turn and only such a delegate can run over it:
 
@@ -810,6 +834,8 @@ which on a slow model can take longer than `steer` waits; an unconfirmed steer m
 so read the transcript before sending it again. A steer that arrives after the turn has settled is
 refused. `cancel` aborts the run over RPC.
 [ADR 0037](adr/0037-pi-driven-over-rpc-with-the-users-configuration.md) explains why.
+An opencode steer is confirmed the same way, when opencode takes it at its next step; one it has not
+taken when the turn ends is refused.
 
 `--codex-launch exec`, or `AGENTMUX_CODEX_LAUNCH=exec` for an MCP server, launches every Codex turn
 with `codex exec` instead, for a CLI whose app-server cannot run them; no Codex turn is steerable

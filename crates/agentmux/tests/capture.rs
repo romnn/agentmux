@@ -1626,3 +1626,133 @@ fn every_usage_a_pi_turn_reports_counts_once() {
         })
     );
 }
+
+/// An opencode turn is the text of each answer opencode completed, in the session the driver
+/// opened, by the model that answered; its spend is both steps', the cache counted beside the
+/// input, and never the running total of `session.usage.updated`.
+#[gtest]
+fn an_opencode_turn_is_its_completed_answers_once() {
+    let Fold {
+        turn,
+        session,
+        input,
+        ..
+    } = stream::fold(Vendor::Opencode, 0, "q", fixtures::OPENCODE_TOOL_USE);
+
+    assert_that!(report(&turn), elements_are![eq("PELICAN")]);
+    assert_that!(
+        session.map(|session| session.as_str().to_owned()),
+        some(eq("ses_agentmux_85462019770e4de0b69b5e9442a60fe4"))
+    );
+    assert_that!(
+        turn.resolved_model.as_deref(),
+        some(eq("ollama/qwen3.6:27b-64k"))
+    );
+    assert_that!(input, eq(TurnInput::Closed));
+    assert_that!(
+        turn.outcome,
+        eq(&Outcome::Completed {
+            usage: Usage {
+                input_tokens: Some(1537),
+                cached_input_tokens: Some(1554),
+                cache_write_input_tokens: Some(0),
+                output_tokens: Some(144),
+                reasoning_output_tokens: Some(0),
+            },
+            cost_usd: None,
+        })
+    );
+}
+
+/// An opencode turn takes a steer from its execution's start until its terminal event, and an
+/// answer still streaming when the capture ends is not in the turn but handed on.
+#[gtest]
+fn a_running_opencode_turn_takes_input_and_hands_on_its_streaming_answer() -> Result<()> {
+    let lines: Vec<&str> = fixtures::OPENCODE_TOOL_USE.lines().collect();
+    let cut = lines
+        .iter()
+        .rposition(|line| line.contains(r#""type":"session.text.delta""#))
+        .or_fail()?;
+    let stream = format!("{}\n", lines.get(..=cut).or_fail()?.join("\n"));
+    let Fold {
+        turn,
+        input,
+        unfinished,
+        ..
+    } = stream::fold(Vendor::Opencode, 0, "q", &stream);
+
+    assert_that!(input, eq(TurnInput::Open));
+    assert_that!(turn.outcome, eq(&Outcome::Running));
+    assert_that!(report(&turn), is_empty());
+    assert_that!(unfinished.as_deref(), some(eq("PELICAN")));
+    Ok(())
+}
+
+/// A failed opencode turn fails with opencode's message, after its retries and a failed tool call,
+/// which stay in the turn as notes, and its spend counts a failed step and a compaction too; an
+/// interruption the turn ended with fails it with its reason.
+#[gtest]
+fn a_failed_opencode_turn_keeps_its_notes_and_its_spend() {
+    let failed = indoc::indoc! {r#"
+        {"type":"session.execution.started","data":{"sessionID":"s"}}
+        {"type":"agentmux.question.taken"}
+        {"type":"session.tool.input.started","data":{"sessionID":"s","id":"c1","name":"read"}}
+        {"type":"session.tool.failed","data":{"sessionID":"s","id":"c1","error":{"type":"permission.rejected","message":"Permission denied: external_directory"},"executed":false}}
+        {"type":"agentmux.steer","text":"Also B."}
+        {"type":"session.step.ended","data":{"sessionID":"s","tokens":{"input":10,"output":2,"reasoning":1,"cache":{"read":5,"write":0}}}}
+        {"type":"session.usage.updated","data":{"sessionID":"s","tokens":{"input":99,"output":99,"reasoning":0,"cache":{"read":0,"write":0}}}}
+        {"type":"session.compaction.ended","data":{"sessionID":"s","text":"","tokens":{"input":3,"output":1,"reasoning":0,"cache":{"read":0,"write":0}}}}
+        {"type":"session.retry.scheduled","data":{"sessionID":"s","attempt":1,"at":0,"error":{"type":"provider","message":"overloaded"}}}
+        {"type":"session.step.failed","data":{"sessionID":"s","error":{"type":"provider","message":"bad port"}}}
+        {"type":"session.execution.failed","data":{"sessionID":"s","error":{"type":"provider","message":"Connection error: bad port"}}}
+        {"type":"agentmux.turn.ended"}
+    "#};
+    let Fold { turn, .. } = stream::fold(Vendor::Opencode, 0, "q", failed);
+
+    assert_that!(
+        turn.outcome,
+        eq(&Outcome::Failed {
+            kind: FailureKind::Unclassified,
+            detail: "Connection error: bad port".to_owned(),
+        })
+    );
+    assert_that!(
+        notes(&turn),
+        elements_are![
+            eq("the delegate's `read` call failed: Permission denied: external_directory"),
+            eq("delegate warning: opencode retries, attempt 1, after: overloaded")
+        ]
+    );
+    assert_that!(
+        turn.messages
+            .iter()
+            .filter(|message| message.source == MessageSource::Steer)
+            .count(),
+        eq(1)
+    );
+    assert_that!(
+        turn.spend_report.map(|report| report.usage),
+        some(eq(Usage {
+            input_tokens: Some(13),
+            cached_input_tokens: Some(5),
+            cache_write_input_tokens: Some(0),
+            output_tokens: Some(3),
+            reasoning_output_tokens: Some(1),
+        }))
+    );
+
+    let interrupted = indoc::indoc! {r#"
+        {"type":"session.execution.started","data":{"sessionID":"s"}}
+        {"type":"agentmux.question.taken"}
+        {"type":"session.execution.interrupted","data":{"sessionID":"s","reason":"inactivity"}}
+        {"type":"agentmux.turn.ended"}
+    "#};
+    let Fold { turn, .. } = stream::fold(Vendor::Opencode, 0, "q", interrupted);
+    assert_that!(
+        turn.outcome,
+        matches_pattern!(Outcome::Failed {
+            detail: eq("opencode interrupted the turn: inactivity"),
+            ..
+        })
+    );
+}

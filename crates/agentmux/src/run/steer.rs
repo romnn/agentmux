@@ -325,7 +325,7 @@ enum ClaudeProgress {
 }
 
 /// Why a turn of this delegate that was launched to read its question once offers no way in, or
-/// `None` for pi, whose every turn is driven, so its record names no such launch.
+/// `None` for pi and opencode, whose every turn is driven, so its record names no such launch.
 pub(super) fn why_not_steerable(delegate: &Delegate) -> Option<UnsteerableReason> {
     Some(match delegate.permissions {
         Permissions::Claude(_) => UnsteerableReason::ClaudePrint,
@@ -334,6 +334,6 @@ pub(super) fn why_not_steerable(delegate: &Delegate) -> Option<UnsteerableReason
             Some(Isolation::Isolated) | None => UnsteerableReason::CodexIsolated,
         },
         Permissions::Agy => UnsteerableReason::AgyPrint,
-        Permissions::Pi => return None,
+        Permissions::Pi | Permissions::Opencode => return None,
     })
 }

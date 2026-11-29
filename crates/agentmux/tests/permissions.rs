@@ -199,6 +199,11 @@ fn without_a_file_the_built_in_defaults_and_limits_apply() {
             allowed_permission_modes=manual,acceptEdits,plan,dontAsk,auto"
         )
     );
+    // opencode is listed as it is admitted: never with the user's configuration.
+    assert_that!(
+        config.describe_permissions(Vendor::Opencode),
+        eq("ignore_user_config=true allow_user_config=false tools=read,grep,glob")
+    );
 }
 
 /// A misspelled permission key is reported like any other, and the file still loads.

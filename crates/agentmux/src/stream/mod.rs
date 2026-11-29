@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use crate::delegate::{SessionRef, Vendor};
 use crate::transcript::{Outcome, Turn};
-use crate::vendor::{agy, claude, codex, pi};
+use crate::vendor::{agy, claude, codex, opencode, pi};
 
 /// The result of folding one child process's event stream.
 #[derive(Debug, Clone, PartialEq)]
@@ -102,6 +102,7 @@ pub fn fold(vendor: Vendor, index: u32, question: &str, events: &str) -> Fold {
         Vendor::Codex => codex::fold::fold(index, question, events),
         Vendor::Agy => agy::fold::fold(index, question, events),
         Vendor::Pi => pi::fold::fold(index, question, events),
+        Vendor::Opencode => opencode::fold::fold(index, question, events),
     }
 }
 

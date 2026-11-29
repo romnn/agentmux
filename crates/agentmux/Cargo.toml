@@ -22,6 +22,7 @@ workspace = true
 clap = ["dep:clap"]
 
 [dependencies]
+base64.workspace = true
 codex-app-server-protocol = { path = "../codex-app-server-protocol" }
 chrono = { workspace = true, features = ["serde"] }
 clap = { workspace = true, optional = true }
@@ -40,6 +41,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 toml.workspace = true
 tracing.workspace = true
+ureq.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 # Detached process groups, liveness that survives pid reuse, and group-wide termination.

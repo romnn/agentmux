@@ -80,6 +80,7 @@ pub fn drive(plan_path: &Path) -> i32 {
         &plan.settings.args,
         &plan.cwd,
         plan.billing,
+        &std::collections::BTreeMap::new(),
     ) {
         Ok(spawned) => spawned,
         Err(error) => {

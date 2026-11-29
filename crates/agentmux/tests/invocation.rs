@@ -82,6 +82,13 @@ fn every_delegate() -> Result<Vec<Delegate>> {
             isolation: Some(Isolation::Inherit),
             permissions: Permissions::Pi,
         },
+        Delegate {
+            model: model("ollama/qwen3.6:27b-64k")?,
+            effort: None,
+            account: AccountChoice::Default,
+            isolation: Some(Isolation::Isolated),
+            permissions: Permissions::Opencode,
+        },
     ])
 }
 
@@ -292,6 +299,23 @@ fn every_delegate_captures_its_whole_stream() -> Result<()> {
                     "{label}"
                 );
                 // The model and the effort are sent over RPC, as its driver's plan names them.
+                continue;
+            }
+            agentmux::delegate::Vendor::Opencode => {
+                // A server on a loopback port, whose events stream over HTTP; the model, the
+                // effort and the read-only rules go with the session its driver opens.
+                assert_that!(
+                    *args,
+                    elements_are![
+                        eq("serve"),
+                        eq("--stdio"),
+                        eq("--hostname"),
+                        eq("127.0.0.1"),
+                        eq("--port"),
+                        eq("0")
+                    ],
+                    "{label}"
+                );
                 continue;
             }
         }
@@ -1350,6 +1374,13 @@ fn delegate_on_account(vendor: Vendor, alias: &str) -> Result<Delegate> {
             isolation: None,
             permissions: Permissions::Pi,
         },
+        Vendor::Opencode => Delegate {
+            model: model("ollama/qwen3.6:27b-64k")?,
+            effort: None,
+            account,
+            isolation: None,
+            permissions: Permissions::Opencode,
+        },
     })
 }
 
@@ -1497,6 +1528,8 @@ fn the_billing_rule_names_endpoints_and_tokens_but_not_a_login() {
         "AWS_PROFILE",
         "AWS_ENDPOINT_URL_BEDROCK_RUNTIME",
         "KIMI_OAUTH_HOST",
+        "GITLAB_TOKEN",
+        "DATABRICKS_HOST",
     ] {
         expect_that!(
             agentmux::delegate::is_billing_env_name(name),
@@ -1510,6 +1543,7 @@ fn the_billing_rule_names_endpoints_and_tokens_but_not_a_login() {
         "CODEX_HOME",
         "PI_CODING_AGENT_DIR",
         "AWS_REGION",
+        "GITHUB_TOKEN",
         "CODEX_URLS_SEEN",
         "HTTPS_PROXY",
     ] {
@@ -2088,5 +2122,95 @@ fn a_pi_turn_carries_no_credential_into_its_launch() -> Result<()> {
         launch.env.get("PI_CODING_AGENT_DIR").map(String::as_str),
         some(eq("/home/dev/pi-agent"))
     );
+    Ok(())
+}
+
+/// An opencode turn always runs isolated and driven: loading the user's configuration and a store
+/// without a driver are both refused.
+/// Its launch carries no credential, no Vertex project, and no `OPENCODE_*` name of any layer's,
+/// not even one the machine forwards: the driver sets every one opencode runs with.
+/// opencode is never asked its version, which would run it in the user's own home.
+#[gtest]
+fn an_opencode_turn_runs_isolated_without_an_opencode_name_of_its_own() -> Result<()> {
+    let state = tempfile::tempdir().or_fail()?;
+    let forwarded = [
+        "OPENCODE_CONFIG_CONTENT",
+        "OPENCODE_DB",
+        "GITLAB_TOKEN",
+        "OPENAI_API_KEY",
+        "GOOGLE_CLOUD_PROJECT",
+    ];
+    let config = state.path().join("agentmux.toml");
+    std::fs::write(
+        &config,
+        indoc::formatdoc! {"
+            [launch]
+            env_passthrough = {forwarded:?}
+        "},
+    )
+    .or_fail()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).or_fail()?;
+    }
+    let mut host_env: BTreeMap<String, String> = forwarded
+        .iter()
+        .map(|name| ((*name).to_owned(), format!("sentinel-{name}")))
+        .collect();
+    host_env.extend([
+        ("HOME".to_owned(), "/home/dev".to_owned()),
+        (
+            agentmux::config::CONFIG_PATH_ENV.to_owned(),
+            config.display().to_string(),
+        ),
+    ]);
+    let qwen = model("ollama/qwen3.6:27b-64k")?;
+    let request = |isolation| StartRequest {
+        delegate: Delegate {
+            model: qwen.clone(),
+            effort: None,
+            account: AccountChoice::Default,
+            isolation,
+            permissions: Permissions::Opencode,
+        },
+        question: "q".to_owned(),
+        cwd: state.path().to_path_buf(),
+        retention: Retention::Ttl,
+        env: BTreeMap::new(),
+        billing: None,
+        force_codex_exec: false,
+        label: None,
+    };
+    let launcher = Arc::new(ScriptedLauncher::new([Script::running("")]));
+    let store = RunStore::open(
+        state.path().join("state"),
+        launcher.clone(),
+        host_env.clone(),
+    )?;
+    assert_that!(
+        store.start(&request(None)),
+        err(displays_as(contains_substring("has no driver")))
+    );
+
+    let store = store.with_driver("/opt/agentmux");
+    assert_that!(
+        store.start(&request(Some(Isolation::Inherit))),
+        err(displays_as(contains_substring("ignore_user_config=false")))
+    );
+    store.start(&request(None))?;
+    let launch = launcher.launches().into_iter().next().or_fail()?;
+    let plan_path = Path::new(launch.args.get(1).or_fail()?);
+    let plan = std::fs::read_to_string(plan_path).or_fail()?;
+    let written = format!("{:?} {plan} {:?}", launch.args, launch.env);
+    expect_that!(written, not(contains_substring("sentinel")));
+    expect_that!(
+        launch.env.keys().collect::<Vec<_>>(),
+        not(contains(starts_with("OPENCODE_")))
+    );
+    // The scripted launcher would have named a version, had the store asked for one.
+    let record = std::fs::read_to_string(plan_path.with_file_name("invocation.json")).or_fail()?;
+    let record: serde_json::Value = serde_json::from_str(&record).or_fail()?;
+    expect_that!(record.get("cli_version"), none());
     Ok(())
 }

@@ -1,0 +1,785 @@
+//! The opencode driver against a scripted opencode server: no opencode, no model.
+//!
+//! Each test serves opencode's HTTP routes and its event stream from a script on loopback, runs
+//! the driver on the test's thread as the `opencode-serve` subcommand would, and acts on the
+//! running turn from outside through the files the run store uses.
+//! The happy path is the recorded capture's, which the conformance suite and the fold tests read;
+//! these are the races and refusals no real run reproduces on demand.
+//! Where how the run store settles the turn is the point, its capture is played through the
+//! scripted launcher into a store.
+
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
+
+use agentmux::delegate::{
+    Billing, Delegate, Effort, ModelId, PermissionOptions, SessionRef, Vendor,
+};
+use agentmux::driver::mailbox::{Mailbox, SteerReply};
+use agentmux::driver::{DriverOutcome, DriverTimeouts};
+use agentmux::run::{Retention, RunId, RunStore, StartRequest};
+use agentmux::stream::{self, TurnInput};
+use agentmux::testing::ScriptedLauncher;
+use agentmux::transcript::Outcome;
+use agentmux::vendor::opencode::driver::{OpencodePlan, OpencodeSession, drive_with};
+use googletest::prelude::*;
+use serde_json::{Value, json};
+
+/// The session every scripted turn runs in.
+const SESSION: &str = "ses_agentmux_test";
+
+/// One request the scripted server received.
+#[derive(Debug, Clone)]
+struct Request {
+    method: String,
+    path: String,
+    authorization: String,
+    body: Value,
+}
+
+impl Request {
+    fn is(&self, method: &str, path: &str) -> bool {
+        self.method == method && self.path == path
+    }
+}
+
+/// What the script answers a request with, after pushing whatever events it wants onto the
+/// stream, where a `null` ends it.
+type Script = Box<dyn FnMut(&Request, &Sender<Value>) -> (u16, Value) + Send>;
+
+/// One finished run of the driver.
+struct DriverRun {
+    outcome: DriverOutcome,
+    capture: String,
+    /// Every request opencode received, in order, the event stream's excluded.
+    requests: Vec<Request>,
+}
+
+impl DriverRun {
+    /// `METHOD path` of every request, in order.
+    fn calls(&self) -> Vec<String> {
+        self.requests
+            .iter()
+            .map(|request| format!("{} {}", request.method, request.path))
+            .collect()
+    }
+
+    fn captured(&self, kind: &str) -> Vec<Value> {
+        self.capture
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|line| line["type"] == kind)
+            .collect()
+    }
+}
+
+/// A first turn's plan for the model `ollama/qwen`, whose files live in `dir`.
+fn plan(dir: &Path) -> Result<OpencodePlan> {
+    Ok(OpencodePlan {
+        program: "opencode".to_owned(),
+        args: Vec::new(),
+        model: ModelId::parse("ollama/qwen").or_fail()?,
+        effort: None,
+        session: OpencodeSession {
+            id: SessionRef::parse(SESSION).or_fail()?,
+            continues: false,
+        },
+        home: dir.join("home"),
+        cwd: dir.to_path_buf(),
+        billing: Billing::Subscription,
+        turn_dir: dir.to_path_buf(),
+    })
+}
+
+/// An event of the turn's session, with `data` besides its id.
+fn event(kind: &str, data: &Value) -> Value {
+    let mut data = data.as_object().cloned().unwrap_or_default();
+    data.insert("sessionID".to_owned(), json!(SESSION));
+    json!({"type": kind, "data": data})
+}
+
+/// The id a request names in its body.
+fn id_of(request: &Request) -> Value {
+    request.body.get("id").cloned().unwrap_or_default()
+}
+
+/// opencode 2.4.1 with one model, `ollama/qwen`, whose one variant is `high`, which starts the
+/// question it is sent and takes it; every other request goes to `rest`.
+fn set_up_then(
+    mut rest: impl FnMut(&Request, &Sender<Value>) -> (u16, Value) + Send + 'static,
+) -> Script {
+    let session = format!("/api/session/{SESSION}");
+    let prompt = format!("{session}/prompt");
+    Box::new(move |request, events| {
+        if request.is("GET", "/api/info") {
+            (200, json!({"version": "2.4.1"}))
+        } else if request.is("GET", "/api/model") {
+            let model = json!({"providerID": "ollama", "id": "qwen", "variants": [{"id": "high"}]});
+            (200, json!({"data": [model]}))
+        } else if request.is("POST", "/api/session") || request.is("GET", &session) {
+            (200, json!({"data": {"id": SESSION}}))
+        } else if request.is("POST", &prompt) && request.body.get("delivery").is_none() {
+            let _ = events.send(event("session.execution.started", &json!({})));
+            let _ = events.send(event(
+                "session.inbox.delivered",
+                &json!({"inboxID": id_of(request)}),
+            ));
+            (200, json!({"data": {"id": id_of(request)}}))
+        } else {
+            rest(request, events)
+        }
+    })
+}
+
+/// Serve `script` on loopback and run the driver against it with short deadlines, as the
+/// `opencode-serve` subcommand would.
+///
+/// The server stops once the driver has: it ends its event stream, takes one more connection to
+/// see that it is done, and is joined with every connection it answered.
+fn run(plan: &OpencodePlan, script: Script) -> Result<DriverRun> {
+    let listener = TcpListener::bind("127.0.0.1:0").or_fail()?;
+    let port = listener.local_addr().or_fail()?.port();
+    let (received, requests) = channel();
+    let (events, stream) = channel();
+    let server = &Server {
+        script: Mutex::new(script),
+        events: events.clone(),
+        stream: Mutex::new(Some(stream)),
+        received,
+    };
+    let done = &AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            for connection in listener.incoming() {
+                let Ok(connection) = connection else { return };
+                if done.load(Ordering::SeqCst) {
+                    return;
+                }
+                scope.spawn(move || server.answer(connection));
+            }
+        });
+        let driven = drive(plan, port);
+        done.store(true, Ordering::SeqCst);
+        let _ = events.send(Value::Null);
+        let _ = TcpStream::connect(("127.0.0.1", port));
+        driven
+    })
+    .map(|(outcome, capture)| DriverRun {
+        outcome,
+        capture,
+        requests: requests.try_iter().collect(),
+    })
+}
+
+/// Run the driver against the scripted server on `port`, returning how the turn ended and its
+/// capture.
+fn drive(plan: &OpencodePlan, port: u16) -> Result<(DriverOutcome, String)> {
+    let (from_server, mut announce) = std::io::pipe().or_fail()?;
+    writeln!(announce, r#"{{"url":"http://127.0.0.1:{port}"}}"#).or_fail()?;
+    let mut capture = Vec::new();
+    let outcome = drive_with(
+        plan,
+        "q",
+        &mut capture,
+        BufReader::new(from_server),
+        "secret",
+        &mut || false,
+        DriverTimeouts {
+            setup_response: Duration::from_secs(1),
+            interrupt_completion: Duration::from_secs(2),
+            steer_settlement: Duration::from_millis(300),
+        },
+    );
+    Ok((outcome, String::from_utf8(capture).or_fail()?))
+}
+
+/// The scripted server's state, shared by the thread of each connection.
+struct Server {
+    script: Mutex<Script>,
+    events: Sender<Value>,
+    /// The event stream's events, which the one connection that subscribes takes.
+    stream: Mutex<Option<Receiver<Value>>>,
+    received: Sender<Request>,
+}
+
+impl Server {
+    /// Answer the one request `connection` carries, and close it.
+    fn answer(&self, mut connection: TcpStream) {
+        let Some(request) = read_request(&connection) else {
+            return;
+        };
+        if request.is("GET", "/api/event") {
+            let Some(stream) = self.stream.lock().ok().and_then(|mut stream| stream.take()) else {
+                return;
+            };
+            let _ = write!(
+                connection,
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n\
+                 : heartbeat\n\ndata: {}\n\n",
+                json!({"type": "server.connected", "data": {}})
+            );
+            for event in stream {
+                if event.is_null() || write!(connection, "data: {event}\n\n").is_err() {
+                    return;
+                }
+            }
+            return;
+        }
+        let Some((status, body)) = self
+            .script
+            .lock()
+            .ok()
+            .map(|mut script| script(&request, &self.events))
+        else {
+            return;
+        };
+        let _ = self.received.send(request);
+        let body = if status == 204 {
+            String::new()
+        } else {
+            body.to_string()
+        };
+        let _ = write!(
+            connection,
+            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+             connection: close\r\n\r\n{body}",
+            body.len()
+        );
+    }
+}
+
+/// A run store whose one opencode consultation runs a turn as `driver` plays it, and that
+/// consultation.
+fn running_in_a_store(
+    driver: agentmux::testing::Script,
+) -> Result<(RunStore, RunId, tempfile::TempDir)> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let launcher = std::sync::Arc::new(ScriptedLauncher::new([driver]));
+    let store = RunStore::open(dir.path(), launcher, std::collections::BTreeMap::new())
+        .or_fail()?
+        .with_driver("/opt/agentmux");
+    let started = store.start(&StartRequest {
+        delegate: Delegate::from_parts(
+            Vendor::Opencode,
+            "ollama/qwen",
+            None,
+            None,
+            PermissionOptions::default(),
+        )
+        .or_fail()?,
+        question: "q".to_owned(),
+        cwd: dir.path().to_path_buf(),
+        retention: Retention::Ttl,
+        env: std::collections::BTreeMap::new(),
+        billing: None,
+        force_codex_exec: false,
+        label: None,
+    })?;
+    Ok((store, started.run_id, dir))
+}
+
+/// The request at the start of `connection`.
+fn read_request(connection: &TcpStream) -> Option<Request> {
+    let mut reader = BufReader::new(connection);
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let mut parts = line.split_whitespace();
+    let (method, path) = (parts.next()?.to_owned(), parts.next()?.to_owned());
+    let mut length = 0;
+    let mut authorization = String::new();
+    loop {
+        let mut header = String::new();
+        reader.read_line(&mut header).ok()?;
+        let header = header.trim_end();
+        if header.is_empty() {
+            break;
+        }
+        let (name, value) = header.split_once(':')?;
+        match name.to_ascii_lowercase().as_str() {
+            "content-length" => length = value.trim().parse().ok()?,
+            "authorization" => value.trim().clone_into(&mut authorization),
+            _ => {}
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).ok()?;
+    Some(Request {
+        method,
+        path,
+        authorization,
+        body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+    })
+}
+
+/// Two steers wait when the turn starts: opencode takes the first, and ends the turn after queuing
+/// the second without taking it.
+/// Only the taken steer is in the capture and accepted; the other is rejected, and stays parked
+/// for the next follow-up to delete.
+/// Every request carries the password as opencode's Basic credentials.
+#[gtest]
+fn a_steer_the_turn_ends_without_is_rejected() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let mailbox = Mailbox::new(dir.path().join("steer"));
+    let taken = mailbox.submit("take this").or_fail()?;
+    let lost = mailbox.submit("lose this").or_fail()?;
+    let mut steers = 0;
+    let script = set_up_then(move |request, events| {
+        steers += 1;
+        let id = id_of(request);
+        let _ = events.send(if steers == 1 {
+            event("session.inbox.delivered", &json!({"inboxID": id}))
+        } else {
+            event("session.execution.succeeded", &json!({}))
+        });
+        (200, json!({"data": {"id": id}}))
+    });
+
+    let driven = run(&plan, script)?;
+
+    expect_that!(driven.outcome, eq(&DriverOutcome::TurnEnded));
+    expect_that!(
+        driven.captured("agentmux.steer"),
+        elements_are![eq(&json!({"type": "agentmux.steer", "text": "take this"}))]
+    );
+    expect_that!(
+        mailbox.reply(&taken).or_fail()?,
+        some(eq(&SteerReply::Accepted))
+    );
+    expect_that!(
+        mailbox.reply(&lost).or_fail()?,
+        some(matches_pattern!(SteerReply::Rejected { .. }))
+    );
+    // Each steer went with an id of the driver's, and would start nothing once parked.
+    let steer_bodies: Vec<&Value> = driven
+        .requests
+        .iter()
+        .filter(|request| request.body.get("delivery").is_some())
+        .map(|request| &request.body)
+        .collect();
+    for body in steer_bodies {
+        expect_that!(body["id"].as_str(), some(starts_with("msg_agentmux_")));
+        expect_that!(body["resume"], eq(&json!(false)));
+    }
+    expect_that!(
+        driven.requests,
+        each(field!(
+            Request.authorization,
+            eq("Basic b3BlbmNvZGU6c2VjcmV0")
+        ))
+    );
+    Ok(())
+}
+
+/// A cancellation seen during the setup stops it at the next request: a follow-up that reads its
+/// inbox as the caller cancels deletes nothing, sends no question, and ends cancelled.
+#[gtest]
+fn a_cancel_during_the_setup_sends_nothing_more() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let mut plan = plan(dir.path())?;
+    plan.session.continues = true;
+    let marker = dir.path().join("cancelling");
+    let inbox = format!("/api/session/{SESSION}/inbox");
+    let script = set_up_then({
+        let inbox = inbox.clone();
+        move |request, _| {
+            if request.is("GET", &inbox) {
+                let _ = std::fs::write(&marker, "");
+                return (200, json!({"data": [{"id": "msg_agentmux_old"}]}));
+            }
+            (204, Value::Null)
+        }
+    });
+
+    let driven = run(&plan, script)?;
+
+    expect_that!(driven.outcome, eq(&DriverOutcome::Cancelled));
+    expect_that!(
+        driven.calls().last().map(String::as_str),
+        some(eq(format!("GET {inbox}").as_str()))
+    );
+    Ok(())
+}
+
+/// A cancellation once the question runs interrupts it, and the interruption ends the turn as the
+/// store records a cancellation: cancelled, said so in the transcript, and not continued.
+/// The capture keeps the interruption opencode reported, and the driver ends nothing with it.
+///
+/// Paused time skips the wait the store gives a driver to leave on its own.
+#[gtest]
+#[tokio::test(start_paused = true)]
+async fn a_cancel_interrupts_the_running_question() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let marker = dir.path().join("cancelling");
+    let mut script = set_up_then(|request, events| {
+        if request.path.ends_with("/interrupt") {
+            let _ = events.send(event(
+                "session.execution.interrupted",
+                &json!({"reason": "user"}),
+            ));
+            return (200, json!({"interrupted": true}));
+        }
+        (404, Value::Null)
+    });
+    let script: Script = Box::new(move |request, events| {
+        let answer = script(request, events);
+        if request.path.ends_with("/prompt") {
+            let _ = std::fs::write(&marker, "");
+        }
+        answer
+    });
+
+    let driven = run(&plan, script)?;
+
+    expect_that!(driven.outcome, eq(&DriverOutcome::Cancelled));
+    expect_that!(
+        driven.calls().last().map(String::as_str),
+        some(eq(format!("POST /api/session/{SESSION}/interrupt").as_str()))
+    );
+    expect_that!(
+        driven.captured("session.execution.interrupted"),
+        elements_are![eq(&event(
+            "session.execution.interrupted",
+            &json!({"reason": "user"})
+        ))]
+    );
+    expect_that!(driven.captured("agentmux.turn.ended"), is_empty());
+
+    let (store, id, _dir) =
+        running_in_a_store(agentmux::testing::Script::running(&driven.capture))?;
+    let cancelled = store.cancel(&id).await?;
+    expect_that!(cancelled.outcome, eq(&Outcome::Cancelled));
+    expect_that!(cancelled.resumable, eq(false));
+    expect_that!(
+        store.page(&id, 0, usize::MAX)?.text,
+        contains_substring("_Turn 1 cancelled.")
+    );
+    expect_that!(store.follow_up(&id, "and now?").map(drop), err(anything()));
+    Ok(())
+}
+
+/// A question that ends on its own while the caller cancels has won the race, and completes: its
+/// terminal event and the driver's end reach the capture only once the store is stopping the
+/// driver.
+#[gtest]
+#[tokio::test(start_paused = true)]
+async fn a_question_that_ends_before_the_interrupt_completes() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let marker = dir.path().join("cancelling");
+    let mut set_up = set_up_then(|_, _| (404, Value::Null));
+    let script: Script = Box::new(move |request, events| {
+        let answer = set_up(request, events);
+        if request.path.ends_with("/prompt") {
+            let _ = std::fs::write(&marker, "");
+            let _ = events.send(event("session.execution.succeeded", &json!({})));
+        }
+        answer
+    });
+
+    let driven = run(&plan, script)?;
+
+    expect_that!(driven.outcome, eq(&DriverOutcome::TurnEnded));
+    // Split before the terminal event's line.
+    let at = driven
+        .capture
+        .find("session.execution.succeeded")
+        .or_fail()?;
+    let line_start = driven.capture[..at]
+        .rfind('\n')
+        .map_or(0, |newline| newline + 1);
+    let (running, ended) = driven.capture.split_at(line_start);
+    let (store, id, _dir) = running_in_a_store(agentmux::testing::Script::flushes_when_stopped(
+        running, ended,
+    ))?;
+    let cancelled = store.cancel(&id).await?;
+    expect_that!(
+        cancelled.outcome,
+        matches_pattern!(Outcome::Completed { .. })
+    );
+    Ok(())
+}
+
+/// A cancellation before opencode takes the question sends nothing, because there is nothing to
+/// interrupt yet; with the question not taken within the grace, the turn ends cancelled.
+#[gtest]
+fn no_interrupt_is_sent_before_opencode_takes_the_question() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let marker = dir.path().join("cancelling");
+    let mut script = set_up_then(|_, _| (404, Value::Null));
+    let script: Script = Box::new(move |request, events| {
+        if request.is("POST", &format!("/api/session/{SESSION}/prompt")) {
+            let _ = std::fs::write(&marker, "");
+            return (200, json!({"data": {"id": id_of(request)}}));
+        }
+        script(request, events)
+    });
+
+    let driven = run(&plan, script)?;
+
+    expect_that!(driven.outcome, eq(&DriverOutcome::Cancelled));
+    expect_that!(
+        driven.calls().last().map(String::as_str),
+        some(eq(format!("POST /api/session/{SESSION}/prompt").as_str()))
+    );
+    Ok(())
+}
+
+/// A run of the session that ends before opencode took the question was not the question's, so it
+/// fails the turn rather than completing it.
+#[gtest]
+fn a_terminal_before_the_question_is_taken_does_not_complete_the_turn() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let mut set_up = set_up_then(|_, _| (404, Value::Null));
+    let script: Script = Box::new(move |request, events| {
+        if request.is("POST", &format!("/api/session/{SESSION}/prompt")) {
+            let _ = events.send(event("session.execution.started", &json!({})));
+            let _ = events.send(event("session.execution.succeeded", &json!({})));
+            return (200, json!({"data": {"id": id_of(request)}}));
+        }
+        set_up(request, events)
+    });
+
+    let driven = run(&plan, script)?;
+
+    expect_that!(
+        driven.outcome,
+        matches_pattern!(DriverOutcome::Failed(contains_substring(
+            "before it took the question"
+        )))
+    );
+    // The capture keeps the run's events, and neither opens the turn to steers nor ends it.
+    let folded = stream::fold(Vendor::Opencode, 0, "q", &driven.capture);
+    expect_that!(driven.captured("session.execution.succeeded"), len(eq(1)));
+    expect_that!(folded.turn.outcome, eq(&Outcome::Running));
+    expect_that!(folded.input, eq(TurnInput::Pending));
+    Ok(())
+}
+
+/// A turn of a first question in which opencode sends `extra` once it took the question, then
+/// ends it.
+fn run_with_event(extra: Value) -> Result<DriverRun> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let mut set_up = set_up_then(|_, _| (404, Value::Null));
+    let script: Script = Box::new(move |request, events| {
+        let answer = set_up(request, events);
+        if request.path.ends_with("/prompt") {
+            let _ = events.send(extra.clone());
+            let _ = events.send(event("session.execution.succeeded", &json!({})));
+        }
+        answer
+    });
+    run(&plan, script)
+}
+
+/// A session event that names no session could have been the turn's, so it fails the turn as an
+/// incomplete capture rather than being dropped.
+#[gtest]
+fn a_session_event_without_its_session_fails_the_turn() -> Result<()> {
+    let driven = run_with_event(json!({"type": "session.text.delta", "data": {"delta": "x"}}))?;
+
+    expect_that!(
+        driven.outcome,
+        matches_pattern!(DriverOutcome::Failed(contains_substring("incomplete")))
+    );
+    Ok(())
+}
+
+/// A plugin's `rpc.*` event names a session in whatever form its plugin chose, so one whose
+/// session is not the turn's, here a number, is dropped and the turn goes on.
+#[gtest]
+fn a_plugin_event_with_a_session_of_its_own_is_dropped() -> Result<()> {
+    let driven = run_with_event(json!({"type": "rpc.progress", "data": {"sessionID": 7}}))?;
+
+    expect_that!(driven.outcome, eq(&DriverOutcome::TurnEnded));
+    expect_that!(driven.captured("rpc.progress"), is_empty());
+    Ok(())
+}
+
+/// A question whose request times out may still have reached opencode, so the driver follows the
+/// event stream, which says it was taken and ran to its end.
+#[gtest]
+fn a_question_whose_request_times_out_is_followed() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let mut set_up = set_up_then(|_, _| (404, Value::Null));
+    let script: Script = Box::new(move |request, events| {
+        let answer = set_up(request, events);
+        if request.path.ends_with("/prompt") {
+            let _ = events.send(event("session.execution.succeeded", &json!({})));
+            // Longer than the test's setup deadline, which bounds the request.
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        answer
+    });
+
+    let driven = run(&plan, script)?;
+
+    expect_that!(driven.outcome, eq(&DriverOutcome::TurnEnded));
+    expect_that!(driven.captured("session.execution.succeeded"), len(eq(1)));
+    Ok(())
+}
+
+/// An event stream that ends before the turn did fails it as an incomplete capture, and the
+/// capture still names the session, so a follow-up can continue it.
+#[gtest]
+fn a_lost_event_stream_fails_the_turn_and_keeps_its_session() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let mut script = set_up_then(|_, _| (404, Value::Null));
+    let script: Script = Box::new(move |request, events| {
+        let answer = script(request, events);
+        if request.path.ends_with("/prompt") {
+            let _ = events.send(Value::Null);
+        }
+        answer
+    });
+
+    let driven = run(&plan, script)?;
+
+    expect_that!(
+        driven.outcome,
+        matches_pattern!(DriverOutcome::Failed(contains_substring("incomplete")))
+    );
+    expect_that!(
+        driven.captured("session"),
+        elements_are![eq(&json!({"type": "session", "id": SESSION}))]
+    );
+    Ok(())
+}
+
+/// The model must be one opencode lists, and an effort one of its variants or `default`; either
+/// mistake fails naming what opencode offers, before any session is made.
+#[gtest]
+fn a_model_or_variant_opencode_lacks_fails_the_setup() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let mut unknown_model = plan(dir.path())?;
+    unknown_model.model = ModelId::parse("ollama/nope").or_fail()?;
+    let mut unknown_variant = plan(dir.path())?;
+    unknown_variant.effort = Some(Effort::parse("xhigh").or_fail()?);
+
+    let driven = run(&unknown_model, set_up_then(|_, _| (404, Value::Null)))?;
+    expect_that!(
+        driven.outcome,
+        matches_pattern!(DriverOutcome::Failed(contains_substring(
+            "does not offer `ollama/nope`; it offers: ollama/qwen"
+        )))
+    );
+    let driven = run(&unknown_variant, set_up_then(|_, _| (404, Value::Null)))?;
+    expect_that!(
+        driven.outcome,
+        matches_pattern!(DriverOutcome::Failed(contains_substring(
+            "no variant `xhigh`; it has `default`, `high`"
+        )))
+    );
+    expect_that!(driven.calls(), not(contains(eq("POST /api/session"))));
+    Ok(())
+}
+
+/// Only opencode 2.4.1 and later 2.x releases are driven: an earlier 2.x, a prerelease of the
+/// audited one and a 3.x are all refused, naming the release.
+#[gtest]
+fn a_release_outside_the_audited_line_is_refused() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    for version in ["2.3.9", "2.4.1-beta.1", "3.0.0"] {
+        let mut set_up = set_up_then(|_, _| (404, Value::Null));
+        let script: Script = Box::new(move |request, events| {
+            if request.is("GET", "/api/info") {
+                return (200, json!({"version": version}));
+            }
+            set_up(request, events)
+        });
+        let driven = run(&plan(dir.path())?, script)?;
+        expect_that!(
+            driven.outcome,
+            matches_pattern!(DriverOutcome::Failed(contains_substring(format!(
+                "opencode {version} is not a release"
+            ))))
+        );
+    }
+    Ok(())
+}
+
+/// A follow-up deletes only the steers an earlier turn of the driver's left parked, keeping what a
+/// plugin queued, and only then sends its question.
+#[gtest]
+fn a_follow_up_deletes_only_its_own_parked_steers() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let mut plan = plan(dir.path())?;
+    plan.session.continues = true;
+    let inbox = format!("/api/session/{SESSION}/inbox");
+    let mut script = set_up_then({
+        let inbox = inbox.clone();
+        move |request, _| {
+            if request.is("GET", &inbox) {
+                let parked = [
+                    json!({"id": "msg_agentmux_old"}),
+                    json!({"id": "msg_plugin"}),
+                ];
+                return (200, json!({"data": parked}));
+            }
+            (
+                if request.method == "DELETE" { 204 } else { 404 },
+                Value::Null,
+            )
+        }
+    });
+    let script: Script = Box::new(move |request, events| {
+        let answer = script(request, events);
+        if request.path.ends_with("/prompt") {
+            let _ = events.send(event("session.execution.succeeded", &json!({})));
+        }
+        answer
+    });
+
+    let driven = run(&plan, script)?;
+
+    let calls = driven.calls();
+    let deletes: Vec<String> = calls
+        .iter()
+        .filter(|call| call.starts_with("DELETE"))
+        .cloned()
+        .collect();
+    expect_that!(
+        deletes,
+        elements_are![eq(&format!("DELETE {inbox}/msg_agentmux_old"))]
+    );
+    expect_that!(
+        calls.last().map(String::as_str),
+        some(eq(format!("POST /api/session/{SESSION}/prompt").as_str()))
+    );
+    Ok(())
+}
+
+/// A follow-up whose session opencode does not have fails before anything is sent.
+#[gtest]
+fn a_follow_up_into_a_missing_session_fails() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let mut plan = plan(dir.path())?;
+    plan.session.continues = true;
+    let session = format!("/api/session/{SESSION}");
+    let mut set_up = set_up_then(|_, _| (404, Value::Null));
+    let script: Script = Box::new(move |request, events| {
+        if request.is("GET", &session) {
+            return (404, json!({"_tag": "SessionNotFoundError"}));
+        }
+        set_up(request, events)
+    });
+
+    let driven = run(&plan, script)?;
+
+    expect_that!(
+        driven.outcome,
+        matches_pattern!(DriverOutcome::Failed(contains_substring("has no session")))
+    );
+    expect_that!(driven.capture, eq(""));
+    Ok(())
+}

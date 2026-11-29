@@ -1,8 +1,8 @@
-//! Steered consultations against the real `codex app-server`, the real `claude` and the real
-//! `pi`.
+//! Steered consultations against the real `codex app-server`, the real `claude`, the real `pi`
+//! and the real `opencode`.
 //!
-//! The only tests of this crate that spend a turn and need a logged-in CLI, or for pi a model it
-//! can reach, so they are `#[ignore]`d and CI passes without them.
+//! The only tests of this crate that spend a turn and need a logged-in CLI, or for pi and opencode
+//! a model they can reach, so they are `#[ignore]`d and CI passes without them.
 //! Run them by hand after upgrading either CLI, outside any sandbox, because the delegate saves
 //! its session where the sandbox would not let it:
 //!
@@ -15,7 +15,8 @@
 //! the machine's `agentmux.toml`; without one the file's default, or the CLI's own login, is
 //! used.
 //! The pi test runs [`PI_MODEL`] through pi's own configuration, which `PI_CODING_AGENT_DIR` can
-//! point at a directory whose `models.json` names it.
+//! point at a directory whose `models.json` names it; the opencode test runs it from the local
+//! Ollama opencode finds by itself.
 //! The driver and the supervisor are the `agentmux` built with these tests, never an installed
 //! one.
 //! The store is kept, and its path printed, so a failure's capture can be read afterwards.
@@ -29,7 +30,7 @@ use agentmux::delegate::{
     AccountAlias, AccountChoice, Delegate, Effort, Isolation, ModelId, Permissions,
 };
 use agentmux::launch::ProcessLauncher;
-use agentmux::run::{Retention, RunId, RunStatus, RunStore, StartRequest};
+use agentmux::run::{Retention, RunError, RunId, RunStatus, RunStore, StartRequest, SteerError};
 use agentmux::transcript::Outcome;
 use agentmux::vendor::claude::{ClaudePermissionMode, ClaudePermissions, ClaudeTool};
 use agentmux::vendor::codex::{CodexPermissions, CodexSandbox};
@@ -43,8 +44,13 @@ const MODEL: &str = "gpt-6-luna";
 /// The cheapest Claude model, which still runs a command and follows an instruction.
 const CLAUDE_MODEL: &str = "haiku";
 
-/// The pi model the pi test runs: a local Ollama model, which pi's own configuration names.
+/// The model the pi and opencode tests run: a local Ollama model, which pi's own configuration
+/// names and opencode finds.
 const PI_MODEL: &str = "ollama/qwen3.6:27b-64k";
+
+/// How long a pi or opencode turn on [`PI_MODEL`] is given, which on a machine whose GPU it does
+/// not fit runs for minutes.
+const TURN_WAIT: Duration = Duration::from_mins(15);
 
 /// What the Claude test steers its turn with.
 const STEER: &str = "Also put the word STEERED at the end of that line.";
@@ -217,7 +223,7 @@ async fn a_live_claude_turn_is_steered() -> Result<()> {
     );
     let run_dir = started.transcript_path.parent().or_fail()?.to_path_buf();
     let deadline = Instant::now() + Duration::from_secs(60);
-    while !capture_lines(&run_dir)?
+    while !capture_lines(&run_dir, 1)?
         .iter()
         .any(|line| bash_call(line).is_some())
     {
@@ -233,7 +239,7 @@ async fn a_live_claude_turn_is_steered() -> Result<()> {
     assert_that!(status.outcome, matches_pattern!(Outcome::Completed { .. }));
     assert_that!(page.text, contains_substring("### user (steer)"));
     // Claude took the steer once Bash had finished, and before it reported its result.
-    let lines = capture_lines(&run_dir)?;
+    let lines = capture_lines(&run_dir, 1)?;
     let bash = lines.iter().find_map(bash_call).or_fail()?;
     let finished = lines
         .iter()
@@ -263,11 +269,12 @@ async fn a_live_claude_turn_is_steered() -> Result<()> {
 
 /// The lines of the first turn's capture in the consultation at `run_dir`, as far as they are
 /// written, which is none before the supervisor has started Claude.
-fn capture_lines(run_dir: &Path) -> Result<Vec<Value>> {
-    let capture = match std::fs::read_to_string(run_dir.join("turns/0001/events.jsonl")) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        read => read.or_fail()?,
-    };
+fn capture_lines(run_dir: &Path, turn: u32) -> Result<Vec<Value>> {
+    let capture =
+        match std::fs::read_to_string(run_dir.join(format!("turns/{turn:04}/events.jsonl"))) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+            read => read.or_fail()?,
+        };
     Ok(capture
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
@@ -346,6 +353,48 @@ async fn wait_for_status(
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs pi and the model it names in its configuration"]
 async fn a_live_pi_turn_is_steered_followed_up_and_cancelled() -> Result<()> {
+    let delegate = Delegate {
+        model: ModelId::parse(PI_MODEL).or_fail()?,
+        effort: Some(Effort::parse("off").or_fail()?),
+        account: AccountChoice::Default,
+        isolation: None,
+        permissions: Permissions::Pi,
+    };
+    steer_follow_up_and_cancel(delegate, "tool_execution_start", "message_update").await
+}
+
+/// Start, steer, finish, follow up, and cancel one opencode consultation over the real
+/// `opencode serve`, and leave no opencode running.
+///
+/// The prompts are short, because opencode gives a provider five minutes to start answering and a
+/// local model that does not fit the GPU reads a long prompt slowly.
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs opencode and the local Ollama model it finds"]
+async fn a_live_opencode_turn_is_steered_followed_up_and_cancelled() -> Result<()> {
+    let delegate = Delegate {
+        model: ModelId::parse(PI_MODEL).or_fail()?,
+        effort: None,
+        account: AccountChoice::Default,
+        isolation: None,
+        permissions: Permissions::Opencode,
+    };
+    steer_follow_up_and_cancel(
+        delegate,
+        "session.step.first-token",
+        "session.step.first-token",
+    )
+    .await
+}
+
+/// Start, steer, finish, follow up, and cancel one consultation of a driven `delegate`, steering
+/// it once its capture shows `steer_at` and cancelling its last turn once that shows `output_at`,
+/// and leave none of its processes running.
+async fn steer_follow_up_and_cancel(
+    delegate: Delegate,
+    steer_at: &str,
+    output_at: &str,
+) -> Result<()> {
     let env: BTreeMap<String, String> = std::env::vars().collect();
     let root = tempfile::tempdir().or_fail()?.keep();
     let project = root.join("project");
@@ -360,13 +409,7 @@ async fn a_live_pi_turn_is_steered_followed_up_and_cancelled() -> Result<()> {
         .with_driver(env!("CARGO_BIN_EXE_agentmux"));
 
     let started = store.start(&StartRequest {
-        delegate: Delegate {
-            model: ModelId::parse(PI_MODEL).or_fail()?,
-            effort: Some(Effort::parse("off").or_fail()?),
-            account: AccountChoice::Default,
-            isolation: None,
-            permissions: Permissions::Pi,
-        },
+        delegate,
         question:
             "Remember the secret word ZEPPELIN. Read the file notes.txt with your read tool. \
                    Then reply with one line: LIVE_DONE, followed by anything else you have been \
@@ -385,20 +428,14 @@ async fn a_live_pi_turn_is_steered_followed_up_and_cancelled() -> Result<()> {
         started.transcript_path.display()
     );
     let run_dir = started.transcript_path.parent().or_fail()?.to_path_buf();
-    // Sent once pi runs its tool, after its first model call, which on a local model can take
-    // longer than a steer waits to be confirmed; pi takes it before its next one.
-    let deadline = Instant::now() + Duration::from_secs(240);
-    while !capture_lines(&run_dir)?
-        .iter()
-        .any(|line| line_type(line) == Some("tool_execution_start"))
-    {
-        assert_that!(Instant::now() < deadline, eq(true), "pi never ran its tool");
-        tokio::time::sleep(Duration::from_millis(200)).await;
+    // Sent at `steer_at`, before the model call it is meant for; on a slow local model the
+    // delegate takes it later than a steer waits to be confirmed, so the transcript decides.
+    wait_for_line(&run_dir, 1, steer_at).await?;
+    match store.steer(&id, STEER).await {
+        Ok(_) | Err(RunError::Steer(SteerError::Unconfirmed { .. })) => {}
+        Err(err) => return Err(err).or_fail(),
     }
-    store.steer(&id, STEER).await?;
-    store
-        .wait_until_terminal(&id, Duration::from_secs(300))
-        .await?;
+    store.wait_until_terminal(&id, TURN_WAIT).await?;
     let (status, page) = store.view(&id, 0, usize::MAX)?;
     assert_that!(status.outcome, matches_pattern!(Outcome::Completed { .. }));
     assert_that!(page.text, contains_substring("### user (steer)"));
@@ -406,16 +443,14 @@ async fn a_live_pi_turn_is_steered_followed_up_and_cancelled() -> Result<()> {
     assert_that!(reply, contains_substring("LIVE_DONE"));
     assert_that!(reply, contains_substring("STEERED"));
 
-    // A follow-up continues the session pi saved in the consultation's directory, so it recalls
-    // the word only the first question named.
+    // A follow-up continues the session kept in the consultation's directory, so it recalls the
+    // word only the first question named.
     wait_for_status(&store, &id, "the driver never left", |status| {
         status.resumable
     })
     .await?;
     store.follow_up(&id, "What was the secret word? Reply with only the word.")?;
-    store
-        .wait_until_terminal(&id, Duration::from_secs(300))
-        .await?;
+    store.wait_until_terminal(&id, TURN_WAIT).await?;
     let (followed, page) = store.view(&id, status.transcript_bytes, usize::MAX)?;
     assert_that!(
         followed.outcome,
@@ -425,7 +460,8 @@ async fn a_live_pi_turn_is_steered_followed_up_and_cancelled() -> Result<()> {
     let (_, replies) = page.text.split_once("### assistant").or_fail()?;
     assert_that!(replies, contains_substring("ZEPPELIN"));
 
-    // A long turn is aborted over RPC once it runs, and nothing of pi's is left running.
+    // A long turn is stopped once the model answers, within the driver's own budget, so the store
+    // never had to signal it, and nothing of the delegate's is left running.
     wait_for_status(&store, &id, "the driver never left", |status| {
         status.resumable
     })
@@ -434,18 +470,17 @@ async fn a_live_pi_turn_is_steered_followed_up_and_cancelled() -> Result<()> {
         &id,
         "Count from one to five hundred in words, one number per line, then reply LIVE_LATE.",
     )?;
-    wait_for_status(&store, &id, "the turn never started", |status| {
-        status.steerable
-    })
-    .await?;
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    wait_for_line(&run_dir, 3, output_at).await?;
     let cancel_started_at = Instant::now();
     let cancelled = store.cancel(&id).await?;
-    eprintln!("cancel took {:?}", cancel_started_at.elapsed());
+    assert_that!(
+        cancel_started_at.elapsed(),
+        lt(agentmux::driver::STOP_BUDGET)
+    );
     assert_that!(cancelled.outcome, eq(&Outcome::Cancelled));
     let page = store.page(&id, followed.transcript_bytes, usize::MAX)?;
     assert_that!(page.text, contains_substring("_Turn 3 cancelled."));
-    // The aborted turn keeps what pi streamed, and never got to its answer.
+    // The stopped turn keeps what the delegate streamed, and never got to its answer.
     let replies = page
         .text
         .split_once("### assistant")
@@ -456,13 +491,26 @@ async fn a_live_pi_turn_is_steered_followed_up_and_cancelled() -> Result<()> {
     assert_that!(
         cancelled.unrecognised.summary(),
         none(),
-        "pi's events have drifted"
+        "the delegate's events have drifted"
     );
     Ok(())
 }
 
-/// The pid of every process whose command line names `path`, which for a pi turn's driver and
-/// pi is its consultation's directory, as Linux's `/proc` says.
+/// Wait until turn `turn` of the consultation in `run_dir` has captured a line of type `kind`.
+async fn wait_for_line(run_dir: &Path, turn: u32, kind: &str) -> Result<()> {
+    let deadline = Instant::now() + TURN_WAIT;
+    while !capture_lines(run_dir, turn)?
+        .iter()
+        .any(|line| line_type(line) == Some(kind))
+    {
+        assert_that!(Instant::now() < deadline, eq(true), "no {kind} came");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    Ok(())
+}
+
+/// The pid of every process whose command line or environment names `path`, which for a driven
+/// turn's driver, pi and opencode is its consultation's directory, as Linux's `/proc` says.
 #[cfg(target_os = "linux")]
 fn processes_naming(path: &Path) -> Result<Vec<u32>> {
     let path = path.to_string_lossy();
@@ -476,11 +524,12 @@ fn processes_naming(path: &Path) -> Result<Vec<u32>> {
         else {
             continue;
         };
-        // A process that exited since the listing has no command line any more.
-        let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
-            continue;
-        };
-        if String::from_utf8_lossy(&cmdline).contains(path.as_ref()) {
+        // A process that exited since the listing has neither any more.
+        let names = ["cmdline", "environ"].iter().any(|file| {
+            std::fs::read(entry.path().join(file))
+                .is_ok_and(|text| String::from_utf8_lossy(&text).contains(path.as_ref()))
+        });
+        if names {
             found.push(pid);
         }
     }

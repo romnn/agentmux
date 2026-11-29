@@ -22,4 +22,7 @@ extend-ignore-re = [
 
   # The one chunk of a recorded agy reply that splits a word where it fell.
   "\"text_delta\":\" command produced the fo\"",
+
+  # opencode's event and message ids, whose random letters can spell a typo.
+  "\"(evt|msg)_[0-9A-Za-z]+\"",
 ]

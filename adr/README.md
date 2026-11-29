@@ -82,6 +82,8 @@ A new decision gets a record with the next number.
   launch agentmux builds: by argument, or by environment it sets after every other layer.
 - [0037](0037-pi-driven-over-rpc-with-the-users-configuration.md): A pi turn is driven over
   `pi --mode rpc`, read-only, with the user's own configuration.
+- [0038](0038-opencode-driven-over-serve-in-a-home-of-its-own.md): An opencode turn is driven over
+  `opencode serve --stdio`, read-only, in a home of its own.
 
 ## Run lifecycle and transcripts
 

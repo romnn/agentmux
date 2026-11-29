@@ -1,0 +1,159 @@
+//! The opencode CLI, `opencode`: the isolated, read-only server it runs as, driven over
+//! `opencode serve --stdio`, and the variables that decide who it bills.
+//!
+//! Every opencode turn is driven by agentmux (see [`driver`]), so a running turn takes a steer.
+//! It always runs isolated, in a home of the consultation's own that holds its configuration,
+//! database and cache: ADR 0038 records why, and what still loads.
+
+pub mod driver;
+pub mod fold;
+
+use std::collections::BTreeMap;
+
+use crate::accounting::{ReadSpend, Scope, Tokens};
+use crate::delegate::{
+    Billing, Delegate, DelegateError, DriverPlan, Invocation, Isolation, LaunchRequest,
+    PreparedLaunch, SessionRef, Vendor,
+};
+use crate::run::LaunchMode;
+use crate::transcript::Usage;
+use driver::{OpencodePlan, OpencodeSession};
+
+/// opencode's own arguments for one turn under `isolation`, with every `OPENCODE_*` name removed
+/// from `env`: the driver sets the ones the server runs with over every other layer.
+///
+/// Under [`Billing::Subscription`], `GOOGLE_CLOUD_PROJECT` is removed too, because opencode's
+/// Vertex plugin bills that project.
+/// agy reads it as well, so it is not among the billing names every vendor shares.
+///
+/// `serve --stdio` announces a loopback port of the system's choosing on stdout and lives as long
+/// as its stdin is open.
+///
+/// # Errors
+///
+/// Returns [`DelegateError::OpencodeInherits`] for a delegate that would load the user's
+/// configuration: opencode's database holds the user's logins beside its sessions.
+pub(crate) fn native_args(
+    isolation: Isolation,
+    billing: Billing,
+    env: &mut BTreeMap<String, String>,
+) -> Result<Vec<String>, DelegateError> {
+    if isolation.inherits() {
+        return Err(DelegateError::OpencodeInherits);
+    }
+    env.retain(|name, _| {
+        let upper = name.to_ascii_uppercase();
+        let vertex_project = billing == Billing::Subscription && upper == "GOOGLE_CLOUD_PROJECT";
+        !(upper.starts_with("OPENCODE_") || vertex_project)
+    });
+    Ok(
+        ["serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"]
+            .map(str::to_owned)
+            .into(),
+    )
+}
+
+/// How a run store launches `invocation`, opencode's own command for one turn of `delegate`:
+/// always through the driver, with the home in `opencode/` of the consultation's directory and the
+/// session a first turn names.
+///
+/// # Errors
+///
+/// Returns [`DelegateError::OpencodeUndriven`] for a store without a driver.
+pub(crate) fn prepare(
+    delegate: &Delegate,
+    mut invocation: Invocation,
+    request: &LaunchRequest<'_>,
+) -> Result<PreparedLaunch, DelegateError> {
+    let driver = request.driver.ok_or(DelegateError::OpencodeUndriven)?;
+    let session = match request.resume {
+        Some(id) => OpencodeSession {
+            id: id.clone(),
+            continues: true,
+        },
+        None => OpencodeSession {
+            id: SessionRef::parse(&format!("ses_agentmux_{}", uuid::Uuid::new_v4().simple()))?,
+            continues: false,
+        },
+    };
+    let plan = OpencodePlan {
+        program: Vendor::Opencode.program().to_owned(),
+        args: invocation.args().to_vec(),
+        model: delegate.model.clone(),
+        effort: delegate.effort.clone(),
+        session,
+        home: request.run_dir.join("opencode"),
+        cwd: request.cwd.to_path_buf(),
+        billing: invocation.billing(),
+        turn_dir: request.turn.root.clone(),
+    };
+    invocation.set_driver_command(
+        driver,
+        driver::SUBCOMMAND,
+        &request.turn.opencode_plan_path(),
+    );
+    Ok(PreparedLaunch {
+        invocation,
+        mode: LaunchMode::Driven,
+        driver_plan: Some(DriverPlan::Opencode(plan)),
+    })
+}
+
+/// What an opencode turn's report says it spent.
+///
+/// The fold adds up every step and compaction of the turn, each once, so the tokens cover the
+/// turn; they count cache reads and writes beside `input`.
+/// opencode's own price is an estimate from its model catalog, so none is kept.
+pub(crate) fn read_spend(usage: &Usage) -> ReadSpend {
+    ReadSpend {
+        tokens: Tokens::cache_beside_input(usage),
+        tokens_cover: Scope::Turn,
+        price_covers: None,
+    }
+}
+
+/// Whether `upper`, a name in upper case, puts opencode on a provider's API, another endpoint or
+/// another account, beyond what [`crate::delegate::is_billing_env_name`] catches for every vendor.
+///
+/// Read from opencode 2.4.1: the variables its running server registers as a provider's login,
+/// with the catalog refresh off, and the credential and endpoint selectors its provider plugins
+/// read, as ADR 0038 records.
+pub(crate) fn is_billing_env_name(upper: &str) -> bool {
+    [
+        "ABLIT_KEY",
+        "AICORE_SERVICE_KEY",
+        "AICORE_DEPLOYMENT_ID",
+        "AICORE_RESOURCE_GROUP",
+        "AZURE_RESOURCE_NAME",
+        "AZURE_COGNITIVE_SERVICES_RESOURCE_NAME",
+        "BAILING_API_TOKEN",
+        "CLARIFAI_PAT",
+        "CLOUDFLARE_API_TOKEN",
+        "CLOUDFLARE_WORKERS_AI_TOKEN",
+        "DATABRICKS_HOST",
+        "DATABRICKS_TOKEN",
+        "DIGITALOCEAN_ACCESS_TOKEN",
+        "FRIENDLI_TOKEN",
+        "GITLAB_TOKEN",
+        "GITLAB_INSTANCE_URL",
+        "GITLAB_OAUTH_CLIENT_ID",
+        "GOOGLE_VERTEX_PROJECT",
+        "GOOGLE_VERTEX_LOCATION",
+        "VERTEX_LOCATION",
+        "GCP_PROJECT",
+        "GCLOUD_PROJECT",
+        "INFOMANIAK_PRODUCT_ID",
+        "MODAL_PROXY_TOKEN",
+        "NEON_AI_GATEWAY_TOKEN",
+        "RUNINFRA_GATEWAY_KEY",
+        "SNOWFLAKE_ACCOUNT",
+        "SNOWFLAKE_CORTEX_PAT",
+        "SNOWFLAKE_CORTEX_TOKEN",
+        "SUBMODEL_INSTAGEN_ACCESS_KEY",
+        "TURION_API_TOKEN",
+        "WATSONX_AI_APIKEY",
+        "WATSONX_AI_PROJECT_ID",
+        "ZENIFRA_AI_KEY",
+    ]
+    .contains(&upper)
+}
