@@ -65,6 +65,15 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 /// The provider package opencode 2.4.1 drives an OpenAI-compatible endpoint with.
 const OPENAI_COMPATIBLE: &str = "@opencode/ai/providers/openai-compatible";
 
+/// The variable that carries a keyed provider's key to the driver and on to opencode, where only
+/// the provider the driver generates reads it.
+///
+/// It is a billing name, so every scrub removes it; the driver hands it to opencode after its own.
+pub const KEY_ENV: &str = "AGENTMUX_OPENCODE_API_KEY";
+
+/// What stands in for the provider's key in everything the driver writes.
+const REDACTED: &str = "[redacted]";
+
 /// Everything the driver needs to run one opencode turn, written into the turn directory before
 /// the launch.
 ///
@@ -86,9 +95,6 @@ pub struct OpencodePlan {
     pub home: PathBuf,
     /// The directory the delegate reads the project from.
     pub cwd: PathBuf,
-    /// The pricing the turn may run on; under [`Billing::Subscription`] the driver scrubs
-    /// opencode's environment again.
-    pub billing: Billing,
     /// The turn's directory, which holds every file the driver reads or writes besides its
     /// capture.
     pub turn_dir: PathBuf,
@@ -126,10 +132,15 @@ impl OpencodePlan {
 
     /// What opencode runs with over the launch's environment: the consultation's own home, the
     /// switches that keep the project's configuration and the user's Claude Code files out,
-    /// `password`, and the plan's provider.
-    fn server_env(&self, password: &str) -> BTreeMap<String, String> {
+    /// `password`, and the plan's provider with `key`, a keyed provider's key.
+    fn server_env(&self, password: &str, key: Option<&str>) -> BTreeMap<String, String> {
         let below = |name: &str| self.home.join(name).to_string_lossy().into_owned();
         let provider = self.provider.as_ref().map(config_content);
+        let keyed = self
+            .provider
+            .as_ref()
+            .is_some_and(|named| named.provider.api_key_env.is_some());
+        let key = key.filter(|_| keyed).map(|key| (KEY_ENV, key.to_owned()));
         [
             ("HOME", below("")),
             ("USERPROFILE", below("")),
@@ -147,6 +158,7 @@ impl OpencodePlan {
         ]
         .into_iter()
         .chain(provider.map(|content| ("OPENCODE_CONFIG_CONTENT", content)))
+        .chain(key)
         .map(|(name, value)| (name.to_owned(), value))
         .collect()
     }
@@ -183,8 +195,8 @@ fn config_content(NamedProvider { id, provider }: &NamedProvider) -> String {
         "settings".to_owned(),
         json!({ "baseURL": provider.base_url }),
     );
-    if let Some(name) = &provider.api_key_env {
-        definition.insert("env".to_owned(), json!([name]));
+    if provider.api_key_env.is_some() {
+        definition.insert("env".to_owned(), json!([KEY_ENV]));
     }
     definition.insert("models".to_owned(), Value::Object(models));
     let mut providers = serde_json::Map::new();
@@ -228,17 +240,19 @@ pub fn drive(plan_path: &Path) -> i32 {
     }
 
     let password = uuid::Uuid::new_v4().simple().to_string();
+    let key = crate::host_env().remove(KEY_ENV);
     let adopting = adopt_orphans();
     contain_descendants();
     let Server {
         mut child,
         to_server,
+        // Scrubbed whatever the turn's pricing: opencode bills only the key the driver hands it.
     } = match spawn_server(
         &plan.program,
         &plan.args,
         &plan.cwd,
-        plan.billing,
-        &plan.server_env(&password),
+        Billing::Subscription,
+        &plan.server_env(&password, key.as_deref()),
     ) {
         Ok(spawned) => spawned,
         Err(err) => {
@@ -272,6 +286,7 @@ pub fn drive(plan_path: &Path) -> i32 {
         &mut capture_writer,
         BufReader::new(from_server),
         &password,
+        key.as_deref(),
         &mut || !matches!(child.try_wait(), Ok(None)),
         DriverTimeouts::default(),
     );
@@ -294,13 +309,20 @@ pub fn drive(plan_path: &Path) -> i32 {
 /// `password`.
 ///
 /// This is all of [`drive`] but the process: a test drives it against a scripted server.
+/// `key` is a keyed provider's key, which nothing the driver records or reports carries.
 /// `server_exited` says whether opencode has gone.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a separate input of one turn that a test of a scripted server supplies \
+              apart; grouping the password and the key would only hide which secret is which"
+)]
 pub fn drive_with(
     plan: &OpencodePlan,
     question: &str,
     capture_writer: &mut dyn Write,
     from_server: impl BufRead + Send + 'static,
     password: &str,
+    key: Option<&str>,
     server_exited: &mut dyn FnMut() -> bool,
     timeouts: DriverTimeouts,
 ) -> DriverOutcome {
@@ -321,6 +343,7 @@ pub fn drive_with(
         server_exited,
         timeouts,
         mailbox: Mailbox::new(plan.turn().steer_dir()),
+        key: key.filter(|key| !key.is_empty()),
         agent,
         authorization: format!("Basic {credentials}"),
         base_url: String::new(),
@@ -338,7 +361,7 @@ pub fn drive_with(
     {
         Ok(outcome) => outcome,
         Err(Stop::Cancelled) => DriverOutcome::Cancelled,
-        Err(Stop::Failed(reason)) => DriverOutcome::Failed(reason),
+        Err(Stop::Failed(reason)) => DriverOutcome::Failed(driver.redact(&reason)),
     };
     driver.answer_unsettled_steers();
     outcome
@@ -432,6 +455,8 @@ struct TurnDriver<'a> {
     server_exited: &'a mut dyn FnMut() -> bool,
     timeouts: DriverTimeouts,
     mailbox: Mailbox,
+    /// A keyed provider's key, which [`Self::redact`] keeps out of everything the driver writes.
+    key: Option<&'a str>,
     agent: ureq::Agent,
     authorization: String,
     /// The origin opencode announced.
@@ -455,8 +480,16 @@ struct TurnDriver<'a> {
 }
 
 impl TurnDriver<'_> {
-    /// Append one line to the capture, flushed at once so a `tail` sees it.
+    /// `text` without the provider's key, which an endpoint may echo in an error.
+    fn redact(&self, text: &str) -> String {
+        self.key
+            .map_or_else(|| text.to_owned(), |key| text.replace(key, REDACTED))
+    }
+
+    /// Append one line to the capture, without the provider's key, flushed at once so a `tail`
+    /// sees it.
     fn record(&mut self, line: &str) -> Result<(), String> {
+        let line = self.redact(line);
         writeln!(self.capture_writer, "{line}")
             .and_then(|()| self.capture_writer.flush())
             .map_err(|err| format!("cannot write the event capture: {err}"))
@@ -752,7 +785,7 @@ impl TurnDriver<'_> {
                 "opencode answered `POST {path}` with {status}: {body}"
             ))),
             Err(Stop::Failed(reason)) => {
-                eprintln!("agentmux: {reason}");
+                eprintln!("agentmux: {}", self.redact(&reason));
                 Ok(())
             }
             Err(Stop::Cancelled) => Err(Stop::Cancelled),
@@ -818,7 +851,7 @@ impl TurnDriver<'_> {
                     // One that failed leaves the turn to the grace, which ends it cancelled all
                     // the same.
                     if let Err(Stop::Failed(reason)) = self.expect("POST", &path, None, 200) {
-                        eprintln!("agentmux: {reason}");
+                        eprintln!("agentmux: {}", self.redact(&reason));
                     }
                 }
                 continue;
@@ -944,7 +977,7 @@ impl TurnDriver<'_> {
             Ok(Reply { status, body }) => self.write_steer_reply(
                 &claim,
                 &SteerReply::Rejected {
-                    reason: format!("opencode refused it with {status}: {body}"),
+                    reason: self.redact(&format!("opencode refused it with {status}: {body}")),
                 },
             ),
         }
@@ -1077,8 +1110,8 @@ mod tests {
         );
     }
 
-    /// A keyed provider names the variable its key is read from, never the key, and a model's
-    /// listed efforts become its reasoning variants.
+    /// A keyed provider reads its key from the driver's own variable, never the configured one,
+    /// and a model's listed efforts become its reasoning variants.
     #[gtest]
     fn a_keyed_provider_names_the_variable_of_its_key() -> Result<()> {
         let provider = NamedProvider {
@@ -1106,7 +1139,7 @@ mod tests {
         expect_that!(
             config_content(&provider),
             eq(
-                r#"{"providers":{"kimi":{"env":["MOONSHOT_API_KEY"],"models":{"kimi-k3":{"capabilities":{"reasoning":{"effort":["low","high","xhigh"],"supported":true}},"limit":{"context":262144,"output":32768}}},"package":"@opencode/ai/providers/openai-compatible","settings":{"baseURL":"https://api.moonshot.ai/v1"}}}}"#
+                r#"{"providers":{"kimi":{"env":["AGENTMUX_OPENCODE_API_KEY"],"models":{"kimi-k3":{"capabilities":{"reasoning":{"effort":["low","high","xhigh"],"supported":true}},"limit":{"context":262144,"output":32768}}},"package":"@opencode/ai/providers/openai-compatible","settings":{"baseURL":"https://api.moonshot.ai/v1"}}}}"#
             )
         );
         Ok(())

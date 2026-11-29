@@ -7,8 +7,9 @@ use chrono::Utc;
 
 use crate::config::{NamedProvider, RefusedModel, ResolvedModel};
 use crate::delegate::{
-    AccountChoice, Admitted, Billing, Delegate, DriverPlan, Invocation, Isolation, LaunchRequest,
-    ModelId, PermissionOptions, Permissions, PreparedLaunch, SessionRef, TurnPlan, Vendor,
+    AccountChoice, Admitted, Billing, Delegate, DelegateError, DriverPlan, Invocation, Isolation,
+    LaunchRequest, ModelId, PermissionOptions, Permissions, PreparedLaunch, SessionRef, TurnPlan,
+    Vendor,
 };
 use crate::launch::{LaunchInput, LaunchSpec, Liveness};
 use crate::transcript::{Outcome, ResumeAttempt};
@@ -292,13 +293,30 @@ impl RunStore {
             delegate,
             rewritten_from,
         } = Self::pin_defaults(&request.delegate, &config, admission)?;
-        let opencode_provider = config.opencode.selected_by(&delegate);
-        let billing = delegate.resolve_billing(
+        let opencode_provider = config.opencode.selected_by(&delegate)?;
+        // Refused before anything is written: a key the request carries would be recorded.
+        if let Some(NamedProvider { id, provider }) = &opencode_provider
+            && let Some(name) = &provider.api_key_env
+            && request
+                .env
+                .keys()
+                .any(|key| crate::config::canonical_env_name(key) == *name)
+        {
+            return Err(DelegateError::Environment(format!(
+                "`{name}` cannot be set per request: it holds the key of the opencode provider \
+                 `{id}`, which agentmux reads from the machine's environment alone."
+            ))
+            .into());
+        }
+        let billing = crate::delegate::resolve_identity(
+            delegate.vendor(),
+            &delegate.account,
+            &config,
+            &self.host_env,
             request.billing,
             opencode_provider.as_ref(),
-            &self.host_env,
-            &config,
-        )?;
+        )?
+        .billing;
         let (run_id, dir) = self.create_run_dir()?;
         let meta = Meta {
             env: request.env.clone(),
@@ -735,13 +753,7 @@ impl RunStore {
             isolation,
             ..
         } = delegate
-            .admitted(
-                &meta.env,
-                meta.billing,
-                meta.opencode_provider.as_ref(),
-                &self.host_env,
-                &config,
-            )
+            .admitted(&meta.env, meta.billing, None, &self.host_env, &config)
             .ok()?;
         if let Permissions::Agy = delegate.permissions {
             agy::point_at_home(&mut env, isolation, Some(&self.root)).ok()?;

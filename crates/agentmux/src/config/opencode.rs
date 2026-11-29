@@ -10,7 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::{ConfigError, check_env_name};
-use crate::delegate::{Billing, Delegate, Effort, Vendor};
+use crate::delegate::{Billing, Delegate, DelegateError, Effort, Vendor};
 
 /// `[opencode]` in a machine file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,17 +69,31 @@ impl OpencodeConfig {
     /// a configured provider.
     ///
     /// Any other model is left to opencode's own catalog, such as the local Ollama it discovers.
-    #[must_use]
-    pub fn selected_by(&self, delegate: &Delegate) -> Option<NamedProvider> {
-        if delegate.vendor() != Vendor::Opencode {
-            return None;
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DelegateError::Environment`] when the provider does not declare the model:
+    /// opencode would otherwise offer one its bundled catalog lists under the same provider id.
+    pub fn selected_by(&self, delegate: &Delegate) -> Result<Option<NamedProvider>, DelegateError> {
+        let selected = (delegate.vendor() == Vendor::Opencode)
+            .then(|| delegate.model.as_str().split_once('/'))
+            .flatten()
+            .and_then(|(id, model)| Some((id, model, self.providers.get(id)?)));
+        let Some((id, model, provider)) = selected else {
+            return Ok(None);
+        };
+        if !provider.models.contains_key(model) {
+            let declared: Vec<&str> = provider.models.keys().map(String::as_str).collect();
+            return Err(DelegateError::Environment(format!(
+                "the opencode provider `{id}` in the machine's agentmux.toml declares no model \
+                 `{model}`; it declares: {}",
+                declared.join(", ")
+            )));
         }
-        let (id, _) = delegate.model.as_str().split_once('/')?;
-        let provider = self.providers.get(id)?;
-        Some(NamedProvider {
+        Ok(Some(NamedProvider {
             id: id.to_owned(),
             provider: provider.clone(),
-        })
+        }))
     }
 
     pub(super) fn canonicalise_env_names(&mut self) {
@@ -157,6 +171,10 @@ impl OpencodeConfig {
 /// Only the numeric loopback hosts count, because a name such as `localhost` resolves however the
 /// machine says.
 fn endpoint(url: &str) -> Result<bool, &'static str> {
+    // opencode appends its routes to the URL as text, which a query or a fragment would swallow.
+    if url.contains(['?', '#']) {
+        return Err("has a `base_url` with a query or a fragment, which opencode cannot extend");
+    }
     let uri: ureq::http::Uri = url.parse().map_err(|_| "has a `base_url` that is no URL")?;
     let authority = uri
         .authority()

@@ -1537,6 +1537,8 @@ impl Delegate {
             .map(String::as_str)
             .collect();
         apply_request_env(&mut env, extra_env, &allowed, billing)?;
+        // Under the driver's own name, which only the provider opencode is handed reads, rather
+        // than the configured one, which opencode's bundled catalog may bind to another provider.
         // Set after the request's names, so the key is the machine's whatever `request_env` lists.
         if let Some(NamedProvider { id, provider }) = provider
             && let Some(name) = &provider.api_key_env
@@ -1547,7 +1549,7 @@ impl Delegate {
                      the environment agentmux was launched with."
                 ))
             })?;
-            env.insert(name.clone(), key.clone());
+            env.insert(opencode::driver::KEY_ENV.to_owned(), key.clone());
         }
         Ok(Admitted {
             isolation: delegate.resolved_isolation(config),
@@ -1708,22 +1710,20 @@ impl Delegate {
         Ok(resolve_identity(self.vendor(), &self.account, config, host_env, None, None)?.env)
     }
 
-    /// The pricing this delegate runs on when a consultation asks for `requested`, with
-    /// `provider` the opencode provider its model selects.
+    /// The pricing this delegate runs on when a consultation asks for `requested`.
     ///
     /// Decided once, when a consultation starts, and pinned for its follow-ups, so a later turn
     /// cannot run on a pricing the first one was refused.
+    /// A run store decides an opencode consultation's from the provider its model selects.
     ///
     /// # Errors
     ///
-    /// Returns the account errors documented on [`Delegate::invocation`],
+    /// Returns the account errors documented on [`Delegate::invocation`], and
     /// [`DelegateError::ApiBillingNotPermitted`] when `requested` is [`Billing::Api`] and no
-    /// account or provider the machine opted in is in play, and [`DelegateError::Environment`]
-    /// when `requested` is [`Billing::Subscription`] and `provider` runs on API pricing.
+    /// account the machine opted in is in play.
     pub fn resolve_billing(
         &self,
         requested: Option<Billing>,
-        provider: Option<&NamedProvider>,
         host_env: &BTreeMap<String, String>,
         config: &Config,
     ) -> Result<Billing, DelegateError> {
@@ -1733,7 +1733,7 @@ impl Delegate {
             config,
             host_env,
             requested,
-            provider,
+            None,
         )?;
         Ok(identity.billing)
     }
@@ -1754,8 +1754,10 @@ pub(crate) struct Identity<'c> {
 ///
 /// # Errors
 ///
-/// Returns the account errors documented on [`Delegate::invocation`], and the pricing errors of
-/// [`Delegate::resolve_billing`].
+/// Returns the account errors documented on [`Delegate::invocation`], the pricing errors of
+/// [`Delegate::resolve_billing`], [`DelegateError::ApiBillingNotPermitted`] when `requested` is
+/// [`Billing::Api`] and `provider` bills nothing, and [`DelegateError::Environment`] when
+/// `requested` is [`Billing::Subscription`] and `provider` runs on API pricing.
 pub(crate) fn resolve_identity<'c>(
     vendor: Vendor,
     account: &'c AccountChoice,
@@ -1774,15 +1776,16 @@ pub(crate) fn resolve_identity<'c>(
         None => apply_account(&mut env, vendor, policy, host_env, requested)?,
     };
     // Whatever the machine's or the account's launch layer forwarded or set, a subscription
-    // delegate carries no key and no endpoint override.
-    if billing == Billing::Subscription {
+    // delegate carries no key and no endpoint override, and neither does a delegate on a
+    // provider, whose own key is all it may bill.
+    if billing == Billing::Subscription || provider.is_some() {
         let removed = scrub_billing_env(&mut env);
         if !removed.is_empty() {
             tracing::warn!(
                 %vendor,
                 ?removed,
-                "withholding variables that would bill per token; the account does not opt into \
-                 `billing = \"api\"`",
+                "withholding variables that would bill per token, which only an account opted \
+                 into `billing = \"api\"` may carry",
             );
         }
     }

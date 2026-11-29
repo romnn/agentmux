@@ -1743,6 +1743,14 @@ fn an_opencode_provider_must_say_whether_it_bills() -> Result<()> {
             Some("plain HTTP"),
         ),
         (
+            r#"base_url = "http://127.0.0.1:28282/v1?key=secret""#,
+            Some("a query or a fragment"),
+        ),
+        (
+            r#"base_url = "http://127.0.0.1:28282/v1#secret""#,
+            Some("a query or a fragment"),
+        ),
+        (
             r#"base_url = "https://api.moonshot.ai/v1""#,
             Some("must set `billing"),
         ),

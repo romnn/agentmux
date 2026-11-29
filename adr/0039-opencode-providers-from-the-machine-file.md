@@ -30,7 +30,8 @@ Each has a `base_url`, an optional `api_key_env` naming the machine variable tha
 There is no field for a literal key.
 `config::OpencodeConfig` checks every provider as the file is read:
 
-- `base_url` is `https://`, or `http://` on `127.0.0.1` or `[::1]`, and carries no credentials;
+- `base_url` is `https://`, or `http://` on `127.0.0.1` or `[::1]`, and carries no credentials,
+  query or fragment, which opencode would append its routes after;
   `localhost` is not loopback here, because it resolves however the machine says;
 - no value holds `{`, so opencode substitutes nothing into what it is handed;
 - `api_key_env` is a usable name, and not an `OPENCODE_*` one, which the launch removes;
@@ -47,8 +48,9 @@ effort that sends it as `reasoning_effort`; without them opencode offers `low`, 
 A provider is any OpenAI-compatible endpoint, a local Ollama included: opencode's own discovery of
 Ollama takes a base model's context, so a curated tag with its real limits is defined here.
 A model whose provider is not configured is left to opencode's own catalog, as before.
-A configured provider that lacks the model fails the turn before the question is sent: the driver
-finds the model missing from opencode's list and names what opencode offers.
+A model its configured provider does not declare is refused at `start`, naming the declared ones,
+because opencode's bundled catalog may list it under the same provider id; the driver still checks
+that opencode offers the model it was handed.
 
 **The provider decides the pricing, through the same admission as an account.**
 `delegate::resolve_identity` asks the provider where it would ask an account, since opencode has
@@ -56,10 +58,17 @@ none.
 A provider with `billing = "api"` runs the consultation on `Billing::Api`, and a caller that asked
 for `subscription` is refused; asking for `api` on a keyless provider is refused with
 `DelegateError::ApiBillingNotPermitted`.
-The key is read from the environment agentmux was launched with and set after the request's own
-names, so a caller never supplies it, whatever `request_env` allows; a variable that is not set
+The key is read from the environment agentmux was launched with; a variable that is not set
 refuses the launch.
-Only the variable's name is written down.
+A request that sets that variable is refused at `start`, before anything is written, whatever
+`request_env` allows.
+The key reaches opencode only as `AGENTMUX_OPENCODE_API_KEY` (`vendor::opencode::driver::KEY_ENV`),
+which the generated provider's `env` alone lists: opencode's bundled catalog binds a name such as
+`MOONSHOT_API_KEY` to providers of its own.
+The billing scrub still applies to a consultation on a provider, at admission and in the driver,
+which hands the key to opencode after it; only the variable's name is written down.
+The driver replaces the key with `[redacted]` in every line of the capture and every reason it
+reports, since an endpoint may echo it in an error.
 
 **The first turn pins the provider for the consultation.**
 `Meta::opencode_provider` records the definition, which holds no secret, and every turn's plan
@@ -70,6 +79,9 @@ conversation to another endpoint or bill another key.
 Any other change, such as a model's limits, waits for a new consultation; a key rotated under the
 same variable is simply read again.
 A consultation recorded before this pin runs without a provider, as before.
+`continue_fresh` starts a new consultation under the rules of the moment
+([0029](0029-continue-in-a-fresh-session.md)), so it reaches the provider as the machine file now
+defines it.
 
 ## Consequences
 
@@ -82,3 +94,5 @@ A consultation recorded before this pin runs without a provider, as before.
 - Only the first destination is checked: an endpoint that forwards requests, or a redirect opencode
   follows, can still take the prompt elsewhere.
 - Only OpenAI-compatible endpoints can be defined; another protocol would need another package.
+- opencode keeps an error an endpoint returned, key and all, in its own database, which lives in
+  the consultation's private home and is pruned with it; only agentmux's own records are redacted.

@@ -25,12 +25,15 @@ use agentmux::run::{Retention, RunId, RunStore, StartRequest};
 use agentmux::stream::{self, TurnInput};
 use agentmux::testing::ScriptedLauncher;
 use agentmux::transcript::Outcome;
-use agentmux::vendor::opencode::driver::{OpencodePlan, OpencodeSession, drive_with};
+use agentmux::vendor::opencode::driver::{KEY_ENV, OpencodePlan, OpencodeSession, drive_with};
 use googletest::prelude::*;
 use serde_json::{Value, json};
 
 /// The session every scripted turn runs in.
 const SESSION: &str = "ses_agentmux_test";
+
+/// The provider key every scripted turn's driver holds, which it must never write.
+const KEY: &str = "sk-scripted-key";
 
 /// One request the scripted server received.
 #[derive(Debug, Clone)]
@@ -90,7 +93,6 @@ fn plan(dir: &Path) -> Result<OpencodePlan> {
         },
         home: dir.join("home"),
         cwd: dir.to_path_buf(),
-        billing: Billing::Subscription,
         turn_dir: dir.to_path_buf(),
         provider: None,
     })
@@ -188,6 +190,7 @@ fn drive(plan: &OpencodePlan, port: u16) -> Result<(DriverOutcome, String)> {
         &mut capture,
         BufReader::new(from_server),
         "secret",
+        Some(KEY),
         &mut || false,
         DriverTimeouts {
             setup_response: Duration::from_secs(1),
@@ -868,9 +871,11 @@ fn every_file(dir: &Path) -> Result<Vec<String>> {
     Ok(texts)
 }
 
-/// Two providers: `kimi`, remote and keyed, and `airtype-local`, keyless on loopback.
+/// Two providers, `kimi`, remote and keyed, and `airtype-local`, keyless on loopback, and a
+/// `[launch]` layer that forwards another vendor's key and lets a request set `kimi`'s.
 const PROVIDERS: &str = indoc::indoc! {r#"
     [launch]
+    env_passthrough = ["OPENAI_API_KEY"]
     request_env = ["MOONSHOT_API_KEY"]
 
     [opencode.providers.kimi]
@@ -888,26 +893,26 @@ const PROVIDERS: &str = indoc::indoc! {r#"
 /// is handed that provider alone.
 #[gtest]
 fn a_keyed_provider_runs_on_api_pricing_with_the_machines_key() -> Result<()> {
-    let (store, launcher, dir) =
-        store_configured(PROVIDERS, &[("MOONSHOT_API_KEY", "sk-machine")])?;
+    let (store, launcher, dir) = store_configured(
+        PROVIDERS,
+        &[
+            ("MOONSHOT_API_KEY", "sk-machine"),
+            ("OPENAI_API_KEY", "sk-openai"),
+        ],
+    )?;
 
-    // The caller sets the key's variable too, which `request_env` allows.
-    let id = start_opencode(
-        &store,
-        dir.path(),
-        "kimi/kimi-k3",
-        None,
-        &[("MOONSHOT_API_KEY", "sk-caller")],
-    )?
-    .or_fail()?;
+    let id = start_opencode(&store, dir.path(), "kimi/kimi-k3", None, &[])?.or_fail()?;
 
     let launches = launcher.launches();
     let launch = launches.first().or_fail()?;
     let plan = plan_of(launch)?;
-    // The provider decides the pricing, and the key the driver hands on is the machine's.
+    // The provider decides the pricing.
     expect_that!(store.status(&id).or_fail()?.billing, some(eq(Billing::Api)));
-    expect_that!(plan.billing, eq(Billing::Api));
-    expect_that!(launch.env.get("MOONSHOT_API_KEY"), some(eq("sk-machine")));
+    // The key reaches the driver only under its own name, which opencode's bundled catalog binds
+    // to no provider, and the other billing names stay scrubbed.
+    expect_that!(launch.env.get(KEY_ENV), some(eq("sk-machine")));
+    expect_that!(launch.env.get("MOONSHOT_API_KEY"), none());
+    expect_that!(launch.env.get("OPENAI_API_KEY"), none());
     // Only the selected provider is in the plan, which names its key's variable.
     let provider = plan.provider.or_fail()?;
     expect_that!(provider.id, eq("kimi"));
@@ -980,5 +985,98 @@ fn a_follow_up_keeps_its_provider_and_refuses_a_moved_one() -> Result<()> {
         );
     }
     expect_that!(launcher.launches().len(), eq(2));
+    Ok(())
+}
+
+/// A request that sets the provider's key variable is refused before anything is written, even
+/// when it carries the machine's own key.
+#[gtest]
+fn a_request_cannot_set_the_providers_key() -> Result<()> {
+    let (store, launcher, dir) =
+        store_configured(PROVIDERS, &[("MOONSHOT_API_KEY", "sk-machine")])?;
+
+    let refused = start_opencode(
+        &store,
+        dir.path(),
+        "kimi/kimi-k3",
+        None,
+        &[("MOONSHOT_API_KEY", "sk-machine")],
+    )?;
+
+    expect_that!(
+        refused.map_err(|error| error.to_string()),
+        err(contains_substring("cannot be set per request"))
+    );
+    expect_that!(launcher.launches(), is_empty());
+    // No consultation was recorded, so nothing holds the key.
+    let store_dir = dir.path().join("store");
+    let records = if store_dir.exists() {
+        every_file(&store_dir)?
+    } else {
+        Vec::new()
+    };
+    expect_that!(records, each(not(contains_substring("sk-machine"))));
+    Ok(())
+}
+
+/// A model its provider does not declare is refused at `start`, naming the declared ones, rather
+/// than taken from opencode's bundled catalog under the same provider id.
+#[gtest]
+fn a_model_its_provider_does_not_declare_is_refused() -> Result<()> {
+    let (store, launcher, dir) = store_configured(PROVIDERS, &[])?;
+
+    let refused = start_opencode(&store, dir.path(), "airtype-local/other", None, &[])?;
+
+    expect_that!(
+        refused.map_err(|error| error.to_string()),
+        err(all!(
+            contains_substring("declares no model `other`"),
+            contains_substring("qwen")
+        ))
+    );
+    expect_that!(launcher.launches(), is_empty());
+    Ok(())
+}
+
+/// A key an endpoint echoes in a failed step is kept out of the capture.
+#[gtest]
+fn an_echoed_key_is_redacted_from_the_capture() -> Result<()> {
+    let failed = event(
+        "session.step.failed",
+        &json!({"error": {"message": format!("invalid api key {KEY}")}}),
+    );
+
+    let driven = run_with_event(failed)?;
+
+    expect_that!(driven.capture, not(contains_substring(KEY)));
+    expect_that!(
+        driven.capture,
+        contains_substring("invalid api key [redacted]")
+    );
+    Ok(())
+}
+
+/// A key opencode echoes in a refusal is kept out of the reason the turn fails with.
+#[gtest]
+fn an_echoed_key_is_redacted_from_the_failure() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let mut set_up = set_up_then(|_, _| (404, Value::Null));
+    let script: Script = Box::new(move |request, events| {
+        if request.path.ends_with("/prompt") {
+            return (400, json!({"error": format!("bad key {KEY}")}));
+        }
+        set_up(request, events)
+    });
+
+    let driven = run(&plan, script)?;
+
+    expect_that!(
+        driven.outcome,
+        matches_pattern!(DriverOutcome::Failed(all!(
+            contains_substring("bad key [redacted]"),
+            not(contains_substring(KEY))
+        )))
+    );
     Ok(())
 }

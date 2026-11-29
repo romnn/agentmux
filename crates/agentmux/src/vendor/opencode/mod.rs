@@ -84,7 +84,6 @@ pub(crate) fn prepare(
         session,
         home: request.run_dir.join("opencode"),
         cwd: request.cwd.to_path_buf(),
-        billing: invocation.billing(),
         turn_dir: request.turn.root.clone(),
         provider: request.opencode_provider.cloned(),
     };
