@@ -1991,9 +1991,10 @@ const PERMISSIVE_AGY_SETTINGS: &str = r#"{
         "deny": [
             "read_file(/work/project/barred.txt)",
             "write_file(secrets/)",
+            "write_file(../project/keys/)",
             "write_file(../outside/)"
         ],
-        "ask": ["read_url(*)", "write_file(./target/)"]
+        "ask": ["read_url(*)", "write_file(./target/)", "read_file(file:///etc/hosts)"]
     }
 }"#;
 
@@ -2015,9 +2016,14 @@ fn an_inheriting_agy_launch_keeps_the_users_deny_and_ask_rules_and_nothing_wider
             &[
                 "read_file(/work/project/barred.txt)",
                 "write_file(secrets/)",
+                "write_file(../project/keys/)",
                 "write_file(../outside/)",
             ],
-            &["read_url(*)", "write_file(./target/)"]
+            &[
+                "read_url(*)",
+                "write_file(./target/)",
+                "read_file(file:///etc/hosts)",
+            ]
         ))
     );
     // It runs in the user's own home.
@@ -2106,8 +2112,13 @@ fn an_agy_delegate_that_may_build_writes_only_its_working_directory() -> Result<
                     // Relative, it would stop agy's sandbox from starting; one that leaves the
                     // workspace matches nothing there, so it is dropped.
                     format!("write_file({workspace}/secrets/)"),
+                    format!("write_file({workspace}/keys/)"),
                 ],
-                "ask": ["read_url(*)", format!("write_file({workspace}/target/)")],
+                "ask": [
+                    "read_url(*)",
+                    format!("write_file({workspace}/target/)"),
+                    "read_file(/etc/hosts)",
+                ],
             },
             "useG1Credits": false,
         }))

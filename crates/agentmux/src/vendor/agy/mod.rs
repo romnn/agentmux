@@ -5,7 +5,7 @@ pub mod fold;
 pub mod quota;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -272,40 +272,39 @@ fn agy_settings(
 }
 
 /// `rule` with a relative `read_file` or `write_file` path made absolute below `cwd`, or `None`
-/// for one that leaves `cwd`.
+/// for one that resolves outside `cwd`.
 ///
-/// agy's terminal sandbox refuses to build its profile from a relative path ("non-absolute file
-/// path"), which leaves every command unable to run; elsewhere agy reads one below a workspace
-/// root, and a delegate that may write has `cwd` as its only one, so the meaning is kept.
-/// A relative path that leaves the root matches nothing there, so dropping it keeps that meaning
-/// too. A path with a `:`, such as a `file://` URI, is kept as written.
+/// agy's terminal sandbox refuses to build its profile from a path that is not absolute ("non-absolute
+/// file path"), which leaves every command unable to run; elsewhere agy resolves a relative one
+/// against a workspace root, and a delegate that may write has `cwd` as its only one, so the
+/// meaning is kept. One that resolves outside the root matches nothing there, so dropping it keeps
+/// that meaning too. A `file://` URI is written as the path it names.
 fn absolute_rule(rule: &str, cwd: &str) -> Option<String> {
-    let relative = ["read_file(", "write_file("]
+    let target = ["read_file(", "write_file("]
         .into_iter()
-        .find_map(|action| {
-            let path = rule.strip_prefix(action)?.strip_suffix(')')?;
-            (path != "*" && !path.contains(':') && !Path::new(path).is_absolute())
-                .then_some((action, path))
-        });
-    let Some((action, path)) = relative else {
+        .find_map(|action| Some((action, rule.strip_prefix(action)?.strip_suffix(')')?)));
+    let Some((action, path)) = target.filter(|&(_, path)| path != "*") else {
         return Some(rule.to_owned());
     };
-    let mut parts = Vec::new();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
+    let path = path.strip_prefix("file://").unwrap_or(path);
+    if Path::new(path).is_absolute() {
+        return Some(format!("{action}{path})"));
+    }
+    let mut resolved = PathBuf::new();
+    for component in Path::new(cwd).join(path).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
             }
-            part => parts.push(part),
+            other => resolved.push(other),
         }
     }
-    let directory = if path.ends_with('/') && !parts.is_empty() {
-        "/"
-    } else {
-        ""
-    };
-    Some(format!("{action}{cwd}/{}{directory})", parts.join("/")))
+    if !resolved.starts_with(cwd) {
+        return None;
+    }
+    let directory = if path.ends_with('/') { "/" } else { "" };
+    Some(format!("{action}{}{directory})", resolved.display()))
 }
 
 /// `path` as an agy permission rule names it, without a trailing `/`.
