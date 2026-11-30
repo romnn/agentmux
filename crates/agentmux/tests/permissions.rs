@@ -1160,6 +1160,32 @@ fn a_writer_is_refused_a_checkout_holding_a_link_to_the_machine_file() -> Result
     Ok(())
 }
 
+/// A working directory is recorded with its symlinks resolved, so the turns that check it and
+/// the launches that run in it use one place, which re-pointing a link cannot move.
+#[cfg(unix)]
+#[gtest]
+fn a_working_directory_is_recorded_where_its_links_lead() -> Result<()> {
+    let machine = Machine::new("", ScriptedLauncher::new(codex_turns(1)))?;
+    let link = machine.home.path().join("link");
+    std::os::unix::fs::symlink(machine.home.path().join("project"), &link).or_fail()?;
+
+    let started = machine.store.start(&StartRequest {
+        cwd: link,
+        ..machine.request(codex(None, None)?)
+    })?;
+
+    assert_that!(
+        started.cwd,
+        eq(&machine
+            .home
+            .path()
+            .join("project")
+            .canonicalize()
+            .or_fail()?)
+    );
+    Ok(())
+}
+
 /// The plan the app-server driver of `delegate`'s first turn runs under, launched by a store with
 /// a driver on a machine with no configuration, where a consultation loads the user's settings.
 fn driver_plan(delegate: Delegate) -> Result<DriverPlan> {

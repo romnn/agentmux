@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A consultation records its working directory with its symlinks resolved, and an automatic
+  resume is checked as a follow-up is,** so re-pointing a link cannot move a delegate that may
+  write onto agentmux's own policy or state.
+
 ## v0.2.0
 
 - **Breaking: a delegate that may write its working directory is refused one that holds
