@@ -98,6 +98,8 @@ A new decision gets a record with the next number.
   its read-only sandbox.
 - [0045](0045-agy-quota-probe-runs-in-the-users-home.md): agy's quota probe runs in the user's own
   home, where agy finds its login on every platform.
+- [0046](0046-isolated-agy-runs-on-the-users-own-login.md): An isolated agy delegate runs on the
+  user's own login, which its home takes before each turn.
 
 ## Run lifecycle and transcripts
 

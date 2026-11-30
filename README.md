@@ -677,10 +677,10 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
 - **It is isolated by a home of its own.** agy has no argument that skips its user settings, hooks
   or MCP servers, so an agy delegate with `ignore_user_config: true` runs with `HOME` set to
   `agy-home` in agentmux's state directory, which agentmux owns and where its conversations stay
-  too. On Linux its login, in the operating system's keyring, still reaches it; on macOS the login
-  is a file in the home, so sign agy in once there, with `HOME` set to that directory and the
-  Google account of your own home, whose windows `agentmux quota` reports. That keeps out your
-  own configuration only, which is narrower than Claude's isolation. With
+  too. It runs on your own agy login, the one `agentmux quota` reports: on Linux the login is in
+  the operating system's keyring, and on macOS, where it is a file in the home, agentmux copies it
+  there from your home before each turn, so no second sign-in is needed. That keeps out your own
+  configuration only, which is narrower than Claude's isolation. With
   `ignore_user_config: false` agy runs in your own home and loads all of it, as the other vendors
   do, and its own sign-in decides what is billed. A follow-up cannot change which of the two a
   consultation runs in, because its conversation is kept in that home.
@@ -725,7 +725,8 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   rules; a file there that cannot be parsed refuses the launch. agy takes none of the
   `network_access`, `permission_mode` or tool-list options.
 - **One login, so at most one account.** agy keeps its login in the operating system's keyring
-  on Linux and in its home on macOS, and reads no directory or credential an account could name. An `[accounts.agy.<alias>]` table
+  on Linux and in its home on macOS, and reads no directory or credential an account could
+  name. An `[accounts.agy.<alias>]` table
   may only label that login with a `description` and choose `inherit_settings`, there may be one,
   and it must be the `[defaults.agy]` account.
 - **A turn cannot be steered**, because `agy --print` reads its question once: a stream-json record

@@ -1681,8 +1681,9 @@ impl Delegate {
     /// # Errors
     ///
     /// Returns agy's errors: [`DelegateError::AgyHomeUnknown`] for an isolated delegate without a
-    /// store, [`DelegateError::Environment`] when its home cannot be made, and
-    /// [`DelegateError::AgySettingsUnreadable`] when its own settings file cannot be read;
+    /// store, [`DelegateError::Environment`] when its home cannot be made or the user's login
+    /// cannot be carried into it, and [`DelegateError::AgySettingsUnreadable`] when its own
+    /// settings file cannot be read;
     /// [`DelegateError::PiIsolated`] for an isolated pi delegate; and
     /// [`DelegateError::OpencodeInherits`] for an opencode delegate that would load the user's
     /// configuration.

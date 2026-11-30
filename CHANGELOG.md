@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **An isolated agy delegate on macOS runs on your own agy login, instead of failing until agy is
+  signed in a second time inside agentmux's state directory.** `ignore_user_config: true` copies
+  only the login into agy's isolated home before each turn.
 - **Breaking: a `read_only` agy delegate runs commands, in agy's terminal sandbox, which mounts
   every directory read-only,** so a reviewer's `git diff` or `rg` no longer ends its turn; a
   sandboxed command can reach the network.

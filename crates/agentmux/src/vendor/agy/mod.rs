@@ -29,7 +29,8 @@ const HOME_IN_STORE: &str = "agy-home";
 /// # Errors
 ///
 /// Returns [`DelegateError::AgyHomeUnknown`] for an isolated delegate without a run store,
-/// [`DelegateError::Environment`] when its home cannot be made,
+/// [`DelegateError::Environment`] when its home cannot be made or the user's login cannot be
+/// carried into it,
 /// [`DelegateError::AgySettingsUnreadable`] when agy's own settings file in the home the delegate
 /// runs in cannot be read, and [`DelegateError::AgyPathUnnameable`] when a delegate that may write
 /// would be granted a path agy's rules cannot name.
@@ -42,6 +43,7 @@ pub(crate) fn native_args(
     env: &mut BTreeMap<String, String>,
     store_root: Option<&Path>,
 ) -> Result<Vec<String>, DelegateError> {
+    let own_config = config_dir(env);
     // Set over every other layer, so no account or request can move it; see ADR 0035.
     if let Some(home) = point_at_home(env, isolation, store_root)? {
         std::fs::create_dir_all(&home).map_err(|err| {
@@ -50,9 +52,57 @@ pub(crate) fn native_args(
                 home.display()
             ))
         })?;
+        if let (Some(own_config), Some(isolated_config)) = (own_config, config_dir(env)) {
+            carry_login(&own_config, &isolated_config)?;
+        }
     }
     // Built from the complete environment, whose home is where agy reads its own settings.
     agy_args(model, effort, plan, sandbox, &agy_user_rules(env)?)
+}
+
+/// The file in agy's configuration directory that holds its login where agy keeps it in the home,
+/// as on macOS; on Linux the login is in the keyring and there is no such file.
+const LOGIN_FILE: &str = "antigravity-oauth-token";
+
+/// Make the isolated home's login the user's own: copy the login file from agy's configuration
+/// directory in the user's home, `own_config`, to the isolated one, `isolated_config`, or remove
+/// the isolated copy when the user's home holds none.
+///
+/// The user's home owns the login, so an isolated delegate needs no sign-in of its own and runs on
+/// the account `quota` reports; see ADR 0046.
+/// The copy is written whole and then renamed into place, readable by the user alone.
+///
+/// # Errors
+///
+/// Returns [`DelegateError::Environment`] when the login cannot be read, copied or removed.
+fn carry_login(own_config: &Path, isolated_config: &Path) -> Result<(), DelegateError> {
+    let failed = |what: &str, path: &Path, err: std::io::Error| {
+        DelegateError::Environment(format!(
+            "cannot {what} agy's login for an isolated delegate, {}: {err}",
+            path.display()
+        ))
+    };
+    let source = own_config.join(LOGIN_FILE);
+    let target = isolated_config.join(LOGIN_FILE);
+    let login = match std::fs::read(&source) {
+        Ok(login) => login,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return match std::fs::remove_file(&target) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                    Err(failed("remove", &target, err))
+                }
+                _ => Ok(()),
+            };
+        }
+        Err(err) => return Err(failed("read", &source, err)),
+    };
+    std::fs::create_dir_all(isolated_config).map_err(|err| failed("copy", isolated_config, err))?;
+    let mut copy = tempfile::NamedTempFile::new_in(isolated_config)
+        .map_err(|err| failed("copy", isolated_config, err))?;
+    std::io::Write::write_all(&mut copy, &login).map_err(|err| failed("copy", &target, err))?;
+    copy.persist(&target)
+        .map_err(|err| failed("copy", &target, err.error))?;
+    Ok(())
 }
 
 /// How a run store launches `invocation`, agy's own CLI for one turn: directly, reading its

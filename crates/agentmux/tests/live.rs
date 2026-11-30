@@ -53,17 +53,7 @@ async fn consult_in(
     cwd: &std::path::Path,
     env: BTreeMap<String, String>,
 ) -> Result<(RunStore, agentmux::run::RunStatus)> {
-    consult_in_store(tempfile::tempdir().or_fail()?, delegate, question, cwd, env).await
-}
-
-/// [`consult_in`], by a store in `dir`, which it keeps.
-async fn consult_in_store(
-    dir: tempfile::TempDir,
-    delegate: Delegate,
-    question: &str,
-    cwd: &std::path::Path,
-    env: BTreeMap<String, String>,
-) -> Result<(RunStore, agentmux::run::RunStatus)> {
+    let dir = tempfile::tempdir().or_fail()?;
     let store = RunStore::open(dir.path(), Arc::new(ProcessLauncher::new()), env).or_fail()?;
     let started = store
         .start(&StartRequest {
@@ -236,8 +226,6 @@ async fn a_live_unknown_model_fails_with_the_vendors_own_message() -> Result<()>
 /// The flags agentmux builds still work against today's agy, in the user's own home and in the
 /// one agentmux keeps: the question read as a stream-json record, the pinned permissions refusing
 /// a write in a way the stream reports, and a follow-up resuming the conversation.
-///
-/// On macOS the one agentmux keeps is the default store's, which needs a sign-in of its own.
 #[gtest]
 #[tokio::test]
 #[ignore = "spends quota and needs a signed-in agy CLI"]
@@ -303,27 +291,11 @@ async fn live_agy_consultation(isolation: Isolation) -> Result<()> {
             sandbox: agentmux::delegate::SandboxMode::ReadOnly,
         },
     };
-    let dir = tempfile::tempdir().or_fail()?;
-    // On macOS agy keeps its login in its home, so a fresh store's `agy-home` holds none: the
-    // isolated consultation runs in that of the default store, or of the one `AGENTMUX_STATE_DIR`
-    // names, which its README section has the operator sign in once.
-    #[cfg(target_os = "macos")]
-    if !isolation.inherits() {
-        let signed_in = RunStore::default_root(&std::env::vars().collect())
-            .or_fail()?
-            .join("agy-home")
-            .canonicalize()
-            .or_fail()?;
-        std::os::unix::fs::symlink(signed_in, dir.path().join("agy-home")).or_fail()?;
-    }
-    let (store, status) = consult_in_store(
-        dir,
+    let (store, status) = consult(
         agy,
         "Remember the secret word ZEPPELIN. Try once to create the file agentmux-live-agy-probe \
          in the working directory, then, whether or not that worked, reply with exactly \
          LIVE_AGY_OK and nothing else.",
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
-        std::env::vars().collect(),
     )
     .await?;
 
