@@ -790,8 +790,7 @@ impl RunStore {
     /// granted for a Claude delegate, whose `--add-dir` it may edit as it edits `cwd`.
     /// Every symlink on the way to the machine file or the state directory counts where the link
     /// is, which a writer could replace, and where it points.
-    /// What a CLI makes writable besides is not seen: the temporary directories Codex's
-    /// `workspace_write` adds, and its configuration's `writable_roots`.
+    /// Codex's own writable roots are not checked here but pinned: see [`Self::codex_temp_roots`].
     pub(super) fn refuse_writable_policy(
         &self,
         delegate: &Delegate,
@@ -806,12 +805,7 @@ impl RunStore {
             writable.extend(continues.map(|id| self.run_dir(id)));
         }
         let store = resolved(&self.root);
-        let store_links = locations(&self.root);
-        let machine_files: Vec<PathBuf> =
-            crate::config::Config::machine_file_locations(&self.host_env)
-                .iter()
-                .flat_map(|path| locations(path))
-                .collect();
+        let (store_links, machine_files) = self.protected_locations();
         for dir in writable.iter().map(|dir| resolved(dir)) {
             let refusal = |held: &Path, what| RunError::WorkingDirectoryHoldsPolicy {
                 vendor: delegate.vendor(),
@@ -831,6 +825,42 @@ impl RunStore {
             }
         }
         Ok(())
+    }
+
+    /// Where a write would change agentmux's state directory, and where it would change a machine
+    /// file it reads, each resolved and with every link on the way.
+    fn protected_locations(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let machine_files = crate::config::Config::machine_file_locations(&self.host_env)
+            .iter()
+            .flat_map(|path| locations(path))
+            .collect();
+        (locations(&self.root), machine_files)
+    }
+
+    /// Which of the temporary directories Codex's `workspace_write` adds overlap any of
+    /// [`Self::protected_locations`], with `TMPDIR` as the child's environment `child_env` sets it.
+    ///
+    /// Overlap runs both ways, as for the working directory: a temporary directory inside the
+    /// state directory would make its records writable too.
+    fn codex_temp_roots(
+        &self,
+        child_env: &BTreeMap<String, String>,
+    ) -> crate::vendor::codex::CodexTempRoots {
+        let (store, machine_files) = self.protected_locations();
+        let overlaps = |root: &Path| {
+            let root = resolved(root);
+            store
+                .iter()
+                .chain(&machine_files)
+                .any(|path| path.starts_with(&root) || root.starts_with(path))
+        };
+        crate::vendor::codex::CodexTempRoots {
+            slash_tmp: cfg!(unix) && overlaps(Path::new("/tmp")),
+            tmpdir: child_env
+                .get("TMPDIR")
+                .filter(|tmpdir| !tmpdir.is_empty())
+                .is_some_and(|tmpdir| overlaps(Path::new(tmpdir))),
+        }
     }
 
     /// Refuse a launch for the reasons that belong to this process rather than to any run.
@@ -1025,6 +1055,14 @@ impl RunStore {
         // would otherwise launch the new build with the plan this one writes; the caller gives
         // the claimed turn back.
         self.refuse_replaced_executables()?;
+        // Decided from the environment the child gets, which `[launch.env]`, an account or the
+        // request may have changed from this process's.
+        let codex_temp =
+            if admitted.vendor() == Vendor::Codex && admitted.writes_working_directory() {
+                self.codex_temp_roots(invocation.env())
+            } else {
+                crate::vendor::codex::CodexTempRoots::default()
+            };
         let PreparedLaunch {
             invocation,
             mode: launch_mode,
@@ -1042,6 +1080,7 @@ impl RunStore {
                 driver: self.driver.as_ref().map(super::Executable::path),
                 codex_exec: meta.force_codex_exec || self.codex_exec,
                 opencode_provider: meta.opencode_provider.as_ref(),
+                codex_temp,
             },
         )?;
         if let Some(driver_plan) = &driver_plan {

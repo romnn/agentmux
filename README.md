@@ -587,9 +587,11 @@ A delegate that may write its working directory — Codex or agy under `workspac
 any mode but `plan` and `bypassPermissions` — is refused one that holds agentmux's state directory
 or a place it reads the machine file from, such as your home, since it could change its own limits
 or other consultations' records. A Claude continuation is refused the same way, because the
-earlier consultation's directory it is given lies in the state directory. The temporary
-directories Codex's `workspace_write` also makes writable, and `writable_roots` in your Codex
-configuration, are not checked.
+earlier consultation's directory it is given lies in the state directory. Codex's
+`workspace_write` writes only the working directory and the temporary directories Codex adds:
+`writable_roots` in your Codex configuration is overridden, and `/tmp` or `TMPDIR` is excluded
+where it overlaps agentmux's state or machine file. Codex's Windows sandbox, which grants `TEMP`
+and `TMP`, is not covered.
 
 The transcript header names what a consultation started with, as `sandbox=read-only+network`, and
 never changes. `status` and `list` name what its newest turn ran with, and `wait` what the turn it

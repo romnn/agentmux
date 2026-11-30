@@ -52,6 +52,7 @@ pub(crate) fn prepare(
         cli_version,
         driver,
         codex_exec,
+        codex_temp,
         ..
     } = request;
 
@@ -63,7 +64,7 @@ pub(crate) fn prepare(
         let driver_plan = crate::appserver::DriverPlan {
             settings: AppServerSettings {
                 program: Vendor::Codex.program().to_owned(),
-                args: codex_app_server_args(delegate.effort.as_ref(), permissions),
+                args: codex_app_server_args(delegate.effort.as_ref(), permissions, codex_temp),
                 model: delegate.model.clone(),
                 sandbox: permissions.sandbox(),
                 network_access: permissions.network_access,
@@ -96,6 +97,8 @@ pub(crate) fn prepare(
             },
         ));
     }
+    // Before the trailing `-` that makes `codex exec` read the prompt from stdin.
+    invocation.insert_args_before_last(temp_exclusion_args(codex_temp));
     Ok(PreparedLaunch {
         invocation,
         mode: LaunchMode::DirectCli,
@@ -398,7 +401,7 @@ fn codex_sandbox_args(permissions: CodexPermissions, plan: &TurnPlan<'_>) -> Vec
     } else {
         vec!["--sandbox".to_owned(), sandbox.as_str().to_owned()]
     };
-    args.extend(workspace_network_args(permissions));
+    args.extend(workspace_args(permissions));
     args
 }
 
@@ -412,19 +415,58 @@ fn unattended_approval_args() -> Vec<String> {
     ]
 }
 
-/// The override that decides a workspace-write delegate's network, when one was chosen.
+/// Which of the temporary directories Codex's `workspace_write` makes writable beside the working
+/// directory hold agentmux's own state or a place it reads its machine file from, and so must not
+/// be writable; see ADR 0042.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct CodexTempRoots {
+    /// `/tmp`.
+    pub(crate) slash_tmp: bool,
+    /// The directory `TMPDIR` names.
+    pub(crate) tmpdir: bool,
+}
+
+/// The overrides that pin a workspace-write delegate's writable places and its network.
 ///
-/// Read-only without network needs none, since the legacy read-only mode has none, and the
-/// full-access mode has no network switch at all.
-fn workspace_network_args(permissions: CodexPermissions) -> Vec<String> {
-    match (permissions.sandbox(), permissions.network_access) {
-        (SandboxMode::WorkspaceWrite, Some(network)) => vec![
-            "--config".to_owned(),
-            format!("sandbox_workspace_write.network_access={network}"),
-        ],
-        (SandboxMode::WorkspaceWrite, None)
-        | (SandboxMode::ReadOnly | SandboxMode::DangerFullAccess, _) => Vec::new(),
+/// The working directory is the only place agentmux grants: `writable_roots` is emptied, so the
+/// user's configuration cannot add one; the temporary directories Codex adds beside it are
+/// [`temp_exclusion_args`]'s.
+/// The network is decided when one was chosen.
+/// Read-only and full access need none, since neither has writable roots and the legacy
+/// read-only mode has no network switch.
+fn workspace_args(permissions: CodexPermissions) -> Vec<String> {
+    if permissions.sandbox() != SandboxMode::WorkspaceWrite {
+        return Vec::new();
     }
+    let mut overrides = vec!["sandbox_workspace_write.writable_roots=[]".to_owned()];
+    if let Some(network) = permissions.network_access {
+        overrides.push(format!("sandbox_workspace_write.network_access={network}"));
+    }
+    config_args(overrides)
+}
+
+/// The overrides that keep a temporary directory Codex's `workspace_write` adds from being
+/// writable, where it overlaps agentmux's state or machine file (`temp`).
+///
+/// They are decided once the child's environment is final, which happens after `codex_args`, so
+/// [`prepare`] adds them for either transport.
+fn temp_exclusion_args(temp: CodexTempRoots) -> Vec<String> {
+    let mut overrides = Vec::new();
+    if temp.slash_tmp {
+        overrides.push("sandbox_workspace_write.exclude_slash_tmp=true".to_owned());
+    }
+    if temp.tmpdir {
+        overrides.push("sandbox_workspace_write.exclude_tmpdir_env_var=true".to_owned());
+    }
+    config_args(overrides)
+}
+
+/// Each of `overrides` as a `--config` argument.
+fn config_args(overrides: Vec<String>) -> Vec<String> {
+    overrides
+        .into_iter()
+        .flat_map(|value| ["--config".to_owned(), value])
+        .collect()
 }
 
 /// Argument vector that starts `codex app-server` for one turn.
@@ -438,13 +480,15 @@ fn workspace_network_args(permissions: CodexPermissions) -> Vec<String> {
 pub(crate) fn codex_app_server_args(
     effort: Option<&Effort>,
     permissions: CodexPermissions,
+    temp: CodexTempRoots,
 ) -> Vec<String> {
     let mut args = vec!["app-server".to_owned()];
     if let Some(effort) = effort {
         args.push("--config".to_owned());
         args.push(format!("model_reasoning_effort=\"{effort}\""));
     }
-    args.extend(workspace_network_args(permissions));
+    args.extend(workspace_args(permissions));
+    args.extend(temp_exclusion_args(temp));
     args
 }
 
