@@ -263,8 +263,8 @@ pub fn drive(plan_path: &Path) -> i32 {
         &plan.cwd,
         Billing::Subscription,
         &plan.server_env(&password, key.as_deref()),
-        // opencode's own diagnostics are kept only when they cannot hold the key.
-        !plan.keyed(),
+        // opencode's own diagnostics are kept, with the key it may echo replaced.
+        key.as_deref(),
     ) {
         Ok(spawned) => spawned,
         Err(err) => {

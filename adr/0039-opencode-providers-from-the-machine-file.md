@@ -79,6 +79,8 @@ An HTTP reply's decoded body is cleaned the same way before any failure, warning
 quotes it, and a body that is not JSON or cannot be cleaned is left out.
 agentmux's own records are written as they are, and on a keyed launch opencode's raw stderr is
 discarded, so only the driver's own diagnostics reach the turn's.
+That discarding is superseded by [0047](0047-keyed-opencode-stderr-kept-redacted.md): the stderr is
+kept with the key replaced.
 
 **The first turn pins the provider for the consultation.**
 `Meta::opencode_provider` records the definition, which holds no secret, and every turn's plan

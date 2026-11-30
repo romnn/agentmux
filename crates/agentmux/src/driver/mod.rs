@@ -251,8 +251,9 @@ pub(crate) struct Server {
 
 /// Start `program` with `args` in `cwd` as the driver's server.
 ///
-/// With `pass_stderr` its stderr is the driver's own, which is the turn's `stderr.log`; without,
-/// it goes nowhere.
+/// Its stderr goes to the driver's own, which is the turn's `stderr.log`, with every occurrence
+/// of `redact` replaced, where that is a secret the server holds and may print, such as a
+/// provider's key in an error.
 /// The environment is the driver's, which the launcher built; under a subscription it is
 /// scrubbed again here, because this is where the process that could spend money is made.
 /// `child_env` is set over it for the server alone, such as a password the driver made, which the
@@ -267,8 +268,9 @@ pub(crate) fn spawn_server(
     cwd: &Path,
     billing: Billing,
     child_env: &BTreeMap<String, String>,
-    pass_stderr: bool,
+    redact: Option<&str>,
 ) -> std::io::Result<Server> {
+    let redact = redact.filter(|secret| !secret.is_empty());
     let mut env: BTreeMap<String, String> = crate::host_env();
     if billing == Billing::Subscription {
         scrub_billing_env(&mut env);
@@ -288,22 +290,51 @@ pub(crate) fn spawn_server(
             .envs(&env)
             .stdin(Stdio::from(input))
             .stdout(Stdio::piped())
-            .stderr(if pass_stderr {
-                Stdio::inherit()
+            .stderr(if redact.is_some() {
+                Stdio::piped()
             } else {
-                Stdio::null()
+                Stdio::inherit()
             })
             .spawn()?;
         Ok(Server { child, to_server })
     };
-    match spawn(program) {
+    let mut server = match spawn(program) {
         // An npm-installed CLI on Windows is a `.cmd` shim, which `Command` does not find by its
         // bare name.
         #[cfg(windows)]
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            spawn(&format!("{program}.cmd")).map_err(|_| error)
+            spawn(&format!("{program}.cmd")).map_err(|_| error)?
         }
-        spawned => spawned,
+        spawned => spawned?,
+    };
+    if let (Some(secret), Some(stderr)) = (redact, server.child.stderr.take()) {
+        let secret = secret.to_owned();
+        std::thread::spawn(move || copy_redacted(stderr, &secret, &mut std::io::stderr()));
+    }
+    Ok(server)
+}
+
+/// Copy `from` to `to` line by line, with every occurrence of `secret` replaced by `[redacted]`,
+/// until `from` ends or `to` fails.
+///
+/// A line is read whole before it is written, so a secret is never split across two writes; bytes
+/// that are not UTF-8 are written as replacement characters.
+pub(crate) fn copy_redacted(from: impl std::io::Read, secret: &str, to: &mut impl std::io::Write) {
+    use std::io::BufRead as _;
+
+    let mut from = std::io::BufReader::new(from);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match from.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {
+                let text = String::from_utf8_lossy(&line).replace(secret, "[redacted]");
+                if to.write_all(text.as_bytes()).is_err() {
+                    return;
+                }
+            }
+        }
     }
 }
 
@@ -675,7 +706,7 @@ mod tests {
 
     use googletest::prelude::*;
 
-    use super::confirm_launch;
+    use super::{confirm_launch, copy_redacted};
     use crate::launch::Launched;
     use crate::run::layout::TurnDir;
 
@@ -694,6 +725,21 @@ mod tests {
 
     /// A driver goes on only when its turn's launch record names it: a record naming another
     /// process, one that cannot be parsed, and one that never appears all stop it.
+    /// A server's stderr keeps every line, with the secret replaced wherever it appears, however
+    /// often, and a last line without a newline still arrives.
+    #[gtest]
+    fn a_secret_is_replaced_in_every_line_of_stderr() {
+        let stderr = "error: key sk-123 rejected\nretrying\nsk-123 and sk-123";
+        let mut copied = Vec::new();
+
+        copy_redacted(stderr.as_bytes(), "sk-123", &mut copied);
+
+        assert_that!(
+            String::from_utf8_lossy(&copied),
+            eq("error: key [redacted] rejected\nretrying\n[redacted] and [redacted]")
+        );
+    }
+
     #[gtest]
     fn a_driver_runs_only_the_turn_its_launch_record_names() -> Result<()> {
         let dir = tempfile::tempdir().or_fail()?;

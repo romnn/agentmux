@@ -20,6 +20,8 @@
 - **`wait` on a rate-limited turn reports what each account has left,** as `status` does, so the
   caller learns where else to send the work without a second call; `agentmux wait --json` carries
   it as `quota`.
+- **A keyed opencode consultation keeps opencode's stderr, with the key replaced by `[redacted]`,**
+  so a gateway that fails at startup says why in the turn's `stderr.log`.
 
 ## v0.3.0
 

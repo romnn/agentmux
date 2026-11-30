@@ -88,6 +88,8 @@ A new decision gets a record with the next number.
   `opencode serve --stdio`, read-only, in a home of its own.
 - [0039](0039-opencode-providers-from-the-machine-file.md): An opencode consultation reaches only
   the providers the machine file defines, one at a time.
+- [0047](0047-keyed-opencode-stderr-kept-redacted.md): A keyed opencode launch keeps opencode's
+  stderr, with the key replaced.
 - [0041](0041-agy-writes-through-its-terminal-sandbox.md): An agy delegate writes only through its
   terminal sandbox, where the owner allows it.
 - [0043](0043-agy-reads-the-whole-disk.md): An agy delegate reads the whole disk, and a turn that
