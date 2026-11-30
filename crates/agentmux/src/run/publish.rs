@@ -28,45 +28,18 @@ impl RunStore {
     /// only the turns after that one are rendered: a later release may render a committed turn
     /// differently, and its bytes are read by the offsets its marker holds.
     pub(super) fn render(meta: &Meta, state: &RunState, kept: Option<KeptPrefix>) -> Rendered {
-        use std::fmt::Write as _;
+        let (mut text, through) = match kept {
+            Some(KeptPrefix { through, text }) => (text, Some(through)),
+            None => (header(meta), None),
+        };
         let offset = |text: &str| u64::try_from(text.len()).unwrap_or(u64::MAX);
         let mut spans = Vec::with_capacity(state.transcript.turns.len());
-        if let Some(KeptPrefix { through, text }) = kept {
-            let mut text = text;
-            for turn in state
-                .transcript
-                .turns
-                .iter()
-                .filter(|turn| turn.index > through)
-            {
-                let start = offset(&text);
-                text.push_str(&render_turn(turn));
-                spans.push(TurnSpan {
-                    index: turn.index,
-                    start,
-                    end: offset(&text),
-                });
-            }
-            return Rendered { text, spans };
-        }
-        let mut text = String::new();
-        let _ = write!(
-            text,
-            "# Consultation {}\n\n\
-             - delegate: {}\n\
-             - working directory: `{}`\n\
-             - started: {}\n",
-            meta.run_id,
-            describe_delegate(&meta.delegate, meta.rewritten_from.as_ref()),
-            meta.cwd.display(),
-            meta.created_at.to_rfc3339(),
-        );
-        // Written only when there is one, so a transcript rendered before it existed renders
-        // byte for byte as it did.
-        if let Some(continues) = &meta.continues {
-            let _ = writeln!(text, "- continues: {continues}");
-        }
-        for turn in &state.transcript.turns {
+        for turn in state
+            .transcript
+            .turns
+            .iter()
+            .filter(|turn| through.is_none_or(|through| turn.index > through))
+        {
             let start = offset(&text);
             text.push_str(&render_turn(turn));
             spans.push(TurnSpan {
@@ -77,6 +50,29 @@ impl RunStore {
         }
         Rendered { text, spans }
     }
+}
+
+/// The transcript's header, built only from values fixed when the consultation was created.
+fn header(meta: &Meta) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    let _ = write!(
+        text,
+        "# Consultation {}\n\n\
+         - delegate: {}\n\
+         - working directory: `{}`\n\
+         - started: {}\n",
+        meta.run_id,
+        describe_delegate(&meta.delegate, meta.rewritten_from.as_ref()),
+        meta.cwd.display(),
+        meta.created_at.to_rfc3339(),
+    );
+    // Written only when there is one, so a transcript rendered before it existed renders byte for
+    // byte as it did.
+    if let Some(continues) = &meta.continues {
+        let _ = writeln!(text, "- continues: {continues}");
+    }
+    text
 }
 
 /// A rendered consultation, with where each turn's section lies in it.

@@ -209,6 +209,8 @@ fn a_settled_turn_keeps_what_an_earlier_release_committed() -> Result<()> {
         })
     );
     assert_that!(harness.transcript(&started.run_id)?, eq(&earlier));
+    let (_, page) = harness.store.view(&started.run_id, 0, usize::MAX)?;
+    assert_that!(page.text, eq(&earlier));
 
     harness.store.follow_up(&started.run_id, "second")?;
     let second = harness.store.finalize_turn(&started.run_id, 2)?.or_fail()?;
