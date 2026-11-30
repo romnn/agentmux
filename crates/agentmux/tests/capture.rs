@@ -1455,8 +1455,8 @@ fn an_unknown_agy_model_is_model_unavailable() {
     assert_that!(session, none());
 }
 
-/// An exhausted agy usage window is a rate limit, so the failure reports the account's windows and
-/// when they reset.
+/// An exhausted agy usage window is a rate limit, and the failure keeps agy's note of when the
+/// window resets.
 #[gtest]
 fn an_exhausted_agy_window_is_rate_limited() {
     let Fold { turn, .. } = stream::fold(Vendor::Agy, 0, "q", fixtures::AGY_QUOTA_REACHED);
@@ -1465,7 +1465,10 @@ fn an_exhausted_agy_window_is_rate_limited() {
         turn.outcome,
         matches_pattern!(Outcome::Failed {
             kind: eq(&FailureKind::RateLimited),
-            detail: starts_with("Individual quota reached.")
+            detail: all![
+                starts_with("Individual quota reached."),
+                contains_substring("Resets in 1h40m53s.")
+            ]
         })
     );
 }
