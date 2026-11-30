@@ -188,12 +188,11 @@ fn unparsable_drift_label(value: &Value) -> String {
 /// Classify the error agy reported for a run that did not finish.
 ///
 /// Only the failures that have been observed are classified: its rejection of an unknown model,
-/// and an exhausted usage window, which agy reports as `Individual quota reached`, with the
-/// `RESOURCE_EXHAUSTED` status of Google's API in its structured form.
+/// and an exhausted usage window, which agy reports as `Individual quota reached`.
 pub(crate) fn classify(error: &str) -> FailureKind {
     if error.contains("invalid model selection") {
         FailureKind::ModelUnavailable
-    } else if error.contains("RESOURCE_EXHAUSTED") || error.contains("Individual quota reached") {
+    } else if error.contains("Individual quota reached") {
         FailureKind::RateLimited
     } else {
         FailureKind::Unclassified

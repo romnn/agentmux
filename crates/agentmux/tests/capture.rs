@@ -1459,30 +1459,15 @@ fn an_unknown_agy_model_is_model_unavailable() {
 /// when they reset.
 #[gtest]
 fn an_exhausted_agy_window_is_rate_limited() {
-    // agy 1.5.20's words for an exhausted Gemini window, as issue #91 quotes them: the short
-    // text, and the structured line agy prints on stderr.
-    for error in [
-        "Individual quota reached. Please upgrade your subscription to increase your limits. \
-         Resets in 2h53m53s.",
-        r#"AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h53m53s.","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http"}"#,
-    ] {
-        let stream = format!(
-            "{}\n",
-            serde_json::json!({"event": "result", "result": {
-                "conversation_id": "c1", "status": "ERROR", "response": "", "error": error,
-            }})
-        );
-        let Fold { turn, .. } = stream::fold(Vendor::Agy, 0, "q", &stream);
+    let Fold { turn, .. } = stream::fold(Vendor::Agy, 0, "q", fixtures::AGY_QUOTA_REACHED);
 
-        assert_that!(
-            turn.outcome,
-            eq(&Outcome::Failed {
-                kind: FailureKind::RateLimited,
-                detail: error.to_owned(),
-            }),
-            "{error}"
-        );
-    }
+    assert_that!(
+        turn.outcome,
+        matches_pattern!(Outcome::Failed {
+            kind: eq(&FailureKind::RateLimited),
+            detail: starts_with("Individual quota reached.")
+        })
+    );
 }
 
 /// Every other agy error stays unclassified, an overload included: a classified overload would

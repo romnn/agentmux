@@ -9,7 +9,8 @@
   now runs agy in your own home, where macOS keeps its login; an agy that is not signed in is
   reported as such.
 - **An agy turn that ran out of its usage window fails as `rate limited`, not as an unclassified
-  error,** so the failure reports agy's windows and when the exhausted one reopens.
+  error,** with agy's own note of when the window resets, and the failure reports agy's windows
+  from `/usage` where that answers.
 
 ## v0.3.0
 
