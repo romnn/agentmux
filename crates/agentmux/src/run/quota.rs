@@ -10,7 +10,7 @@ use crate::transcript::{FailureKind, Outcome};
 
 use super::RunStore;
 use super::error::RunError;
-use super::id::RunId;
+use super::layout::TurnDir;
 use super::records::{Meta, write_json};
 
 impl RunStore {
@@ -18,11 +18,12 @@ impl RunStore {
     ///
     /// Probed only on that failure, where the answer is exactly what the caller needs and the
     /// figures cannot be stale in the way that matters: the window just closed.
-    /// Written beside the run so repeated `status` calls cost nothing, and so the record of why a
-    /// consultation was told to go elsewhere survives with the consultation.
+    /// Written in the failed turn's directory, `turn`, so repeated `status` calls cost nothing, the
+    /// record of why a consultation was told to go elsewhere survives with it, and a later turn
+    /// that fails the same way is probed afresh.
     pub(super) fn quota_for_failure(
         &self,
-        run_id: &RunId,
+        turn: &TurnDir,
         meta: &Meta,
         outcome: &Outcome,
     ) -> Vec<crate::quota::AccountQuota> {
@@ -35,7 +36,7 @@ impl RunStore {
         ) {
             return Vec::new();
         }
-        let path = self.run_dir(run_id).join("quota.json");
+        let path = turn.quota();
         if let Ok(text) = std::fs::read_to_string(&path)
             && let Ok(cached) = serde_json::from_str(&text)
         {

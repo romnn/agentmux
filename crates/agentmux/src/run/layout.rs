@@ -80,6 +80,10 @@ impl TurnDir {
     pub(super) fn exit(&self) -> PathBuf {
         self.root.join("exit.json")
     }
+    /// Where the accounts' figures probed after this turn's rate-limited failure are kept.
+    pub(super) fn quota(&self) -> PathBuf {
+        self.root.join("quota.json")
+    }
     /// Present from the moment a cancellation was asked for.
     ///
     /// Whoever then observes the child gone — this caller, or a concurrent `status` — records

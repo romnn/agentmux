@@ -525,7 +525,7 @@ impl RunStore {
             state.newest.as_ref().map_or(0, |newest| newest.index),
         );
         let outcome = state.transcript.outcome();
-        let quota = self.quota_for_failure(run_id, &meta, &outcome);
+        let quota = self.quota_for_failure(&turn, &meta, &outcome);
         // Only a failure the stream reported: one settled by its exit record already quotes the
         // tail that record froze, and repeating it here would say the same thing twice.
         let delegate_stderr = match &outcome {
