@@ -97,6 +97,8 @@ pub(crate) fn prepare(
             },
         ));
     }
+    // Before the trailing `-` that makes `codex exec` read the prompt from stdin.
+    invocation.insert_args_before_last(temp_exclusion_args(codex_temp));
     Ok(PreparedLaunch {
         invocation,
         mode: LaunchMode::DirectCli,
@@ -399,7 +401,7 @@ fn codex_sandbox_args(permissions: CodexPermissions, plan: &TurnPlan<'_>) -> Vec
     } else {
         vec!["--sandbox".to_owned(), sandbox.as_str().to_owned()]
     };
-    args.extend(workspace_args(permissions, plan.codex_temp));
+    args.extend(workspace_args(permissions));
     args
 }
 
@@ -417,35 +419,50 @@ fn unattended_approval_args() -> Vec<String> {
 /// directory hold agentmux's own state or a place it reads its machine file from, and so must not
 /// be writable; see ADR 0042.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct CodexTempRoots {
+pub(crate) struct CodexTempRoots {
     /// `/tmp`.
-    pub slash_tmp: bool,
+    pub(crate) slash_tmp: bool,
     /// The directory `TMPDIR` names.
-    pub tmpdir: bool,
+    pub(crate) tmpdir: bool,
 }
 
 /// The overrides that pin a workspace-write delegate's writable places and its network.
 ///
 /// The working directory is the only place agentmux grants: `writable_roots` is emptied, so the
-/// user's configuration cannot add one, and a temporary directory Codex adds is excluded when it
-/// holds agentmux's own state or machine file (`temp`).
+/// user's configuration cannot add one; the temporary directories Codex adds beside it are
+/// [`temp_exclusion_args`]'s.
 /// The network is decided when one was chosen.
 /// Read-only and full access need none, since neither has writable roots and the legacy
 /// read-only mode has no network switch.
-fn workspace_args(permissions: CodexPermissions, temp: CodexTempRoots) -> Vec<String> {
+fn workspace_args(permissions: CodexPermissions) -> Vec<String> {
     if permissions.sandbox() != SandboxMode::WorkspaceWrite {
         return Vec::new();
     }
     let mut overrides = vec!["sandbox_workspace_write.writable_roots=[]".to_owned()];
+    if let Some(network) = permissions.network_access {
+        overrides.push(format!("sandbox_workspace_write.network_access={network}"));
+    }
+    config_args(overrides)
+}
+
+/// The overrides that keep a temporary directory Codex's `workspace_write` adds from being
+/// writable, where it overlaps agentmux's state or machine file (`temp`).
+///
+/// They are decided once the child's environment is final, which happens after `codex_args`, so
+/// [`prepare`] adds them for either transport.
+fn temp_exclusion_args(temp: CodexTempRoots) -> Vec<String> {
+    let mut overrides = Vec::new();
     if temp.slash_tmp {
         overrides.push("sandbox_workspace_write.exclude_slash_tmp=true".to_owned());
     }
     if temp.tmpdir {
         overrides.push("sandbox_workspace_write.exclude_tmpdir_env_var=true".to_owned());
     }
-    if let Some(network) = permissions.network_access {
-        overrides.push(format!("sandbox_workspace_write.network_access={network}"));
-    }
+    config_args(overrides)
+}
+
+/// Each of `overrides` as a `--config` argument.
+fn config_args(overrides: Vec<String>) -> Vec<String> {
     overrides
         .into_iter()
         .flat_map(|value| ["--config".to_owned(), value])
@@ -470,7 +487,8 @@ pub(crate) fn codex_app_server_args(
         args.push("--config".to_owned());
         args.push(format!("model_reasoning_effort=\"{effort}\""));
     }
-    args.extend(workspace_args(permissions, temp));
+    args.extend(workspace_args(permissions));
+    args.extend(temp_exclusion_args(temp));
     args
 }
 

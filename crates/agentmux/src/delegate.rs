@@ -1263,9 +1263,6 @@ pub struct TurnPlan<'a> {
     /// The directory the delegate runs in, which an agy delegate that may write is allowed to
     /// write.
     pub cwd: &'a Path,
-    /// Which of the temporary directories a Codex `workspace_write` delegate would also write
-    /// must stay unwritable.
-    pub codex_temp: codex::CodexTempRoots,
 }
 
 /// The delegate CLI's own handle on a conversation, so a later turn can continue it.
@@ -1372,6 +1369,12 @@ impl Invocation {
     pub(crate) fn set_state_dir_env(&mut self, name: &str, dir: &Path) {
         self.env
             .insert(name.to_owned(), dir.to_string_lossy().into_owned());
+    }
+
+    /// Add `args` just before the last argument, which is where a CLI's stdin marker sits.
+    pub(crate) fn insert_args_before_last(&mut self, args: Vec<String>) {
+        let at = self.args.len().saturating_sub(1);
+        self.args.splice(at..at, args);
     }
 
     /// Add `args` to the end of the argument vector.
@@ -1776,7 +1779,8 @@ pub(crate) struct LaunchRequest<'a> {
     /// The provider an opencode consultation's first turn pinned, when its model selects one;
     /// only opencode reads it.
     pub(crate) opencode_provider: Option<&'a NamedProvider>,
-    /// What [`TurnPlan::codex_temp`] says, for the app-server's own overrides.
+    /// Which of the temporary directories a Codex `workspace_write` delegate would also write
+    /// must stay unwritable, decided from the child's own environment.
     pub(crate) codex_temp: codex::CodexTempRoots,
 }
 

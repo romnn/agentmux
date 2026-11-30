@@ -44,8 +44,13 @@ handed as is.
   needs of the earlier consultation is not.
 - Codex's `workspace_write` writes only what agentmux grants: `writable_roots` is pinned empty, so
   the user's configuration adds no place, and of the temporary directories it adds, `/tmp` and
-  `TMPDIR` are excluded when they hold the state directory or a machine-file location
-  (`vendor::codex::CodexTempRoots`), rather than refused, since a build needs them otherwise.
+  `TMPDIR` are excluded when they overlap the state directory or a machine-file location, either
+  way round (`vendor::codex::CodexTempRoots`), rather than refused, since a build needs them
+  otherwise. `TMPDIR` is read from the child's own environment, once it is final.
+  Not covered: Codex's Windows sandbox, which grants `TEMP` and `TMP` instead; an automatic
+  resume, whose supervisor finds the machine file only where its filtered environment would read
+  it; and a thread started before this pin over the app-server, which can restore a workspace
+  root an earlier `writable_roots` gave it.
 - A consultation started before its working directory was recorded resolved runs in the
   directory as spelled, where a link re-pointed between a turn's check and its launch is not seen.
 - An automatic resume's supervisor has only the delegate's filtered environment, so its check finds

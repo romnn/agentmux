@@ -827,11 +827,6 @@ impl RunStore {
         Ok(())
     }
 
-    /// Refuse a launch for the reasons that belong to this process rather than to any run.
-    ///
-    /// Both are settled before anything is written, because neither can change while the process
-    /// lives: agentmux inside a delegate spawns nothing, and a narrowed store spawns nothing of a
-    /// denied vendor.
     /// Where a write would change agentmux's state directory, and where it would change a machine
     /// file it reads, each resolved and with every link on the way.
     fn protected_locations(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -842,26 +837,37 @@ impl RunStore {
         (locations(&self.root), machine_files)
     }
 
-    /// Which of the temporary directories Codex's `workspace_write` adds hold any of
-    /// [`Self::protected_locations`].
-    fn codex_temp_roots(&self) -> crate::vendor::codex::CodexTempRoots {
+    /// Which of the temporary directories Codex's `workspace_write` adds overlap any of
+    /// [`Self::protected_locations`], with `TMPDIR` as the child's environment `child_env` sets it.
+    ///
+    /// Overlap runs both ways, as for the working directory: a temporary directory inside the
+    /// state directory would make its records writable too.
+    fn codex_temp_roots(
+        &self,
+        child_env: &BTreeMap<String, String>,
+    ) -> crate::vendor::codex::CodexTempRoots {
         let (store, machine_files) = self.protected_locations();
-        let holds = |root: &Path| {
+        let overlaps = |root: &Path| {
             let root = resolved(root);
             store
                 .iter()
                 .chain(&machine_files)
-                .any(|path| path.starts_with(&root))
+                .any(|path| path.starts_with(&root) || root.starts_with(path))
         };
         crate::vendor::codex::CodexTempRoots {
-            slash_tmp: cfg!(unix) && holds(Path::new("/tmp")),
-            tmpdir: self
-                .host_env
+            slash_tmp: cfg!(unix) && overlaps(Path::new("/tmp")),
+            tmpdir: child_env
                 .get("TMPDIR")
-                .is_some_and(|tmpdir| holds(Path::new(tmpdir))),
+                .filter(|tmpdir| !tmpdir.is_empty())
+                .is_some_and(|tmpdir| overlaps(Path::new(tmpdir))),
         }
     }
 
+    /// Refuse a launch for the reasons that belong to this process rather than to any run.
+    ///
+    /// Both are settled before anything is written, because neither can change while the process
+    /// lives: agentmux inside a delegate spawns nothing, and a narrowed store spawns nothing of a
+    /// denied vendor.
     pub(super) fn refuse_to_spawn(&self, vendor: Vendor) -> Result<(), RunError> {
         if self.running_inside_a_delegate()? {
             return Err(RunError::Recursive);
@@ -1019,7 +1025,6 @@ impl RunStore {
             billing: meta.billing,
             read_dirs: &read_dirs,
             cwd: &meta.cwd,
-            codex_temp: self.codex_temp_roots(),
         };
         let auto_resume = match resolution {
             Resolution::Configured(_) => None,
@@ -1050,6 +1055,14 @@ impl RunStore {
         // would otherwise launch the new build with the plan this one writes; the caller gives
         // the claimed turn back.
         self.refuse_replaced_executables()?;
+        // Decided from the environment the child gets, which `[launch.env]`, an account or the
+        // request may have changed from this process's.
+        let codex_temp =
+            if admitted.vendor() == Vendor::Codex && admitted.writes_working_directory() {
+                self.codex_temp_roots(invocation.env())
+            } else {
+                crate::vendor::codex::CodexTempRoots::default()
+            };
         let PreparedLaunch {
             invocation,
             mode: launch_mode,
@@ -1067,7 +1080,7 @@ impl RunStore {
                 driver: self.driver.as_ref().map(super::Executable::path),
                 codex_exec: meta.force_codex_exec || self.codex_exec,
                 opencode_provider: meta.opencode_provider.as_ref(),
-                codex_temp: plan.codex_temp,
+                codex_temp,
             },
         )?;
         if let Some(driver_plan) = &driver_plan {
