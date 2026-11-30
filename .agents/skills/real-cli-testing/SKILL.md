@@ -61,7 +61,12 @@ AGENTMUX_LIVE_CODEX_ACCOUNT=<chosen-account> AGENTMUX_LIVE_CLAUDE_ACCOUNT=<chose
 ```
 
 Each variable names that vendor's account from the machine's `agentmux.toml`; without it the
-file's default, or the CLI's own login, is used. The CLI steering tests retain their directory
+file's default, or the CLI's own login, is used.
+The keyed opencode test runs one API turn on an OpenAI-compatible provider, and is skipped unless
+three variables name it: `AGENTMUX_LIVE_OPENCODE_URL` its `base_url`,
+`AGENTMUX_LIVE_OPENCODE_MODEL` a model it serves, and `AGENTMUX_LIVE_OPENCODE_KEY_ENV` the variable
+that holds its key. It runs once with a key the endpoint rejects and once with the real one, and
+checks that neither key is in anything agentmux keeps. The CLI steering tests retain their directory
 before launch and print the transcript's path.
 
 When a capture reads differently than expected, trace it to what wrote it: each turn's
