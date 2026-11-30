@@ -402,7 +402,11 @@ impl Launcher for ProcessLauncher {
             invocation,
             &["--sandbox", "--print=/help", "--log-file", &log_arg],
             scratch.path(),
-            &BTreeMap::from([("HOME".to_owned(), home.to_string_lossy().into_owned())]),
+            // `USERPROFILE` too, which agy reads for its home on Windows.
+            &BTreeMap::from(
+                ["HOME", "USERPROFILE"]
+                    .map(|name| (name.to_owned(), home.to_string_lossy().into_owned())),
+            ),
             AGY_SANDBOX_CHECK_TIMEOUT,
         );
         let logged = std::fs::read_to_string(&log).ok()?;
