@@ -863,8 +863,8 @@ fn agy_usage_is_the_data_of_its_usage_command() -> Result<()> {
     Ok(())
 }
 
-/// An agy that asks for a sign-in is reported as not signed in, rather than by its exit or its
-/// silence, so the caller knows what to fix.
+/// An agy that asks for a sign-in and fails is reported as not signed in, rather than by how it
+/// failed, so the caller knows what to fix; one that asks and still answers is reported.
 #[cfg(unix)]
 #[gtest]
 fn an_agy_that_asks_for_a_sign_in_is_not_signed_in() -> Result<()> {
@@ -879,6 +879,14 @@ fn an_agy_that_asks_for_a_sign_in_is_not_signed_in() -> Result<()> {
         return fail!("an agy without a login must be unavailable");
     };
     assert_that!(reason, contains_substring("agy is not signed in"));
+
+    // An MCP server of the user's home may print the same words about its own login.
+    let (observation, _) = probe_agy_with_fake_cli(
+        agentmux::testing::fixtures::AGY_USAGE,
+        "Authentication required for MCP server docs\n",
+        0,
+    )?;
+    assert_that!(observation, matches_pattern!(Observation::Reported { .. }));
     Ok(())
 }
 

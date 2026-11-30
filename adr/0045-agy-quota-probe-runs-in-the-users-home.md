@@ -31,3 +31,6 @@ not signed in on this machine", whether agy exited or the probe timed out.
 - The user's MCP servers start for each probe, and a slow one can push the probe past its timeout.
 - An isolated agy delegate on macOS runs in the store's `agy-home`, which holds no login until agy
   is signed in there once, with `HOME` set to that directory.
+  agentmux labels one agy login, so that sign-in is meant to be the same Google account as the
+  user's own home: signed in as another, its consultations run on that account while `quota`
+  reports the windows of the user's own login.
