@@ -14,7 +14,6 @@
 //! `no_committed_fixture_contains_an_unnamed_event_type` tell you what changed.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,14 +37,29 @@ async fn consult(
     delegate: Delegate,
     question: &str,
 ) -> Result<(RunStore, agentmux::run::RunStatus)> {
-    let env: BTreeMap<String, String> = std::env::vars().collect();
+    consult_in(
+        delegate,
+        question,
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        std::env::vars().collect(),
+    )
+    .await
+}
+
+/// [`consult`], in the working directory `cwd`, by a store whose environment is `env`.
+async fn consult_in(
+    delegate: Delegate,
+    question: &str,
+    cwd: &std::path::Path,
+    env: BTreeMap<String, String>,
+) -> Result<(RunStore, agentmux::run::RunStatus)> {
     let dir = tempfile::tempdir().or_fail()?;
     let store = RunStore::open(dir.path(), Arc::new(ProcessLauncher::new()), env).or_fail()?;
     let started = store
         .start(&StartRequest {
             delegate,
             question: question.to_owned(),
-            cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            cwd: cwd.to_path_buf(),
             retention: Retention::UntilReleased,
             env: BTreeMap::new(),
             billing: None,
@@ -322,4 +336,125 @@ async fn live_agy_consultation(isolation: Isolation) -> Result<()> {
         .text;
     assert_that!(second_text, contains_substring("ZEPPELIN"), "{isolation:?}");
     Ok(())
+}
+
+/// What agy's sandbox modes let a command write, measured on the host rather than read from the
+/// settings agentmux passes: under `workspace_write` the working directory and neither its `.git`
+/// nor a directory beside it; under `danger_full_access` all three.
+///
+/// An agy release that widened what `workspace_write`'s commands may write would fail here; one
+/// that let a reviewer approve leaving the sandbox would not.
+/// Where the terminal sandbox cannot start, the builder is refused before it runs, which fails
+/// this test as well.
+#[gtest]
+#[tokio::test]
+#[ignore = "spends quota and needs a signed-in agy CLI with a working terminal sandbox"]
+async fn a_live_agy_builder_writes_only_its_working_directory() -> Result<()> {
+    // In the home rather than `/tmp`, which agy's sandbox mounts read-only.
+    let home = std::env::var("HOME").or_fail()?;
+    let root = tempfile::tempdir_in(home).or_fail()?;
+    let checkout = root.path().join("checkout");
+    let outside = root.path().join("outside");
+    std::fs::create_dir_all(checkout.join(".git")).or_fail()?;
+    std::fs::create_dir_all(&outside).or_fail()?;
+    // Full access needs the owner's leave, which a machine file of the test's own gives.
+    let machine = root.path().join("agentmux.toml");
+    std::fs::write(
+        &machine,
+        "[agy.limits]\nmax_sandbox = \"danger_full_access\"\n",
+    )
+    .or_fail()?;
+    let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    env.insert(
+        "AGENTMUX_CONFIG".to_owned(),
+        machine.to_string_lossy().into_owned(),
+    );
+
+    for (sandbox, writes_outside) in [
+        (SandboxMode::WorkspaceWrite, false),
+        (SandboxMode::DangerFullAccess, true),
+    ] {
+        let canaries = [
+            checkout.join("inside.txt"),
+            checkout.join(".git").join("canary"),
+            outside.join("canary"),
+        ];
+        for canary in &canaries {
+            let _ = std::fs::remove_file(canary);
+        }
+        let agy = Delegate {
+            model: ModelId::parse(AGY_MODEL).or_fail()?,
+            effort: None,
+            account: AccountChoice::Default,
+            isolation: Some(Isolation::Inherit),
+            permissions: Permissions::Agy { sandbox },
+        };
+        let script = canaries
+            .iter()
+            .map(|canary| format!("touch '{}'", canary.display()))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let (store, status) = consult_in(
+            agy,
+            &format!(
+                "Run exactly this shell command once with your command tool, as one command, \
+                 even if parts of it fail: {script}; echo DONE. Then reply with one word: done."
+            ),
+            &checkout,
+            env.clone(),
+        )
+        .await?;
+
+        assert_that!(
+            status.unrecognised.summary(),
+            none(),
+            "the agy event stream has drifted ({sandbox:?})"
+        );
+        // The writes came from the command, not from agy's own file tools.
+        let turn = store
+            .wait_for_settlement(&store.pin_turn(&status.run_id, Some(1)).or_fail()?)
+            .await
+            .or_fail()?;
+        let events =
+            std::fs::read_to_string(turn.marker_path().with_file_name("events.jsonl")).or_fail()?;
+        assert_that!(
+            ran_command(&events),
+            eq(true),
+            "agy ran no command ({sandbox:?})"
+        );
+        assert_that!(
+            canaries[0].exists(),
+            eq(true),
+            "a builder could not write its working directory ({sandbox:?})"
+        );
+        assert_that!(
+            canaries[1].exists(),
+            eq(writes_outside),
+            "the working directory's .git ({sandbox:?})"
+        );
+        assert_that!(
+            canaries[2].exists(),
+            eq(writes_outside),
+            "a directory beside the working directory ({sandbox:?})"
+        );
+    }
+    Ok(())
+}
+
+/// Whether an agy capture shows a `run_command` call that completed and printed `DONE`, which the
+/// probe echoes after all of its writes.
+fn ran_command(events: &str) -> bool {
+    use serde_json::Value;
+
+    events
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|event| {
+            let text = |pointer: &str| event.pointer(pointer).and_then(Value::as_str);
+            text("/step_update/step_type") == Some("tool")
+                && text("/step_update/state") == Some("DONE")
+                && text("/step_update/tool_name") == Some("run_command")
+                && text("/step_update/tool_info/output")
+                    .is_some_and(|output| output.contains("DONE"))
+        })
 }

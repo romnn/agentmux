@@ -34,8 +34,10 @@ chosen accounts: the library suite uses the configured default accounts, and
 `AGENTMUX_LIVE_CODEX_ACCOUNT` and `AGENTMUX_LIVE_CLAUDE_ACCOUNT` select an account only for the CLI
 steering tests.
 
-`crates/agentmux/tests/live.rs` drives real `claude`, `codex` and `agy` processes; the agy test
-runs a consultation in the user's own home and one in the home agentmux keeps. Run it after
+`crates/agentmux/tests/live.rs` drives real `claude`, `codex` and `agy` processes; one agy test
+runs a consultation in the user's own home and one in the home agentmux keeps, and another runs a
+builder under `workspace_write` and `danger_full_access` and checks canary files on the host. On a
+Mac it is the only check of agy's Seatbelt sandbox. Run it after
 upgrading a CLI:
 
 ```bash
