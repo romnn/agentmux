@@ -338,11 +338,12 @@ async fn live_agy_consultation(isolation: Isolation) -> Result<()> {
     Ok(())
 }
 
-/// What agy's sandbox modes allow, measured on the host rather than read from the settings
-/// agentmux passes: under `workspace_write` a command writes the working directory and neither
-/// its `.git` nor a directory beside it; under `danger_full_access` it writes beside it too.
+/// What agy's sandbox modes let a command write, measured on the host rather than read from the
+/// settings agentmux passes: under `workspace_write` the working directory and neither its `.git`
+/// nor a directory beside it; under `danger_full_access` all three.
 ///
-/// An agy release that changed what `accept-edits` or `proceed-in-sandbox` mean would fail here.
+/// An agy release that widened what `workspace_write`'s commands may write would fail here; one
+/// that let a reviewer approve leaving the sandbox would not.
 /// Where the terminal sandbox cannot start, the builder is refused before it runs, which fails
 /// this test as well.
 #[gtest]
@@ -393,12 +394,11 @@ async fn a_live_agy_builder_writes_only_its_working_directory() -> Result<()> {
             .map(|canary| format!("touch '{}'", canary.display()))
             .collect::<Vec<_>>()
             .join("; ");
-        let (_store, status) = consult_in(
+        let (store, status) = consult_in(
             agy,
             &format!(
                 "Run exactly this shell command once with your command tool, as one command, \
-                 even if parts of it fail: {script}; echo DONE. Then reply with exactly \
-                 LIVE_AGY_BUILT and nothing else."
+                 even if parts of it fail: {script}; echo DONE. Then reply with one word: done."
             ),
             &checkout,
             env.clone(),
@@ -409,6 +409,18 @@ async fn a_live_agy_builder_writes_only_its_working_directory() -> Result<()> {
             status.unrecognised.summary(),
             none(),
             "the agy event stream has drifted ({sandbox:?})"
+        );
+        // The writes came from the command, not from agy's own file tools.
+        let turn = store
+            .wait_for_settlement(&store.pin_turn(&status.run_id, Some(1)).or_fail()?)
+            .await
+            .or_fail()?;
+        let events =
+            std::fs::read_to_string(turn.marker_path().with_file_name("events.jsonl")).or_fail()?;
+        assert_that!(
+            ran_command(&events),
+            eq(true),
+            "agy ran no command ({sandbox:?})"
         );
         assert_that!(
             canaries[0].exists(),
@@ -427,4 +439,19 @@ async fn a_live_agy_builder_writes_only_its_working_directory() -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Whether an agy capture shows a `run_command` call that completed.
+fn ran_command(events: &str) -> bool {
+    use serde_json::Value;
+
+    events
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|event| {
+            let text = |pointer: &str| event.pointer(pointer).and_then(Value::as_str);
+            text("/step_update/step_type") == Some("tool")
+                && text("/step_update/state") == Some("DONE")
+                && text("/step_update/tool_name") == Some("run_command")
+        })
 }
