@@ -5,6 +5,15 @@ transcript, including tool activity, warnings and a turn a hook reopened: the wh
 only the final message, is the deliverable. Its purpose is cross-vendor delegation; each harness
 already provides native same-vendor subagents.
 
+## The bar
+
+agentmux is a local developer tool, never deployed to production: users run it on their own
+machines, with their own configuration files and permission rules. What matters most is robustness and a good experience for the users and
+agents who drive it: consultations that work, survive failures and say plainly what went wrong.
+Security hardening comes second. Guard against plausible mistakes, and record an exotic or
+improbable gap as a known limit rather than building machinery for it. This applies to review
+findings too: push back on one that needs an unusual setup or an unstable vendor API.
+
 ## Crate layout
 
 Each crate is under `crates/`; the `agentmux` library's modules are `accounting`, `config`,

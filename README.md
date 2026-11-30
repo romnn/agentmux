@@ -695,15 +695,17 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
     its own temporary and build-cache directories as writable there too; probed on Linux, the
     working directory was writable, while `.git`, the home and `/tmp` were read-only and other
     directories were not there. agy's own file tools may write the working directory, and not
-    its `.git`. Where the sandbox cannot start, every command is refused: where AppArmor
-    restricts unprivileged user namespaces, as Ubuntu does by default, it needs a profile granting
-    agy's binary `userns`. The sandbox hides your home, so building
+    its `.git`. Before each such turn agentmux asks agy whether its sandbox starts
+    (`agy --sandbox --print=/help`, which calls no model), and refuses the launch with agy's own
+    reason where it does not, since every command would be refused: where AppArmor restricts
+    unprivileged user namespaces, as Ubuntu does by default, it needs a profile granting agy's
+    binary `userns`. The sandbox hides your home, so building
     with `cargo` needs `ignore_user_config: false`, and tools under hidden paths such as mise's
     shims are not found. A hard link already in the working directory still writes through to its
     target, and the project's own tooling still runs.
   - `danger_full_access` runs every command outside any sandbox, even one your settings switch
     on, so a command may write anywhere you can, agentmux's state directory included, and so may
-    agy's own file tools.
+    agy's own file tools, except in the working directory's `.git`.
 
   `--settings` replaces your whole `permissions` table, so a delegate in your own home carries over
   the `deny` and `ask` rules of your `~/.gemini/antigravity-cli/settings.json`, and not its `allow`

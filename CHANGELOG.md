@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **An agy `workspace_write` consultation is refused, with agy's own reason and fix, where agy's
+  terminal sandbox cannot start,** instead of running a turn whose every command is refused; the
+  check calls no model and takes about two seconds.
 - **Breaking: `sandbox_workspace_write.writable_roots` in your Codex configuration no longer
   applies to a Codex `workspace_write` delegate,** and `/tmp` or `TMPDIR` is not writable to it
   where it overlaps agentmux's state or machine file. Codex's Windows sandbox and a thread started

@@ -8,8 +8,8 @@ use chrono::Utc;
 use crate::config::{NamedProvider, RefusedModel, ResolvedModel};
 use crate::delegate::{
     AccountChoice, Admitted, Billing, Delegate, DelegateError, DriverPlan, Invocation, Isolation,
-    LaunchRequest, ModelId, PermissionOptions, Permissions, PreparedLaunch, SessionRef, TurnPlan,
-    Vendor,
+    LaunchRequest, ModelId, PermissionOptions, Permissions, PreparedLaunch, SandboxMode,
+    SessionRef, TurnPlan, Vendor,
 };
 use crate::launch::{LaunchInput, LaunchSpec, Liveness};
 use crate::transcript::{Outcome, ResumeAttempt};
@@ -990,6 +990,32 @@ impl RunStore {
             .flatten()
     }
 
+    /// Refuse an agy builder where agy's terminal sandbox cannot start, which would refuse every
+    /// command it ran.
+    ///
+    /// Asked before every such turn, as the version is: a profile the owner installs, or one an agy
+    /// upgrade no longer matches, changes the answer without anything agentmux could watch.
+    fn refuse_unstartable_agy_sandbox(
+        &self,
+        permissions: &Permissions,
+        invocation: &Invocation,
+    ) -> Result<(), RunError> {
+        let builds = matches!(
+            permissions,
+            Permissions::Agy {
+                sandbox: SandboxMode::WorkspaceWrite
+            }
+        );
+        if !builds {
+            return Ok(());
+        }
+        self.launcher
+            .agy_sandbox_unavailable(invocation)
+            .map_or(Ok(()), |reason| {
+                Err(RunError::AgySandboxUnavailable { reason })
+            })
+    }
+
     /// Everything between claiming a turn directory and recording the running child in it.
     ///
     /// The turn's delegate was held to the machine file's limits by the caller that admitted it;
@@ -1051,6 +1077,7 @@ impl RunStore {
         }
         // Asked of the delegate's own CLI before its vendor can put a driver in its place.
         let cli_version = self.cli_version(admitted.vendor(), &invocation, &meta.cwd);
+        self.refuse_unstartable_agy_sandbox(&admitted.permissions, &invocation)?;
         // Asked after the version probe, which can take seconds, because an upgrade during it
         // would otherwise launch the new build with the plan this one writes; the caller gives
         // the claimed turn back.
