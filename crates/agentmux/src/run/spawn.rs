@@ -1408,10 +1408,16 @@ fn locations(path: &Path) -> Vec<PathBuf> {
 
 /// `path` without the `\\?\` prefix Windows canonicalisation puts on a disk path, which the
 /// CLIs a delegate runs would be handed as is; any other path is returned unchanged.
+///
+/// Kept when a component ends in `.` or a space, which the ordinary spelling would drop and so
+/// name another directory.
 fn plain(path: PathBuf) -> PathBuf {
     if cfg!(windows)
         && let Some(disk) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\"))
         && disk.get(1..2) == Some(":")
+        && !disk
+            .split('\\')
+            .any(|part| part.ends_with('.') || part.ends_with(' '))
     {
         return PathBuf::from(disk);
     }
