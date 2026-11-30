@@ -16,12 +16,18 @@
 //!   A call that needed approval nobody could give is listed in `result.denied_actions` of a
 //!   `SUCCESS` result, and a call a deny rule refused is a `tool` step ending `ERROR`.
 //!   Either way the run exits 0, so a turn that then gave no answer is failed here.
+//! - **A step reports its own usage.**
+//!   A step's `usage` is what that step spent, so the steps' latest figures, added up, are what
+//!   the turn has spent so far, while `result.usage` is the conversation's running total.
+//!   The steps are read only for a turn still running, which has no result yet.
 //! - **An `error_message` step with no payload is routine.**
 //!   agy writes them in healthy runs, so they mean nothing on their own.
 //! - **Only an unknown model and an exhausted window are classified.**
 //!   agy reports every failure as `result.error` prose, and only those two have been observed;
 //!   anything else stays unclassified rather than guessed at, an overload included, which
 //!   agentmux would act on by itself.
+
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -163,6 +169,20 @@ impl From<&AgyUsage> for Usage {
     }
 }
 
+/// The steps' usage added up, where a count no step reported stays unknown.
+fn added_up<'a>(steps: impl Iterator<Item = &'a AgyUsage>) -> AgyUsage {
+    let add = |sum: Option<u64>, step: Option<u64>| match (sum, step) {
+        (None, None) => None,
+        (sum, step) => Some(sum.unwrap_or(0).saturating_add(step.unwrap_or(0))),
+    };
+    steps.fold(AgyUsage::default(), |sum, step| AgyUsage {
+        input: add(sum.input, step.input),
+        output: add(sum.output, step.output),
+        thinking: add(sum.thinking, step.thinking),
+        cache_read: add(sum.cache_read, step.cache_read),
+    })
+}
+
 /// What the drift count calls a line: its `event`, and a step's `step_type`.
 fn drift_label(value: &Value) -> String {
     let Some(event) = value.get("event").and_then(Value::as_str) else {
@@ -213,6 +233,8 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
     let mut pending: Option<PendingText> = None;
     // What each failed tool call said, for a turn that then gave no answer.
     let mut failed_calls = Vec::new();
+    // The latest usage each step reported, by its index.
+    let mut step_usage = BTreeMap::new();
 
     for line in complete_lines(events) {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
@@ -238,25 +260,34 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                     turn.resolved_model = init.model;
                 }
             }
-            Event::StepUpdate { step_update } => match step_update.step_type {
-                StepType::AgentResponse => {
-                    collect_text(&mut pending, &mut turn, step_update);
+            Event::StepUpdate { step_update } => {
+                // Read on its own, so a usage agy reshaped cannot cost the step its text.
+                if let Some(usage) = value
+                    .pointer("/step_update/usage")
+                    .and_then(|usage| AgyUsage::deserialize(usage).ok())
+                {
+                    step_usage.insert(step_update.step_index, usage);
                 }
-                StepType::Tool if step_update.state == StepState::Error => {
-                    turn.used_tools = true;
-                    let failure = describe_failed_call(&step_update);
-                    turn.messages.push(Message::synthetic(failure.clone()));
-                    failed_calls.push(failure);
+                match step_update.step_type {
+                    StepType::AgentResponse => {
+                        collect_text(&mut pending, &mut turn, step_update);
+                    }
+                    StepType::Tool if step_update.state == StepState::Error => {
+                        turn.used_tools = true;
+                        let failure = describe_failed_call(&step_update);
+                        turn.messages.push(Message::synthetic(failure.clone()));
+                        failed_calls.push(failure);
+                    }
+                    // Tool activity and checkpoints are the delegate narrating its work: kept in the
+                    // capture and, as for the other vendors, not rendered.
+                    StepType::Tool => turn.used_tools = true,
+                    StepType::UserInput
+                    | StepType::SystemMessage
+                    | StepType::ErrorMessage
+                    | StepType::Checkpoint => {}
+                    StepType::Unknown => turn.unrecognised.record(drift_label(&value)),
                 }
-                // Tool activity and checkpoints are the delegate narrating its work: kept in the
-                // capture and, as for the other vendors, not rendered.
-                StepType::Tool => turn.used_tools = true,
-                StepType::UserInput
-                | StepType::SystemMessage
-                | StepType::ErrorMessage
-                | StepType::Checkpoint => {}
-                StepType::Unknown => turn.unrecognised.record(drift_label(&value)),
-            },
+            }
             Event::Result { result } => {
                 flush(&mut pending, &mut turn);
                 // A stream whose steps said nothing still has the answer here.
@@ -284,6 +315,10 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
             }
             Event::Unknown => turn.unrecognised.record(drift_label(&value)),
         }
+    }
+
+    if turn.spend_report.is_none() && !step_usage.is_empty() {
+        turn.running_usage = Some(Usage::from(&added_up(step_usage.values())));
     }
 
     Fold {

@@ -657,6 +657,13 @@ pub struct Turn {
     /// turn ended and for a turn whose stream carried no terminal result.
     #[serde(skip)]
     pub spend_report: Option<SpendReport>,
+    /// What the delegate has reported spending so far, before its terminal result, where its
+    /// vendor reports usage step by step, as agy does.
+    ///
+    /// [`crate::accounting`] counts it only while the turn runs, as a figure that may fall short,
+    /// and nothing renders it, so the transcript does not change as it grows.
+    #[serde(skip)]
+    pub running_usage: Option<Usage>,
 }
 
 /// Which automatic resume a turn is, in an unbroken run of turns that failed because the model
@@ -704,6 +711,7 @@ impl Turn {
             auto_resume: None,
             label: None,
             spend_report: None,
+            running_usage: None,
         }
     }
 

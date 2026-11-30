@@ -41,8 +41,11 @@
 //!   upgraded across 2.1.277 mid-consultation reports, would count those turns again, so it is
 //!   not counted; it only becomes the baseline.
 //!   The same holds after a figure of unknown scope, which may be part of it.
+//! - A running turn has no report yet. What it has reported so far, where its vendor reports
+//!   usage step by step as agy does, counts for that turn alone and is marked incomplete; it
+//!   leaves the baselines alone, so the turn's report, once it comes, is read as before.
 //!
-//! A turn no report covers, such as a running turn or a failed Codex turn nothing followed, is
+//! A turn that ended with no report covering it, such as a failed Codex turn nothing followed, is
 //! listed as unreported.
 
 use std::collections::BTreeSet;
@@ -273,7 +276,8 @@ pub struct Spend<T> {
     /// What those turns spent.
     pub amount: T,
     /// Whether those turns spent more than the amount: the vendor restarted its counter inside
-    /// the session, and what was spent before the restart is missing.
+    /// the session, and what was spent before the restart is missing, or the turn is still
+    /// running and the amount is what it has reported so far.
     pub incomplete: bool,
 }
 
@@ -453,6 +457,21 @@ impl Accounting {
                 cli_version,
             }) = &turn.spend_report
             else {
+                // What a running turn has reported so far stands for it until its terminal
+                // result, outside the session's running totals, which that result is read against.
+                if let Some(usage) = turn.running_usage.as_ref()
+                    && !turn.outcome.is_terminal()
+                {
+                    let so_far = read_spend(vendor, usage, None).tokens;
+                    if !so_far.is_nothing() {
+                        tokens.spends.push(Spend {
+                            first_turn: number,
+                            last_turn: number,
+                            amount: so_far,
+                            incomplete: true,
+                        });
+                    }
+                }
                 continue;
             };
 
@@ -460,13 +479,7 @@ impl Accounting {
                 tokens: reported_tokens,
                 tokens_cover,
                 price_covers,
-            } = match vendor {
-                Vendor::Claude => claude::read_spend(usage, cli_version.as_deref()),
-                Vendor::Codex => codex::read_spend(usage),
-                Vendor::Agy => agy::read_spend(usage),
-                Vendor::Pi => pi::read_spend(usage),
-                Vendor::Opencode => opencode::read_spend(usage),
-            };
+            } = read_spend(vendor, usage, cli_version.as_deref());
             // Token scopes are fixed per vendor, so no token figure is refused today; one that
             // were refused would still be a figure the totals leave out.
             if !reported_tokens.is_nothing()
@@ -539,6 +552,17 @@ impl Accounting {
     #[must_use]
     pub fn total_cost_usd(&self) -> Option<f64> {
         (!self.prices.is_empty()).then(|| self.prices.iter().map(|spend| spend.amount).sum())
+    }
+}
+
+/// What `vendor`'s report of `usage`, from release `cli_version`, says.
+fn read_spend(vendor: Vendor, usage: &Usage, cli_version: Option<&str>) -> ReadSpend {
+    match vendor {
+        Vendor::Claude => claude::read_spend(usage, cli_version),
+        Vendor::Codex => codex::read_spend(usage),
+        Vendor::Agy => agy::read_spend(usage),
+        Vendor::Pi => pi::read_spend(usage),
+        Vendor::Opencode => opencode::read_spend(usage),
     }
 }
 
@@ -991,6 +1015,29 @@ mod tests {
         assert_that!(accounting.total().input_tokens, some(eq(34898)));
         assert_that!(accounting.total().cached_input_tokens, some(eq(18986)));
         assert_that!(accounting.tokens_incomplete, eq(false));
+    }
+
+    /// A running agy turn counts what its steps have reported so far, as a figure that may fall
+    /// short, and here comes to what its result later adds to the conversation's total.
+    #[gtest]
+    fn a_running_agy_turn_counts_its_steps_so_far() {
+        let running: String = crate::testing::fixtures::AGY_RESUME
+            .split_inclusive('\n')
+            .filter(|line| !line.contains(r#""event":"result""#))
+            .collect();
+        let turns = [
+            crate::stream::fold(Vendor::Agy, 0, "q", crate::testing::fixtures::AGY_TOOL_USE).turn,
+            crate::stream::fold(Vendor::Agy, 1, "q", &running).turn,
+        ];
+        let accounting = Accounting::of(Vendor::Agy, &turns);
+
+        // 2266 + 9561 for the running turn's one step.
+        assert_that!(
+            accounting.tokens.iter().map(input).collect::<Vec<_>>(),
+            elements_are![some(eq(&23071)), some(eq(&11827))]
+        );
+        assert_that!(accounting.tokens_incomplete, eq(true));
+        assert_that!(accounting.unreported_turns, is_empty());
     }
 
     /// Claude's tokens are per call while a current release's price is the session's running
