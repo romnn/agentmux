@@ -667,6 +667,7 @@ fn fold_assistant(event: MessageEvent, turn: &mut Turn, reopened: bool) -> Deleg
         });
     }
     if content_summary.calls_a_tool {
+        turn.used_tools = true;
         DelegateActivity::CallingATool
     } else {
         DelegateActivity::Finished

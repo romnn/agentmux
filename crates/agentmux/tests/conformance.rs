@@ -282,3 +282,28 @@ fn every_vendor_keeps_the_stderr_of_a_turn_that_died() -> Result<()> {
     }
     Ok(())
 }
+
+/// An agy turn that only called tools before agy denied one, which ends a headless turn without
+/// an answer, is continued in the conversation agy still holds rather than lost.
+#[gtest]
+fn an_agy_turn_that_only_worked_can_be_followed_up() -> Result<()> {
+    let harness = harness([
+        Script::completed(fixtures::AGY_SOFT_DENIED),
+        Script::completed(fixtures::AGY_RESUME),
+    ])?;
+    let started = harness.store.start(&request(Vendor::Agy)?)?;
+    assert_that!(started.outcome, matches_pattern!(Outcome::Failed { .. }));
+    assert_that!(started.resumable, eq(true));
+
+    let followed = harness.store.follow_up(&started.run_id, "Carry on.")?;
+    assert_that!(followed.turns, eq(2));
+    // In the conversation the denied turn worked in, not a fresh one.
+    let resumed = harness.launcher.launches().get(1).or_fail()?.args.clone();
+    assert_that!(
+        resumed
+            .windows(2)
+            .any(|pair| pair == ["--conversation", "e6dcd1f0-b5c6-490d-bc36-4208eef2dca6"]),
+        eq(true)
+    );
+    Ok(())
+}

@@ -240,14 +240,15 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                     collect_text(&mut pending, &mut turn, step_update);
                 }
                 StepType::Tool if step_update.state == StepState::Error => {
+                    turn.used_tools = true;
                     let failure = describe_failed_call(&step_update);
                     turn.messages.push(Message::synthetic(failure.clone()));
                     failed_calls.push(failure);
                 }
                 // Tool activity and checkpoints are the delegate narrating its work: kept in the
                 // capture and, as for the other vendors, not rendered.
-                StepType::Tool
-                | StepType::UserInput
+                StepType::Tool => turn.used_tools = true,
+                StepType::UserInput
                 | StepType::SystemMessage
                 | StepType::ErrorMessage
                 | StepType::Checkpoint => {}

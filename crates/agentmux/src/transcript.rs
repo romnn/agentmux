@@ -534,6 +534,13 @@ pub struct Turn {
     pub question: String,
     /// Everything the delegate said, in order, including hook injections.
     pub messages: Vec<Message>,
+    /// Whether the delegate called a tool in this turn.
+    ///
+    /// Tool activity is kept in the capture but never rendered, so without this a turn that only
+    /// worked would look like one in which nothing happened. Folded from the capture every time,
+    /// so never serialized.
+    #[serde(skip)]
+    pub used_tools: bool,
     /// The questions the delegate asked the caller in this turn, in the order it asked them.
     ///
     /// Each is also a [`MessageSource::Question`] message where it was asked; this is the same
@@ -663,11 +670,13 @@ pub struct ResumeAttempt {
 }
 
 impl Turn {
-    /// Whether the delegate said anything in this turn: a reply in the stream, or one recovered
-    /// from the CLI's own output file.
+    /// Whether the delegate took part in this turn: a reply in the stream, one recovered from the
+    /// CLI's own output file, or a tool it called.
     #[must_use]
     pub fn has_delegate_content(&self) -> bool {
-        self.messages.iter().any(Message::is_report_content) || self.recovered.is_some()
+        self.messages.iter().any(Message::is_report_content)
+            || self.recovered.is_some()
+            || self.used_tools
     }
 
     /// An empty turn that has not produced anything yet.
@@ -677,6 +686,7 @@ impl Turn {
             index,
             question: question.into(),
             messages: Vec::new(),
+            used_tools: false,
             delegate_questions: Vec::new(),
             questions_before_last_steer: None,
             outcome: Outcome::Running,
@@ -784,7 +794,7 @@ impl Transcript {
         u32::try_from(refused).unwrap_or(u32::MAX)
     }
 
-    /// Whether the delegate ever said anything, across every turn.
+    /// Whether the delegate ever said anything or called a tool, across every turn.
     ///
     /// This is the evidence that there is a conversation worth continuing, and it is deliberately
     /// evidence rather than a rule about failure categories.

@@ -254,6 +254,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
             event @ (Event::ToolExecutionEnd { .. }
             | Event::AutoRetryStart { .. }
             | Event::AutoRetryEnd { .. }) => {
+                turn.used_tools |= matches!(event, Event::ToolExecutionEnd { .. });
                 turn.messages
                     .extend(note_of(&event).map(Message::synthetic));
             }

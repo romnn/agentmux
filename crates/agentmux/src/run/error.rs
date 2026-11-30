@@ -244,10 +244,10 @@ pub enum NotResumable {
         run_id: RunId,
     },
 
-    /// The consultation ended without the delegate ever saying anything.
+    /// The consultation ended without the delegate ever saying anything or calling a tool.
     #[error(
-        "consultation {run_id} ended ({state}) without the delegate saying anything, so there is \
-         no conversation to continue. Read its transcript for why, then start a fresh \
+        "consultation {run_id} ended ({state}) without the delegate saying or doing anything, so \
+         there is no conversation to continue. Read its transcript for why, then start a fresh \
          consultation."
     )]
     NothingSaid {

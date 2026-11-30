@@ -291,6 +291,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                 }
             }
             Event::ToolStarted { data } => {
+                turn.used_tools = true;
                 tools.insert(data.id, data.name);
             }
             Event::ToolFailed { data } => {

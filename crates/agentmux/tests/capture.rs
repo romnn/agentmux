@@ -1369,6 +1369,8 @@ fn an_agy_soft_denial_without_an_answer_fails_the_turn() {
     let Fold { turn, .. } = stream::fold(Vendor::Agy, 0, "q", fixtures::AGY_SOFT_DENIED);
 
     assert_that!(report(&turn), is_empty());
+    // It still worked in the conversation, which a follow-up can continue.
+    assert_that!(turn.used_tools, eq(true));
     assert_that!(
         turn.outcome,
         matches_pattern!(Outcome::Failed {

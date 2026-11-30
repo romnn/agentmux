@@ -448,8 +448,8 @@ delegate, model, effort, permissions, working directory, environment and label, 
 question names the old consultation, gives its transcript's path, says the working tree may hold
 its uncommitted work, and then asks the new question. The new consultation's `meta.json` records
 `continues`, the old one's `continued-by.json` names its successor, and each one's `status` points
-at the other. A Claude or agy delegate is given `--add-dir` for the old consultation's directory,
-so it can read the transcript. Why it works this way is in
+at the other. A Claude delegate is given `--add-dir` for the old consultation's directory, so it
+can read the transcript; an agy delegate reads the whole disk anyway. Why it works this way is in
 [ADR 0029](adr/0029-continue-in-a-fresh-session.md).
 
 ### Environment
@@ -684,8 +684,9 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
 - **Its permissions are pinned per `sandbox` mode.** Every launch passes `--settings`, with deny
   rules for MCP calls, browser actions and downloads, which win over any rule allowing them, and
   `useG1Credits: false`, so a model whose quota is used up stops rather than spending AI credits.
-  `read_only`, the default, also denies every command and file write; reading files is allowed,
-  and fetching a URL asks, which headless agy denies. The two modes that write are asked for with
+  Every mode allows reading any file on the disk, as a Codex delegate can, because headless agy
+  ends its turn on any call it denies. `read_only`, the default, also denies every command and file
+  write, and fetching a URL asks, which headless agy denies. The two modes that write are asked for with
   `sandbox`, within `[agy.limits] max_sandbox`, which is `workspace_write` unless set:
   - `workspace_write` runs commands in agy's terminal sandbox (`--sandbox`, `accept-edits`,
     `proceed-in-sandbox`), and a command asking to leave the sandbox is refused. agy documents
@@ -699,8 +700,8 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
     shims are not found. A hard link already in the working directory still writes through to its
     target, and the project's own tooling still runs.
   - `danger_full_access` runs every command outside any sandbox, even one your settings switch
-    on, so a command may write anywhere you can, agentmux's state directory included; agy's own
-    file tools still write only the working directory.
+    on, so a command may write anywhere you can, agentmux's state directory included, and so may
+    agy's own file tools.
 
   `--settings` replaces your whole `permissions` table, so a delegate in your own home carries over
   the `deny` and `ask` rules of your `~/.gemini/antigravity-cli/settings.json`, and not its `allow`

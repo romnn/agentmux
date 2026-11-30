@@ -122,10 +122,8 @@ pub(crate) fn config_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
 /// - `--model` on every turn, and `--effort` only when one was named, as for the other CLIs.
 /// - `--sandbox` under [`SandboxMode::WorkspaceWrite`], which runs commands in agy's terminal
 ///   sandbox.
-/// - `--settings`, always: the permission policy [`agy_settings`] builds.
-/// - `--add-dir`, once for each directory the turn must read outside its working directory, for a
-///   read-only delegate only: it makes the directory writable inside the terminal sandbox, so a
-///   delegate that may write is granted a read rule instead.
+/// - `--settings`, always: the permission policy [`agy_settings`] builds, which lets every mode
+///   read the whole disk, so a directory the turn must read needs no `--add-dir`.
 ///
 /// agy has no argument that skips the user's settings, hooks or MCP servers, so the run store
 /// runs an isolated delegate with `HOME` set to a home it keeps for agy instead, which holds none
@@ -164,18 +162,15 @@ fn agy_args(
     }
     args.push("--settings".to_owned());
     args.push(agy_settings(sandbox, plan, user_rules)?);
-    if sandbox == SandboxMode::ReadOnly {
-        for dir in plan.read_dirs {
-            args.push("--add-dir".to_owned());
-            args.push(dir.to_string_lossy().into_owned());
-        }
-    }
     Ok(args)
 }
 
 /// What an agy delegate may never do, as rules of agy's own: call an MCP tool, drive a browser or
 /// download a file.
 const AGY_ALWAYS_DENIED: [&str; 3] = ["mcp(*)", "execute_url(*)", "download_url(*)"];
+
+/// The rule that lets a delegate read any file, in every mode; see [`agy_settings`].
+const READ_ANYWHERE: &str = "read_file(*)";
 
 /// The settings every agy launch overrides under `sandbox`, as the one JSON object `--settings`
 /// takes.
@@ -199,15 +194,18 @@ const AGY_ALWAYS_DENIED: [&str; 3] = ["mcp(*)", "execute_url(*)", "download_url(
 ///   read-only.
 ///
 /// Both write modes allow native file writes inside the working directory and deny them in its
-/// `.git`, grant reads of `plan.read_dirs` by rule, and set `allowNonWorkspaceAccess: false` so the
-/// user's settings cannot open the rest of the disk to agy's own file tools.
+/// `.git`. `workspace_write` sets `allowNonWorkspaceAccess: false`, which keeps agy's own file
+/// tools from writing outside it whatever the user's settings say; `danger_full_access` sets it
+/// `true`, as that mode lifts every limit.
 ///
 /// `--settings` replaces the user's whole `permissions` object rather than merging its lists, so
 /// the user's own `deny` and `ask` rules are carried over beside these, their relative file paths
 /// made absolute in the write modes ([`absolute_rule`]).
 /// Their `allow` rules are not, since those only widen what a delegate may do.
-/// A read-only delegate reads files and fetches URLs at agy's own defaults: a read is allowed, and
-/// a fetch asks, which headless agy denies.
+/// Every mode allows reading any file (`read_file(*)`), as a Codex delegate reads the whole disk:
+/// headless agy ends its turn on a call it denies, so a read refused outside the working directory
+/// would end the consultation's work there. A fetch asks, at agy's own default, which headless agy
+/// denies.
 fn agy_settings(
     sandbox: SandboxMode,
     plan: &TurnPlan<'_>,
@@ -224,15 +222,12 @@ fn agy_settings(
         serde_json::json!({
             "agentMode": "",
             "toolPermission": "request-review",
-            "permissions": {"deny": deny, "ask": user_rules.ask},
+            "permissions": {"allow": [READ_ANYWHERE], "deny": deny, "ask": user_rules.ask},
             "useG1Credits": false,
         })
     } else {
         let cwd = rule_path(plan.cwd)?;
-        let mut allow = vec![format!("write_file({cwd}/)")];
-        for dir in plan.read_dirs {
-            allow.push(format!("read_file({}/)", rule_path(dir)?));
-        }
+        let mut allow = vec![READ_ANYWHERE.to_owned(), format!("write_file({cwd}/)")];
         let (agent_mode, tool_permission) = if sandbox == SandboxMode::WorkspaceWrite {
             ("accept-edits", "proceed-in-sandbox")
         } else {
@@ -258,7 +253,7 @@ fn agy_settings(
         let mut settings = serde_json::json!({
             "agentMode": agent_mode,
             "toolPermission": tool_permission,
-            "allowNonWorkspaceAccess": false,
+            "allowNonWorkspaceAccess": sandbox == SandboxMode::DangerFullAccess,
             "permissions": {"allow": allow, "deny": deny, "ask": ask},
             "useG1Credits": false,
         });

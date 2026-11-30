@@ -69,7 +69,8 @@ and deny rules for MCP calls, browser actions and downloads:
 The working directory in those rules is the one the launch runs the child in (`TurnPlan::cwd`),
 never the server's own.
 In both write modes a directory the turn must read is granted by a `read_file` rule instead of
-`--add-dir`, and a path a rule cannot name, one holding `(`, `)` or `*` or not UTF-8, refuses the
+`--add-dir` (superseded by [0043](0043-agy-reads-the-whole-disk.md): every mode reads the whole
+disk, and `danger_full_access` lifts `allowNonWorkspaceAccess`), and a path a rule cannot name, one holding `(`, `)` or `*` or not UTF-8, refuses the
 launch (`DelegateError::AgyPathUnnameable`).
 The user's `deny` and `ask` rules are carried over as before.
 

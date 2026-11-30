@@ -114,9 +114,10 @@ stays failed.
 
 - An overloaded consultation continues overnight with nobody asking, and the transcript shows each
   automatic turn as a `continue` agentmux sent.
-- A consultation in which the delegate has said nothing yet, in any turn, or that has no session,
-  is not resumable, so a turn of it that fails overloaded is not resumed; it is reported as an
-  ordinary failure. `resumable_session` asks this of the whole transcript, not of the turn.
+- A consultation in which the delegate has said nothing and called no tool yet, in any turn, or
+  that has no session, is not resumable, so a turn of it that fails overloaded is not resumed; it
+  is reported as an ordinary failure. `resumable_session` asks this of the whole transcript, not of
+  the turn.
 - A store opened without a supervisor never resumes anything, and neither does a turn whose
   supervisor died before its settlement was committed.
 - A supervisor that dies while waiting leaves the decision on disk; readers report the resume as
