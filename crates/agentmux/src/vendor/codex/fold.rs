@@ -285,13 +285,12 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                 ThreadItemDetails::Unknown => turn.unrecognised.record(drift_label(&value)),
                 // The delegate narrating its own work: kept in the capture and, like all
                 // narration, not rendered.
-                ThreadItemDetails::Reasoning(_)
-                | ThreadItemDetails::CommandExecution(_)
+                ThreadItemDetails::CommandExecution(_)
                 | ThreadItemDetails::FileChange(_)
                 | ThreadItemDetails::McpToolCall(_)
                 | ThreadItemDetails::CollabToolCall(_)
-                | ThreadItemDetails::WebSearch(_)
-                | ThreadItemDetails::TodoList(_) => {}
+                | ThreadItemDetails::WebSearch(_) => turn.used_tools = true,
+                ThreadItemDetails::Reasoning(_) | ThreadItemDetails::TodoList(_) => {}
             },
             ThreadEvent::TurnCompleted(completed) => {
                 if !turn.outcome.is_terminal() {

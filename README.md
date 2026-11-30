@@ -448,8 +448,8 @@ delegate, model, effort, permissions, working directory, environment and label, 
 question names the old consultation, gives its transcript's path, says the working tree may hold
 its uncommitted work, and then asks the new question. The new consultation's `meta.json` records
 `continues`, the old one's `continued-by.json` names its successor, and each one's `status` points
-at the other. A Claude or agy delegate is given `--add-dir` for the old consultation's directory,
-so it can read the transcript. Why it works this way is in
+at the other. A Claude delegate is given `--add-dir` for the old consultation's directory, so it
+can read the transcript; an agy delegate reads the whole disk anyway. Why it works this way is in
 [ADR 0029](adr/0029-continue-in-a-fresh-session.md).
 
 ### Environment

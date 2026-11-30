@@ -1928,7 +1928,7 @@ impl AgyMachine {
         isolation: Isolation,
         sandbox: SandboxMode,
         resume: Option<&SessionRef>,
-        read_dirs: &[std::path::PathBuf],
+        cwd: &Path,
     ) -> Result<std::result::Result<Invocation, DelegateError>> {
         let mut env = host_session_env();
         env.insert("HOME".to_owned(), self.home.path().display().to_string());
@@ -1938,8 +1938,8 @@ impl AgyMachine {
             resume,
             extra_env: &BTreeMap::new(),
             billing: None,
-            read_dirs,
-            cwd: &agy_workspace(self),
+            read_dirs: &[],
+            cwd,
         };
         let delegate = Delegate {
             model: model("gemini-3.8-flash-low")?,
@@ -1958,7 +1958,7 @@ impl AgyMachine {
         &self,
         isolation: Isolation,
     ) -> Result<std::result::Result<Invocation, DelegateError>> {
-        self.launch_with(isolation, SandboxMode::ReadOnly, None, &[])
+        self.launch_with(isolation, SandboxMode::ReadOnly, None, &agy_workspace(self))
     }
 }
 
@@ -1976,7 +1976,7 @@ fn pinned_agy_settings(user_deny: &[&str], user_ask: &[&str]) -> serde_json::Val
     serde_json::json!({
         "agentMode": "",
         "toolPermission": "request-review",
-        "permissions": {"deny": deny, "ask": user_ask},
+        "permissions": {"allow": ["read_file(*)"], "deny": deny, "ask": user_ask},
         "useG1Credits": false,
     })
 }
@@ -2048,50 +2048,47 @@ fn an_isolated_agy_delegate_is_launched_only_through_its_run_store() -> Result<(
     Ok(())
 }
 
-/// An agy follow-up names the conversation it continues, and a turn that must read outside its
-/// working directory is granted each directory.
+/// An agy follow-up names the conversation it continues.
 #[gtest]
-fn an_agy_follow_up_names_its_conversation_and_its_read_dirs() -> Result<()> {
+fn an_agy_follow_up_names_its_conversation() -> Result<()> {
     let machine = AgyMachine::new()?;
     let session = SessionRef::parse("e4c7ded7-2bf0-480b-9326-24191d51e4ba").or_fail()?;
-    let read_dir = std::path::PathBuf::from("/state/runs/r0");
     let invocation = machine
         .launch_with(
             Isolation::Inherit,
             SandboxMode::ReadOnly,
             Some(&session),
-            std::slice::from_ref(&read_dir),
+            &agy_workspace(&machine),
         )?
         .or_fail()?;
 
-    let args = invocation.args();
-    assert_that!(has_pair(args, "--conversation", session.as_str()), eq(true));
-    assert_that!(has_pair(args, "--add-dir", "/state/runs/r0"), eq(true));
+    assert_that!(
+        has_pair(invocation.args(), "--conversation", session.as_str()),
+        eq(true)
+    );
     Ok(())
 }
 
 /// An agy delegate allowed to build runs its commands in agy's terminal sandbox, under the mode
 /// that mounts the working directory writable and denies a command leaving the sandbox; agy's own
-/// file tools write only the working directory, never its `.git`; and a directory it must read is
-/// granted by rule, since `--add-dir` would make it writable in the sandbox.
+/// file tools read anywhere, as every mode's do, but write only the working directory, never its
+/// `.git`.
 #[gtest]
 fn an_agy_delegate_that_may_build_writes_only_its_working_directory() -> Result<()> {
     let machine = AgyMachine::new()?;
     machine.user_settings(PERMISSIVE_AGY_SETTINGS)?;
     let workspace = agy_workspace(&machine).display().to_string();
-    let read_dir = machine.home.path().join("runs").join("r0");
     let invocation = machine
         .launch_with(
             Isolation::Inherit,
             SandboxMode::WorkspaceWrite,
             None,
-            std::slice::from_ref(&read_dir),
+            &agy_workspace(&machine),
         )?
         .or_fail()?;
 
     let args = invocation.args();
     assert_that!(args, contains(eq("--sandbox")));
-    assert_that!(args, not(contains(eq("--add-dir"))));
     assert_that!(
         agy_settings(args)?,
         eq(&serde_json::json!({
@@ -2099,10 +2096,7 @@ fn an_agy_delegate_that_may_build_writes_only_its_working_directory() -> Result<
             "toolPermission": "proceed-in-sandbox",
             "allowNonWorkspaceAccess": false,
             "permissions": {
-                "allow": [
-                    format!("write_file({workspace}/)"),
-                    format!("read_file({}/)", read_dir.display()),
-                ],
+                "allow": ["read_file(*)", format!("write_file({workspace}/)")],
                 "deny": [
                     "mcp(*)",
                     "execute_url(*)",
@@ -2127,14 +2121,19 @@ fn an_agy_delegate_that_may_build_writes_only_its_working_directory() -> Result<
 }
 
 /// An agy delegate given full access runs every command outside any sandbox, even one the user's
-/// own settings switch on, while agy's own file tools still write only the working directory.
+/// own settings switch on, and agy's own file tools are not held to the working directory.
 #[gtest]
 fn an_agy_delegate_with_full_access_runs_every_command_unsandboxed() -> Result<()> {
     let machine = AgyMachine::new()?;
     machine.user_settings(r#"{"enableTerminalSandbox": true}"#)?;
     let workspace = agy_workspace(&machine).display().to_string();
     let invocation = machine
-        .launch_with(Isolation::Inherit, SandboxMode::DangerFullAccess, None, &[])?
+        .launch_with(
+            Isolation::Inherit,
+            SandboxMode::DangerFullAccess,
+            None,
+            &agy_workspace(&machine),
+        )?
         .or_fail()?;
 
     let args = invocation.args();
@@ -2149,8 +2148,13 @@ fn an_agy_delegate_with_full_access_runs_every_command_unsandboxed() -> Result<(
         eq(&serde_json::json!(false))
     );
     assert_that!(
+        settings["allowNonWorkspaceAccess"],
+        eq(&serde_json::json!(true))
+    );
+    assert_that!(
         settings["permissions"]["allow"],
         eq(&serde_json::json!([
+            "read_file(*)",
             format!("write_file({workspace}/)"),
             "command(*)"
         ]))
@@ -2158,24 +2162,20 @@ fn an_agy_delegate_with_full_access_runs_every_command_unsandboxed() -> Result<(
     Ok(())
 }
 
-/// A path agy's rules cannot name refuses a delegate that may write, rather than granting
-/// whatever agy would read the rule as: one with a character the rule syntax gives a meaning, and
-/// a relative one, which agy would read below its workspace root.
+/// A working directory agy's rules cannot name refuses a delegate that may write, rather than
+/// granting whatever agy would read the rule as: one with a character the rule syntax gives a
+/// meaning, and a relative one, which agy would read below its workspace root.
 #[gtest]
 fn an_agy_delegate_that_may_write_refuses_a_path_its_rules_cannot_name() -> Result<()> {
     let machine = AgyMachine::new()?;
-    let unnameable = machine.home.path().join("r0)");
-    for read_dir in [unnameable, std::path::PathBuf::from("runs").join("r0")] {
-        let launched = machine.launch_with(
-            Isolation::Inherit,
-            SandboxMode::WorkspaceWrite,
-            None,
-            std::slice::from_ref(&read_dir),
-        )?;
+    let unnameable = machine.home.path().join("project)");
+    for cwd in [unnameable, std::path::PathBuf::from("project")] {
+        let launched =
+            machine.launch_with(Isolation::Inherit, SandboxMode::WorkspaceWrite, None, &cwd)?;
         assert_that!(
             launched,
             err(matches_pattern!(DelegateError::AgyPathUnnameable {
-                path: eq(&read_dir)
+                path: eq(&cwd)
             }))
         );
     }
