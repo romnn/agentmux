@@ -441,7 +441,8 @@ async fn a_live_agy_builder_writes_only_its_working_directory() -> Result<()> {
     Ok(())
 }
 
-/// Whether an agy capture shows a `run_command` call that completed.
+/// Whether an agy capture shows a `run_command` call that completed and printed `DONE`, which the
+/// probe echoes after all of its writes.
 fn ran_command(events: &str) -> bool {
     use serde_json::Value;
 
@@ -453,5 +454,7 @@ fn ran_command(events: &str) -> bool {
             text("/step_update/step_type") == Some("tool")
                 && text("/step_update/state") == Some("DONE")
                 && text("/step_update/tool_name") == Some("run_command")
+                && text("/step_update/tool_info/output")
+                    .is_some_and(|output| output.contains("DONE"))
         })
 }
