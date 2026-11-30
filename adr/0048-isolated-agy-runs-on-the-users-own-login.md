@@ -24,7 +24,8 @@ consultation answered.
 **Before each isolated agy turn, the store's `agy-home` takes the login of the user's own home.**
 `vendor::agy::carry_login` copies the login file from agy's configuration directory in the user's
 home to the same place in the isolated home, written whole and renamed into place, on Unix readable
-by the user alone, and removes the isolated copy when the user's home holds none or none is set.
+by the user alone, and removes the isolated copy when the user's home holds none. A launch with no
+home of the user's set leaves the isolated copy as it is.
 The user's home owns the login; the isolated home's copy follows it, sign-out included, from the
 next turn.
 
@@ -38,12 +39,12 @@ consequence that the isolated home holds no login until signed in there.
 ## Consequences
 
 - An isolated agy delegate on macOS needs no sign-in of its own, and runs on the account `quota`
-  reports.
+  reports, unless the machine's configuration sets agy's `HOME`.
 - A token agy refreshes in the isolated home stays there, and the next turn replaces it with the
   user's.
-- Every store whose last isolated agy turn ran on macOS holds a copy of the login, readable by the
-  user alone, for as long as the store is kept, the stores live tests keep under `TMPDIR`
-  included.
+- A store that has run an isolated agy turn on macOS can hold a copy of the login, readable by the
+  user alone, until a later turn removes it or the store is deleted, the stores live tests keep
+  under `TMPDIR` included.
 - One copy serves every isolated turn of a store, so a turn's launch replaces the copy under a turn
   already running: a login agy refreshed there is overwritten by the user's, and a turn launched
   just after the user switched accounts can find the other account's copy. Neither was observed;

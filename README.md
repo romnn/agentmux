@@ -677,7 +677,8 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
 - **It is isolated by a home of its own.** agy has no argument that skips its user settings, hooks
   or MCP servers, so an agy delegate with `ignore_user_config: true` runs with `HOME` set to
   `agy-home` in agentmux's state directory, which agentmux owns and where its conversations stay
-  too. It runs on your own agy login, the one `agentmux quota` reports: on Linux the login is in
+  too. It runs on your own agy login, the one `agentmux quota` reports unless your configuration
+  sets agy's `HOME`: on Linux the login is in
   the operating system's keyring, and on macOS, where it is a file in the home, agentmux copies it
   there from your home before each turn, so no second sign-in is needed. That keeps out your own
   configuration only, which is narrower than Claude's isolation. With

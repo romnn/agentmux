@@ -52,7 +52,10 @@ pub(crate) fn native_args(
                 home.display()
             ))
         })?;
-        carry_login(own_config.as_deref(), &config_dir_in(&home))?;
+        // Without a home of the user's there is no login to follow, so the copy is left alone.
+        if let Some(own_config) = own_config {
+            carry_login(&own_config, &config_dir_in(&home))?;
+        }
     }
     // Built from the complete environment, whose home is where agy reads its own settings.
     agy_args(model, effort, plan, sandbox, &agy_user_rules(env)?)
@@ -64,7 +67,7 @@ const LOGIN_FILE: &str = "antigravity-oauth-token";
 
 /// Make the isolated home's login the user's own: copy the login file from agy's configuration
 /// directory in the user's home, `own_config`, to the isolated one, `isolated_config`, or remove
-/// the isolated copy when the user's home holds none or is unknown.
+/// the isolated copy when the user's home holds none.
 ///
 /// The user's home owns the login, so an isolated delegate needs no sign-in of its own and runs on
 /// the account an inheriting one would; see ADR 0048.
@@ -73,24 +76,18 @@ const LOGIN_FILE: &str = "antigravity-oauth-token";
 /// # Errors
 ///
 /// Returns [`DelegateError::Environment`] when the login cannot be read, copied or removed.
-fn carry_login(own_config: Option<&Path>, isolated_config: &Path) -> Result<(), DelegateError> {
+fn carry_login(own_config: &Path, isolated_config: &Path) -> Result<(), DelegateError> {
     let failed = |what: &str, path: &Path, err: std::io::Error| {
         DelegateError::Environment(format!(
             "cannot {what} agy's login for an isolated delegate, {}: {err}",
             path.display()
         ))
     };
+    let source = own_config.join(LOGIN_FILE);
     let target = isolated_config.join(LOGIN_FILE);
-    let read = own_config.map(|own_config| {
-        let source = own_config.join(LOGIN_FILE);
-        std::fs::read(&source).map_err(|err| (source, err))
-    });
-    let login = match read {
-        Some(Ok(login)) => login,
-        Some(Err((source, err))) if err.kind() != std::io::ErrorKind::NotFound => {
-            return Err(failed("read", &source, err));
-        }
-        None | Some(Err(_)) => {
+    let login = match std::fs::read(&source) {
+        Ok(login) => login,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return match std::fs::remove_file(&target) {
                 Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
                     Err(failed("remove", &target, err))
@@ -98,6 +95,7 @@ fn carry_login(own_config: Option<&Path>, isolated_config: &Path) -> Result<(), 
                 _ => Ok(()),
             };
         }
+        Err(err) => return Err(failed("read", &source, err)),
     };
     std::fs::create_dir_all(isolated_config).map_err(|err| failed("copy", isolated_config, err))?;
     let mut copy = tempfile::NamedTempFile::new_in(isolated_config)
