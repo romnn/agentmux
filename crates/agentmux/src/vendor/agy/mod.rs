@@ -52,9 +52,7 @@ pub(crate) fn native_args(
                 home.display()
             ))
         })?;
-        if let (Some(own_config), Some(isolated_config)) = (own_config, config_dir(env)) {
-            carry_login(&own_config, &isolated_config)?;
-        }
+        carry_login(own_config.as_deref(), &config_dir_in(&home))?;
     }
     // Built from the complete environment, whose home is where agy reads its own settings.
     agy_args(model, effort, plan, sandbox, &agy_user_rules(env)?)
@@ -66,27 +64,33 @@ const LOGIN_FILE: &str = "antigravity-oauth-token";
 
 /// Make the isolated home's login the user's own: copy the login file from agy's configuration
 /// directory in the user's home, `own_config`, to the isolated one, `isolated_config`, or remove
-/// the isolated copy when the user's home holds none.
+/// the isolated copy when the user's home holds none or is unknown.
 ///
 /// The user's home owns the login, so an isolated delegate needs no sign-in of its own and runs on
-/// the account `quota` reports; see ADR 0046.
-/// The copy is written whole and then renamed into place, readable by the user alone.
+/// the account an inheriting one would; see ADR 0046.
+/// The copy is written whole and then renamed into place, on Unix readable by the user alone.
 ///
 /// # Errors
 ///
 /// Returns [`DelegateError::Environment`] when the login cannot be read, copied or removed.
-fn carry_login(own_config: &Path, isolated_config: &Path) -> Result<(), DelegateError> {
+fn carry_login(own_config: Option<&Path>, isolated_config: &Path) -> Result<(), DelegateError> {
     let failed = |what: &str, path: &Path, err: std::io::Error| {
         DelegateError::Environment(format!(
             "cannot {what} agy's login for an isolated delegate, {}: {err}",
             path.display()
         ))
     };
-    let source = own_config.join(LOGIN_FILE);
     let target = isolated_config.join(LOGIN_FILE);
-    let login = match std::fs::read(&source) {
-        Ok(login) => login,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+    let read = own_config.map(|own_config| {
+        let source = own_config.join(LOGIN_FILE);
+        std::fs::read(&source).map_err(|err| (source, err))
+    });
+    let login = match read {
+        Some(Ok(login)) => login,
+        Some(Err((source, err))) if err.kind() != std::io::ErrorKind::NotFound => {
+            return Err(failed("read", &source, err));
+        }
+        None | Some(Err(_)) => {
             return match std::fs::remove_file(&target) {
                 Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
                     Err(failed("remove", &target, err))
@@ -94,7 +98,6 @@ fn carry_login(own_config: &Path, isolated_config: &Path) -> Result<(), Delegate
                 _ => Ok(()),
             };
         }
-        Err(err) => return Err(failed("read", &source, err)),
     };
     std::fs::create_dir_all(isolated_config).map_err(|err| failed("copy", isolated_config, err))?;
     let mut copy = tempfile::NamedTempFile::new_in(isolated_config)
@@ -155,11 +158,12 @@ pub(crate) fn is_billing_env_name(upper: &str) -> bool {
 /// agy's configuration directory, which it always keeps at `~/.gemini/antigravity-cli`: it has no
 /// variable that moves it.
 pub(crate) fn config_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
-    Some(
-        crate::config::home_dir(env)?
-            .join(".gemini")
-            .join("antigravity-cli"),
-    )
+    Some(config_dir_in(&crate::config::home_dir(env)?))
+}
+
+/// agy's configuration directory in `home`.
+fn config_dir_in(home: &Path) -> PathBuf {
+    home.join(".gemini").join("antigravity-cli")
 }
 
 /// Argument vector for the agy CLI.

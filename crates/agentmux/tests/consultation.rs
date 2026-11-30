@@ -721,6 +721,7 @@ fn an_isolated_agy_turn_runs_on_the_users_own_login() -> Result<()> {
     let harness = harness([
         Script::completed(fixtures::AGY_TOOL_USE),
         Script::completed(fixtures::AGY_RESUME),
+        Script::completed(fixtures::AGY_RESUME),
     ])?;
     let own = harness
         .dir
@@ -752,6 +753,14 @@ fn an_isolated_agy_turn_runs_on_the_users_own_login() -> Result<()> {
             eq(0o600)
         );
     }
+
+    // Signed in again, as another account, the next turn runs on that login.
+    std::fs::write(&own, "the user's other login")?;
+    harness.store.follow_up(&started.run_id, "And now?")?;
+    assert_that!(
+        std::fs::read_to_string(&copy)?,
+        eq("the user's other login")
+    );
 
     // Signed out of the user's home, the next turn finds no login in its own either.
     std::fs::remove_file(&own)?;

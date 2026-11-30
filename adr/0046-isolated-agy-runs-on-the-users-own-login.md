@@ -23,9 +23,10 @@ consultation answered.
 
 **Before each isolated agy turn, the store's `agy-home` takes the login of the user's own home.**
 `vendor::agy::carry_login` copies the login file from agy's configuration directory in the user's
-home to the same place in the isolated home, written whole and renamed into place, readable by the
-user alone, and removes the isolated copy when the user's home holds none. The user's home owns the
-login; the isolated home's copy follows it, sign-out included, from the next turn.
+home to the same place in the isolated home, written whole and renamed into place, on Unix readable
+by the user alone, and removes the isolated copy when the user's home holds none or none is set.
+The user's home owns the login; the isolated home's copy follows it, sign-out included, from the
+next turn.
 
 Isolation keeps out the user's configuration, not their identity: an isolated delegate already runs
 on the user's keyring login on Linux, and `quota` reports that one login's windows. Copying only
@@ -40,8 +41,14 @@ consequence that the isolated home holds no login until signed in there.
   reports.
 - A token agy refreshes in the isolated home stays there, and the next turn replaces it with the
   user's.
-- Every store that has run an isolated agy turn holds a copy of the login, readable by the user
-  alone, for as long as the store is kept, the stores live tests keep under `TMPDIR` included.
+- Every store whose last isolated agy turn ran on macOS holds a copy of the login, readable by the
+  user alone, for as long as the store is kept, the stores live tests keep under `TMPDIR`
+  included.
+- One copy serves every isolated turn of a store, so a turn's launch replaces the copy under a turn
+  already running: a login agy refreshed there is overwritten by the user's, and a turn launched
+  just after the user switched accounts can find the other account's copy. Neither was observed;
+  a lock would not help, since the running agy writes outside it.
+- A store whose `agy-home` links to a home outside it has the login there replaced or removed.
 - The file name is agy's own and undocumented. Were agy to move its login, nothing would be copied,
   and an isolated turn on macOS would fail as it did before this record.
 - A sign-in made inside the isolated home, as 0045 had users do, is replaced by the user's own
