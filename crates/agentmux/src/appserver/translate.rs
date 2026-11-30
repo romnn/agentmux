@@ -26,6 +26,9 @@
 //! - An `error` becomes `exec`'s top-level `error`, where it arrived, whether or not the server
 //!   will retry, so a server that dies before the turn ends still leaves it in the transcript.
 //!   The last one is also the failure of a failed turn that names none of its own, as in `exec`.
+//! - `account/rateLimits/updated` becomes agentmux's own `agentmux.rate_limits`, the account's
+//!   usage windows, which `exec` never reports: a turn refused for usage learns from it when its
+//!   window reopens.
 //! - `thread/tokenUsage/updated` is remembered, and its running total becomes the usage on
 //!   `turn.completed`, as `exec` reports the total since its process started, and zero when there
 //!   was none.
@@ -47,7 +50,7 @@ use codex_app_server_protocol::exec::{
     self, ThreadEvent as ExecEvent, ThreadItemDetails as ExecItemDetails,
 };
 use codex_app_server_protocol::methods::{self, AnyServerNotification};
-use codex_app_server_protocol::{Method as _, RawParams, types as wire};
+use codex_app_server_protocol::{Method as _, RawParams, rollout, types as wire};
 use serde_json::Value;
 
 use super::protocol::{ThreadId, TurnId};
@@ -111,6 +114,21 @@ pub(super) fn malformed_line_event(line: &str, reason: &str) -> CaptureEvent {
         reason: reason.to_owned(),
         line: line.to_owned(),
     })
+}
+
+/// The usage windows the server reported, in the shape a rollout records them, which is the one
+/// the fold reads them in.
+fn rate_limit_snapshot(snapshot: wire::RateLimitSnapshot) -> rollout::RateLimitSnapshot {
+    let window = |window: wire::RateLimitWindow| rollout::RateLimitWindow {
+        used_percent: f64::from(window.used_percent),
+        window_minutes: window.window_duration_mins,
+        resets_at: window.resets_at,
+    };
+    rollout::RateLimitSnapshot {
+        limit_id: snapshot.limit_id,
+        primary: snapshot.primary.map(window),
+        secondary: snapshot.secondary.map(window),
+    }
 }
 
 /// The terminal event for a turn the server ended badly.
@@ -382,6 +400,15 @@ impl Translator {
                     reroute.reason.as_str()
                 )));
             }),
+            AnyServerNotification::AccountRateLimitsUpdated(update) => {
+                update.decode().map(|update| {
+                    translated
+                        .events
+                        .push(CaptureEvent::RateLimits(rate_limit_snapshot(
+                            update.rate_limits,
+                        )));
+                })
+            }
             AnyServerNotification::ThreadTokenUsageUpdated(update) => update
                 .decode()
                 .map(|update| self.usage = Some(update.token_usage.total)),
@@ -883,6 +910,29 @@ mod tests {
             translated_events(&mut translator, "item/completed", &empty),
             elements_are![eq(&json!({"type": "item.completed",
                 "item": {"id": "i2", "type": "agent_message", "text": "DONE"}}))]
+        );
+    }
+
+    /// The account's usage windows, which `exec` never reports, become agentmux's own event, in
+    /// the shape a rollout records them.
+    #[gtest]
+    fn a_rate_limits_update_becomes_agentmuxs_own_event() {
+        let mut translator = Translator::default();
+        let params = json!({"rateLimits": {
+            "limitId": "codex",
+            "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 1_788_720_000},
+            "secondary": null,
+            "planType": "plus",
+        }});
+
+        assert_that!(
+            translated_events(&mut translator, "account/rateLimits/updated", &params),
+            elements_are![eq(&json!({
+                "type": "agentmux.rate_limits",
+                "limit_id": "codex",
+                "primary": {"used_percent": 100.0, "window_minutes": 300, "resets_at": 1_788_720_000},
+                "secondary": null,
+            }))]
         );
     }
 

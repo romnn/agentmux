@@ -38,7 +38,8 @@
 //!                              the driver before it exits, and only when it found anything
 //!     cancelling               present once a cancellation was asked for
 //!     auto-resume.json         whether agentmux resumes the consultation itself after this turn
-//!                              failed overloaded, written once, before settled.json
+//!                              failed overloaded or rate limited, written once, before
+//!                              settled.json
 //!     auto-resume-cancelled    present once a cancellation stopped that resume
 //!     exit.json                how the child ended and how much it had written, written once and
 //!                              never rewritten
@@ -56,8 +57,9 @@
 //! delegate has gone; one opened without launches the delegate directly, and its turns settle
 //! when they are next read.
 //!
-//! A supervised turn that fails because the model was overloaded is resumed by its own supervisor,
-//! which waits and then sends "continue" as the next turn, as [`AutoResumePolicy`] says.
+//! A supervised turn that fails because the model was overloaded, or because the usage window ran
+//! out and the vendor said when it reopens, is resumed by its own supervisor, which waits and then
+//! sends "continue" as the next turn, as [`AutoResumePolicy`] says.
 //!
 //! One directory per turn, because each turn is a separate child process.
 //! Nothing ever appends to another turn's capture file, so the "the child owns the file
@@ -161,8 +163,8 @@ pub struct RunStore {
     /// The agentmux executable that supervises each turn this store launches, when it launches
     /// them that way.
     supervisor: Option<Executable>,
-    /// How a supervised turn that fails because the model was overloaded is resumed, or `None`
-    /// when it is left failed.
+    /// How a supervised turn that fails because the model was overloaded or the usage window was
+    /// exhausted is resumed, or `None` when it is left failed.
     auto_resume: Option<AutoResumePolicy>,
 }
 
@@ -239,8 +241,8 @@ impl RunStore {
         self
     }
 
-    /// Resume a supervised turn that fails because the model was overloaded as `policy` says, or
-    /// never with `None`.
+    /// Resume a supervised turn that fails because the model was overloaded or the usage window
+    /// was exhausted as `policy` says, or never with `None`.
     ///
     /// [`AutoResumePolicy::DEFAULT`] until this is called.
     /// Only a store [`with_supervisor`](RunStore::with_supervisor) resumes anything: the turn's

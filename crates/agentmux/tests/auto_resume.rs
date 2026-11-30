@@ -1,4 +1,5 @@
-//! Resuming a consultation after the model was overloaded, through the scripted launcher.
+//! Resuming a consultation after the model was overloaded, or once the usage window that refused
+//! it has reopened, through the scripted launcher.
 //!
 //! The supervisor that waits and sends "continue" is a real process, exercised in
 //! `agentmux-cli`'s tests.
@@ -18,7 +19,7 @@ use agentmux::delegate::{
 use agentmux::launch::{LaunchInput, LaunchSpec, Launcher as _};
 use agentmux::run::{AutoResume, Retention, RunId, RunStatus, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher};
-use agentmux::transcript::{FailureKind, Outcome};
+use agentmux::transcript::{FailureKind, Outcome, ResumeAttempt, ResumeReason, Turn, render_turn};
 use agentmux::vendor::codex::CodexPermissions;
 use googletest::prelude::*;
 
@@ -30,6 +31,23 @@ const OVERLOADED: &str = indoc::indoc! {r#"
     {"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Halfway through."}}
     {"type":"turn.failed","error":{"message":"Selected model is at capacity. Please try a different model."}}
 "#};
+
+/// A Codex turn that said something in a session it announced, then was refused because its usage
+/// window was used up, in the vendor's own words, with the server's report that the window reopens
+/// at `resets_at` when there is one.
+fn rate_limited(resets_at: Option<chrono::DateTime<chrono::Utc>>) -> String {
+    let window = resets_at.map_or_else(String::new, |resets_at| {
+        indoc::formatdoc! {r#"
+            {{"type":"agentmux.rate_limits","limit_id":"codex","primary":{{"used_percent":100.0,"window_minutes":300,"resets_at":{}}},"secondary":null}}
+        "#, resets_at.timestamp()}
+    });
+    indoc::formatdoc! {r#"
+        {{"type":"thread.started","thread_id":"01a0784a-915b-7d92-a381-b53d765296c4"}}
+        {{"type":"turn.started"}}
+        {{"type":"item.completed","item":{{"id":"item_0","type":"agent_message","text":"Halfway through."}}}}
+        {window}{{"type":"turn.failed","error":{{"message":"You’ve hit your usage limit. Try again later."}}}}
+    "#}
+}
 
 /// The host environment of a store kept in `dir`, with a home beside the store that the scripted
 /// CLIs can save their sessions in, as a follow-up needs.
@@ -126,9 +144,9 @@ impl Harness {
         std::fs::write(dir.join("launch.json"), record.to_string()).or_fail()
     }
 
-    /// Start a consultation whose first turn fails overloaded, and read its status once the turn
-    /// has settled.
-    fn overloaded_consultation(&self) -> Result<(RunId, RunStatus)> {
+    /// Start a consultation whose first turn fails as its script says, overloaded unless it says
+    /// otherwise, and read its status once the turn has settled.
+    fn failed_consultation(&self) -> Result<(RunId, RunStatus)> {
         let run_id = self.store.start(&request()?).or_fail()?.run_id;
         self.admit(&run_id, 1, 1)?;
         let status = self.store.status(&run_id).or_fail()?;
@@ -144,7 +162,7 @@ impl Harness {
 fn an_overloaded_turn_is_scheduled_for_an_automatic_resume() -> Result<()> {
     let harness = supervised([Script::completed(OVERLOADED)])?;
     let before = chrono::Utc::now();
-    let (run_id, status) = harness.overloaded_consultation()?;
+    let (run_id, status) = harness.failed_consultation()?;
 
     assert_that!(
         status.outcome,
@@ -162,6 +180,7 @@ fn an_overloaded_turn_is_scheduled_for_an_automatic_resume() -> Result<()> {
             attempt: eq(&1),
             attempts: eq(&12),
             due_at: ge(&(before + chrono::TimeDelta::seconds(30))),
+            reason: eq(&ResumeReason::Overloaded),
         }))
     );
     assert_that!(
@@ -174,12 +193,95 @@ fn an_overloaded_turn_is_scheduled_for_an_automatic_resume() -> Result<()> {
     Ok(())
 }
 
+/// A turn refused because its usage window ran out is scheduled to resume a minute after the
+/// window reopens, counted on the same twelve attempts as an overload, and says why.
+#[gtest]
+fn a_rate_limited_turn_is_resumed_once_its_window_reopens() -> Result<()> {
+    // Whole seconds, as the vendor reports a reopening.
+    let reopens_at =
+        chrono::DateTime::from_timestamp_secs(chrono::Utc::now().timestamp() + 3 * 3600)
+            .or_fail()?;
+    let harness = supervised([Script::completed(rate_limited(Some(reopens_at)))])?;
+    let (_, status) = harness.failed_consultation()?;
+
+    assert_that!(
+        status.outcome,
+        matches_pattern!(Outcome::Failed {
+            kind: eq(&FailureKind::RateLimited),
+            detail: anything(),
+        })
+    );
+    assert_that!(
+        status.auto_resume,
+        some(matches_pattern!(AutoResume::Scheduled {
+            turn: eq(&2),
+            attempt: eq(&1),
+            attempts: eq(&12),
+            due_at: eq(&(reopens_at + chrono::TimeDelta::minutes(1))),
+            reason: eq(&ResumeReason::WindowReopened),
+        }))
+    );
+    Ok(())
+}
+
+/// A rate-limited turn is left to the caller when nothing says the window will reopen later:
+/// one reported as reopening already, or none reported at all.
+#[gtest]
+fn a_rate_limited_turn_without_a_window_still_to_reopen_is_not_resumed() -> Result<()> {
+    let past = chrono::Utc::now() - chrono::TimeDelta::minutes(5);
+    for events in [rate_limited(Some(past)), rate_limited(None)] {
+        let harness = supervised([Script::completed(events.as_str())])?;
+        let (_, status) = harness.failed_consultation()?;
+
+        assert_that!(
+            status.outcome,
+            matches_pattern!(Outcome::Failed {
+                kind: eq(&FailureKind::RateLimited),
+                detail: anything(),
+            }),
+            "{events}"
+        );
+        assert_that!(status.auto_resume, none(), "{events}");
+    }
+    Ok(())
+}
+
+/// The turn agentmux sent once a window reopened says so under its question, while the note on
+/// one sent after an overload keeps its words.
+#[gtest]
+fn the_resumed_turn_says_why_agentmux_sent_it() {
+    let note = |reason| {
+        let mut turn = Turn::new(1, "continue");
+        turn.auto_resume = Some(ResumeAttempt {
+            attempt: 2,
+            attempts: 12,
+            reason,
+        });
+        render_turn(&turn)
+    };
+
+    assert_that!(
+        note(ResumeReason::WindowReopened),
+        contains_substring(
+            "> **agentmux sent this question itself** once the usage window that refused the turn \
+             reopened, not the caller: automatic resume 2 of 12.\n"
+        )
+    );
+    assert_that!(
+        note(ResumeReason::Overloaded),
+        contains_substring(
+            "> **agentmux sent this question itself** after the model was overloaded, not the \
+             caller: automatic resume 2 of 12.\n"
+        )
+    );
+}
+
 /// Once the supervisor that was to resume has gone without resuming, every reader says the
 /// resume did not happen, rather than promising it.
 #[gtest]
 fn a_resume_whose_supervisor_has_gone_is_abandoned() -> Result<()> {
     let harness = supervised([Script::completed(OVERLOADED)])?;
-    let (run_id, _) = harness.overloaded_consultation()?;
+    let (run_id, _) = harness.failed_consultation()?;
 
     harness
         .launcher
@@ -201,7 +303,7 @@ fn a_resume_whose_supervisor_has_gone_is_abandoned() -> Result<()> {
 #[tokio::test]
 async fn cancel_stops_a_pending_resume() -> Result<()> {
     let harness = supervised([Script::completed(OVERLOADED)])?;
-    let (run_id, _) = harness.overloaded_consultation()?;
+    let (run_id, _) = harness.failed_consultation()?;
 
     let status = harness.store.cancel(&run_id).await.or_fail()?;
     assert_that!(
@@ -230,7 +332,7 @@ async fn cancel_stops_a_pending_resume() -> Result<()> {
 fn a_follow_up_takes_the_place_of_a_pending_resume() -> Result<()> {
     // The second script is the follow-up's own supervisor, which stays.
     let harness = supervised([Script::completed(OVERLOADED), Script::running("")])?;
-    let (run_id, _) = harness.overloaded_consultation()?;
+    let (run_id, _) = harness.failed_consultation()?;
 
     let followed = harness.store.follow_up(&run_id, "go on").or_fail()?;
     assert_that!(followed.turns, eq(2));

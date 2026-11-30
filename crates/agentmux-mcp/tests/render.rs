@@ -13,7 +13,7 @@ use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{AccountChoice, Delegate, Effort, Isolation, ModelId, Permissions};
 use agentmux::run::{AutoResume, Retention, RunStatus, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher};
-use agentmux::transcript::{FailureKind, Outcome, UsageWindow};
+use agentmux::transcript::{FailureKind, Outcome, ResumeReason, UsageWindow};
 use agentmux::vendor::claude::ClaudePermissions;
 use agentmux::vendor::codex::CodexPermissions;
 use chrono::Utc;
@@ -253,6 +253,7 @@ fn a_pending_automatic_resume_replaces_the_advice_to_follow_up() -> Result<()> {
         attempt: 3,
         attempts: 12,
         due_at: Utc::now() + chrono::TimeDelta::minutes(2),
+        reason: ResumeReason::Overloaded,
     });
     let rendered = agentmux_mcp::render::status(&status);
 
@@ -292,7 +293,7 @@ fn an_exhausted_automatic_resume_hands_the_consultation_back() -> Result<()> {
 
     assert_that!(
         rendered,
-        contains_substring("12 times in a row and the model was overloaded every time")
+        contains_substring("12 times in a row and every resume failed again")
     );
     assert_that!(rendered, contains_substring("follow_up {"));
     Ok(())

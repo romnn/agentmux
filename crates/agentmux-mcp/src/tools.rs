@@ -665,9 +665,9 @@ impl AgentMux {
                        is kept and still readable with `result`. Returns once the delegate has \
                        actually stopped: a few seconds, or up to about twenty for a turn driven \
                        over Codex's app-server, which is first interrupted over its protocol. \
-                       On a consultation whose last turn failed because the model was overloaded, \
-                       it stops the automatic resume agentmux has scheduled, and the turn stays \
-                       failed. Calling it on a consultation that has otherwise finished changes \
+                       On a consultation whose last turn failed because the model was overloaded \
+                       or the usage window ran out, it stops the automatic resume agentmux has \
+                       scheduled, and the turn stays failed. Calling it on a consultation that has otherwise finished changes \
                        nothing and simply reports its state."
     )]
     async fn cancel(
@@ -1165,8 +1165,10 @@ it returned.
 
 A turn that fails because the vendor's model is overloaded is resumed by agentmux itself: after a
 short wait it sends "continue" in the same session as the next turn, waiting longer each time the
-model is still overloaded, and gives up after a dozen tries. The failed turn says when, and which
-turn to wait for next; `cancel` stops it.
+model is still overloaded, and gives up after a dozen tries. A turn that fails rate limited is
+resumed the same way a minute after its usage window reopens, when the vendor said when that is,
+which can be hours away. The failed turn says when, and which turn to wait for next; `cancel`
+stops it.
 
 The transcript is the deliverable and the last message is not the answer. No tool returns "the
 answer", deliberately: a delegate's report is routinely followed by wrap-up, a warning, or a turn

@@ -22,6 +22,9 @@
   it as `quota`.
 - **A keyed opencode consultation keeps opencode's stderr, with the key replaced by `[redacted]`,**
   so a gateway that fails at startup says why in the turn's `stderr.log`.
+- **Breaking: a rate-limited consultation resumes itself a minute after its usage window
+  reopens,** for Claude, agy and Codex over its app-server, with `continue` as for an overloaded
+  model; `cancel` it before moving the work to another account, or both will run.
 
 ## v0.3.0
 

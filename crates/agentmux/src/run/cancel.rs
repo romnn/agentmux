@@ -52,8 +52,8 @@ impl RunStore {
     /// A delegate that has already exited keeps its exit's outcome; `cancel` still stops an
     /// automatic resume that outcome may call for.
     ///
-    /// A consultation whose newest turn failed because the model was overloaded is not running,
-    /// but agentmux may be about to resume it; cancelling it stops that resume, which then never
+    /// A consultation whose newest turn failed because the model was overloaded or the usage
+    /// window was exhausted is not running, but agentmux may be about to resume it; cancelling it stops that resume, which then never
     /// starts, and the turn stays failed.
     ///
     /// # Errors
@@ -96,7 +96,7 @@ impl RunStore {
                         || matches!(
                             outcome,
                             Outcome::Failed {
-                                kind: FailureKind::Overloaded,
+                                kind: FailureKind::Overloaded | FailureKind::RateLimited,
                                 ..
                             }
                         )

@@ -407,6 +407,14 @@ when the window reopens rather than only that it closed — the difference betwe
 minutes" and "wait nine hours, go elsewhere". On a refusal, agentmux also reports what the
 machine's *other* accounts have left, so the next call is obvious.
 
+When the vendor said when the exhausted window reopens, agentmux resumes the consultation itself a
+minute after that, as it resumes an overloaded model ([below](#overloaded-models)), sending
+`continue` in the same session: Claude reports the window in its stream, Codex over its
+app-server, and agy in its error's `Resets in 1h40m53s`, counted from when agy wrote it. A pending
+resume may be hours away; `cancel` stops it, so you can ask with another account instead. A Codex
+turn run with `codex exec` is not resumed: its window is read from its session rollout only after
+the turn has settled.
+
 `agentmux quota` asks the same question at any time. It costs nothing and spends no tokens: Claude
 answers from the cache it keeps itself, refreshed with its own free `/usage`; Codex answers over
 its app-server protocol; agy answers its own `/usage` locally, with a `reset_time` at the Unix epoch
@@ -425,17 +433,18 @@ A long turn can fail because the vendor's model is at capacity for the moment �
 model is at capacity`, Claude's `overloaded_error` — and `status` reports it as `failed (model
 overloaded)`. The session is intact, so agentmux resumes it itself: the turn's supervisor waits 30
 seconds and sends `continue` in the same session, with the same model, as the next turn. Each
-further overload in a row doubles the wait, up to 15 minutes, and after 12 automatic resumes that
-all failed this way agentmux stops and says so. A turn that ends any other way, or a follow-up of
-your own, ends the run.
+further overload in a row doubles the wait, up to 15 minutes, and after 12 automatic resumes in a
+row that all failed again, overloaded or [rate limited](#rate-limits), agentmux stops and says so.
+A turn that ends any other way, or a follow-up of your own, ends the run.
 
 While a resume is pending, `status` and a `wait` on the failed turn say when it is due and which
 turn it starts (`agentmux resumes this automatically at … as turn 2, sending "continue" (attempt 1
 of 12)`), and the
 turn to wait for next can be waited for once that time has passed. The transcript notes under the
-automatic turn's `continue` that agentmux sent it, and with which attempt, and its
+automatic turn's `continue` that agentmux sent it, why, and with which attempt, and its
 `invocation.json` records the same as `auto_resume`. `cancel` stops a pending resume and leaves the turn failed. Why it
-works this way is in [ADR 0027](adr/0027-automatic-resume-after-overload.md).
+works this way is in [ADR 0027](adr/0027-automatic-resume-after-overload.md), and the resume after a
+rate limit in [ADR 0048](adr/0048-automatic-resume-when-the-usage-window-reopens.md).
 
 ### Sessions a content filter keeps refusing
 
@@ -728,7 +737,8 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
 A call agy denied ends a run that still reports success; a turn that then gave no answer is reported
 as failed, naming what was denied or what a refused tool call said. agy's failures are quoted as
 they come; only an unknown model, as `model unavailable`, and an exhausted usage window, as
-`rate limited`, are classified, so an overloaded agy model is not resumed automatically. Its tokens
+`rate limited`, are classified, so an overloaded agy model is not resumed automatically, while an
+exhausted window is, once the `Resets in …` its error names has passed. Its tokens
 are its conversation's running total, with cache reads counted beside the input, and it reports no
 price; while a turn runs, `status` and `list` count what its steps have reported so far, as at
 least that much.
@@ -983,8 +993,8 @@ resume. A `status` or `tail` that happens to see the child go first records the 
 The record does not prove the child left: one that somehow survives both signals is stopped again by
 the next `cancel`, and `prune` refuses a running consultation — or a finished or cancelled one whose
 process is still there — because deleting its record would leave the child running, billing, and
-unreachable. On a consultation whose last turn failed because the model was overloaded, `cancel`
-stops the automatic resume agentmux scheduled, before it starts.
+unreachable. On a consultation whose last turn failed because the model was overloaded or the usage
+window ran out, `cancel` stops the automatic resume agentmux scheduled, before it starts.
 
 A delegate that exits without a closing event is recorded once, with its exit status and the tail
 of its stderr, and the transcript is rendered from that record from then on — never from files a

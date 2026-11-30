@@ -121,6 +121,8 @@ A new decision gets a record with the next number.
   vendors' reports, which stay evidence.
 - [0046](0046-a-settled-turn-is-final-across-releases.md): A settled turn's outcome and transcript
   bytes are final across releases.
+- [0048](0048-automatic-resume-when-the-usage-window-reopens.md): A rate-limited turn is resumed
+  by its own supervisor once its usage window reopens.
 
 ## Codex integration
 

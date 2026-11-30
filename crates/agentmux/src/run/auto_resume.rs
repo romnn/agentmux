@@ -1,9 +1,10 @@
-//! Resuming a consultation automatically after its model was overloaded.
+//! Resuming a consultation automatically after its model was overloaded, or once the usage
+//! window that refused it has reopened.
 //!
-//! Changes when what agentmux does about a transient vendor failure changes.
+//! Changes when what agentmux does about a failure that cures itself changes.
 //!
-//! A long turn can fail because the vendor's model is at capacity for the moment, hours into the
-//! work.
+//! A long turn can fail hours into the work because the vendor's model is at capacity for the
+//! moment, or because the account's usage window ran out.
 //! The session is intact, and a follow-up saying "continue" carries on from where it stopped, but
 //! a caller that looks in once a day would lose a night to it.
 //! So the turn's supervisor resumes the consultation itself:
@@ -17,9 +18,11 @@
 //!    still be continued and nobody stopped it, and launches the next turn with
 //!    [`CONTINUE`], supervised and driven as the turn it continues was.
 //!
-//! The resumed turn has a supervisor of its own, and a resumed turn that fails overloaded is
-//! resumed the same way, waiting longer each time, until a turn ends otherwise or the
-//! [`AutoResumePolicy`] runs out of attempts.
+//! An overloaded turn is resumed after a delay that grows along a run of them, and a rate-limited
+//! one a minute after the window it waits on reopens, when the vendor said when that is.
+//! The resumed turn has a supervisor of its own, and a resumed turn that fails either way is
+//! resumed the same way, until a turn ends otherwise or the [`AutoResumePolicy`] runs out of
+//! attempts.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -28,7 +31,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::delegate::Isolation;
-use crate::transcript::{FailureKind, Outcome, ResumeAttempt};
+use crate::transcript::{FailureKind, Outcome, ResumeAttempt, ResumeReason, Turn};
 
 use super::error::RunError;
 use super::id::RunId;
@@ -45,21 +48,26 @@ pub const CONTINUE: &str = "continue";
 /// How often a supervisor waiting to resume looks for a `cancel` or a follow-up.
 const RESUME_POLL: Duration = Duration::from_secs(1);
 
-/// How agentmux resumes a consultation whose turn failed because the model was overloaded.
+/// How long after a usage window reopens agentmux resumes a turn that waited on it, so a vendor
+/// whose clock runs a little behind, or that names the reopening to the second, has reopened it.
+const WINDOW_REOPENING_MARGIN: TimeDelta = TimeDelta::minutes(1);
+
+/// How agentmux resumes a consultation whose turn failed because the model was overloaded or the
+/// usage window was exhausted.
 ///
-/// The delay before each automatic resume doubles along an unbroken run of turns that failed
-/// overloaded, from [`AutoResumePolicy::first_delay`] up to
-/// [`AutoResumePolicy::longest_delay`], and after [`AutoResumePolicy::attempts`] automatic
-/// resumes that all failed that way agentmux stops.
-/// A turn that ends any other way ends the run, and the next overload starts from the first
-/// delay again.
+/// The delay before each resume after an overload doubles along an unbroken run of automatic
+/// resumes, from [`AutoResumePolicy::first_delay`] up to [`AutoResumePolicy::longest_delay`];
+/// a resume after a rate limit waits for the window instead.
+/// After [`AutoResumePolicy::attempts`] automatic resumes in a row that all failed again, for
+/// either reason, agentmux stops.
+/// A turn that ends any other way ends the run, and the next failure starts it again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutoResumePolicy {
     /// How long agentmux waits before the first automatic resume of a run.
     pub first_delay: Duration,
     /// The longest it waits before any one automatic resume.
     pub longest_delay: Duration,
-    /// How many automatic resumes in a row may fail overloaded before agentmux stops resuming.
+    /// How many automatic resumes in a row may fail again before agentmux stops resuming.
     pub attempts: u32,
 }
 
@@ -105,7 +113,7 @@ pub(super) struct AutoResumePlan {
     pub(super) codex_driver: Option<PathBuf>,
 }
 
-/// `auto-resume.json`: what was decided as a turn that failed overloaded settled.
+/// `auto-resume.json`: what was decided as a turn that failed overloaded or rate limited settled.
 ///
 /// Written once, before the turn's `settled.json`, and never rewritten; what happened since is
 /// read from the files around it.
@@ -117,12 +125,16 @@ pub(super) enum AutoResumeRecord {
         attempt: u32,
         attempts: u32,
         due_at: DateTime<Utc>,
+        /// Absent from a record written before agentmux resumed after a rate limit.
+        #[serde(default)]
+        reason: ResumeReason,
     },
-    /// The turn was the last of `attempts` automatic resumes that all failed overloaded.
+    /// The turn was the last of `attempts` automatic resumes that all failed again.
     Exhausted { attempts: u32 },
 }
 
-/// What agentmux does, or did, about a turn that failed because the model was overloaded.
+/// What agentmux does, or did, about a turn that failed because the model was overloaded or the
+/// usage window was exhausted.
 ///
 /// Every turn number is one-based, as the transcript's headings count turns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -137,8 +149,11 @@ pub enum AutoResume {
         attempt: u32,
         /// How many agentmux makes in a row before it stops.
         attempts: u32,
-        /// When the turn's supervisor resumes the consultation.
+        /// When the turn's supervisor resumes the consultation: after a delay for an overload,
+        /// or once the usage window has reopened, which can be hours away.
         due_at: DateTime<Utc>,
+        /// Why agentmux resumes it.
+        reason: ResumeReason,
     },
     /// agentmux sent [`CONTINUE`] as turn `turn`.
     Resumed {
@@ -148,6 +163,8 @@ pub enum AutoResume {
         attempt: u32,
         /// How many agentmux makes in a row before it stops.
         attempts: u32,
+        /// Why agentmux resumed it.
+        reason: ResumeReason,
     },
     /// Turn `turn` has begun since, but its records could not be read to say whether agentmux
     /// started it.
@@ -171,8 +188,8 @@ pub enum AutoResume {
         /// What that supervisor printed, which says why when anything does.
         supervisor_log: PathBuf,
     },
-    /// The turn was the last of `attempts` automatic resumes that all failed overloaded, so
-    /// agentmux stopped resuming.
+    /// The turn was the last of `attempts` automatic resumes that all failed again, so agentmux
+    /// stopped resuming.
     Exhausted {
         /// How many it made.
         attempts: u32,
@@ -194,7 +211,7 @@ pub(super) enum Resumption {
 
 impl RunStore {
     /// What agentmux does, or did, about turn `turn`, counted from 1, failing because the model
-    /// was overloaded, or `None` when it does nothing.
+    /// was overloaded or the usage window was exhausted, or `None` when it does nothing.
     ///
     /// Read from the decision recorded as the turn settled, and from what happened around it
     /// since: the next turn, a `cancel`, and whether the supervisor that was to resume is still
@@ -224,7 +241,7 @@ impl RunStore {
         let Some(record) = read_json::<AutoResumeRecord>(&dir.auto_resume())? else {
             return Ok(None);
         };
-        let (attempt, attempts, due_at) = match record {
+        let (attempt, attempts, due_at, reason) = match record {
             AutoResumeRecord::Exhausted { attempts } => {
                 return Ok(Some(AutoResume::Exhausted { attempts }));
             }
@@ -232,7 +249,8 @@ impl RunStore {
                 attempt,
                 attempts,
                 due_at,
-            } => (attempt, attempts, due_at),
+                reason,
+            } => (attempt, attempts, due_at, reason),
         };
         let next_index = turn_index.saturating_add(1);
         let turn = next_index.saturating_add(1);
@@ -245,6 +263,7 @@ impl RunStore {
                         turn,
                         attempt,
                         attempts,
+                        reason,
                     }),
                 Err(err) => Some(AutoResume::Unknown {
                     turn,
@@ -263,6 +282,7 @@ impl RunStore {
                 attempt,
                 attempts,
                 due_at,
+                reason,
             }
         } else {
             AutoResume::Abandoned {
@@ -295,6 +315,7 @@ impl RunStore {
             attempt,
             attempts,
             due_at,
+            reason,
         }) = read_json::<AutoResumeRecord>(&dir.auto_resume())?
         else {
             return Ok(Resumption::NotScheduled);
@@ -349,7 +370,11 @@ impl RunStore {
             &next,
             Resolution::Inherited(Inherited {
                 billing: plan.producer.billing,
-                attempt: ResumeAttempt { attempt, attempts },
+                attempt: ResumeAttempt {
+                    attempt,
+                    attempts,
+                    reason,
+                },
             }),
         )?;
         Ok(Resumption::Resumed)
@@ -360,8 +385,11 @@ impl LockedRun<'_> {
     /// Decide, as the newest turn's settlement is about to be committed, whether agentmux
     /// resumes the consultation after it, and record the decision in the turn's directory.
     ///
-    /// Only a turn that failed overloaded, whose plan carries an [`AutoResumePlan`] and which
-    /// nobody asked to cancel, qualifies.
+    /// Only a turn whose plan carries an [`AutoResumePlan`] and which nobody asked to cancel
+    /// qualifies, and only when it failed overloaded, or rate limited against an exhausted usage
+    /// window that names a reopening still to come.
+    /// A rate-limited turn whose window is not known yet is left to the caller, as a Codex turn
+    /// over `codex exec` is, whose window is read from its rollout only after the settlement.
     /// Its own launch record says how many automatic resumes in a row came before it, so a run
     /// that has used up its attempts is recorded as exhausted.
     /// Otherwise the resume is scheduled only while the turn's supervisor is there to make it
@@ -372,18 +400,27 @@ impl LockedRun<'_> {
         &self,
         meta: &Meta,
         state: &RunState,
-        turn_index: u32,
-        outcome: &Outcome,
+        turn: &Turn,
     ) -> Result<(), RunError> {
-        if !matches!(
-            outcome,
-            Outcome::Failed {
-                kind: FailureKind::Overloaded,
-                ..
-            }
-        ) {
+        let Outcome::Failed { kind, .. } = &turn.outcome else {
             return Ok(());
-        }
+        };
+        // When the window the turn waits on reopens, for a rate limit.
+        let reopens_at = match kind {
+            FailureKind::Overloaded => None,
+            FailureKind::RateLimited => {
+                let Some(window) = turn
+                    .usage_window
+                    .as_ref()
+                    .filter(|window| window.exhausted && window.resets_at > Utc::now())
+                else {
+                    return Ok(());
+                };
+                Some(window.resets_at)
+            }
+            _ => return Ok(()),
+        };
+        let turn_index = turn.index;
         let dir = self.store.turn_dir(&self.run_id, turn_index);
         // A turn somebody asked to cancel is not continued, however it ended.
         if dir.cancelling().exists() {
@@ -428,21 +465,31 @@ impl LockedRun<'_> {
         if !resumable {
             return Ok(());
         }
-        let delay = TimeDelta::from_std(plan.policy.delay_before(attempt)).unwrap_or_default();
+        let (reason, due_at) = if let Some(reopens_at) = reopens_at {
+            (
+                ResumeReason::WindowReopened,
+                reopens_at + WINDOW_REOPENING_MARGIN,
+            )
+        } else {
+            let delay = TimeDelta::from_std(plan.policy.delay_before(attempt)).unwrap_or_default();
+            (ResumeReason::Overloaded, Utc::now() + delay)
+        };
         write_json_once(
             &dir.auto_resume(),
             &AutoResumeRecord::Scheduled {
                 attempt,
                 attempts: plan.policy.attempts,
-                due_at: Utc::now() + delay,
+                due_at,
+                reason,
             },
         )?;
         tracing::info!(
             run_id = %self.run_id,
             turn = turn_index,
             attempt,
-            %delay,
-            "the model was overloaded; resuming automatically",
+            ?reason,
+            %due_at,
+            "resuming automatically",
         );
         Ok(())
     }

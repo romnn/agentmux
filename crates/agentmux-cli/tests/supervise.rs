@@ -936,7 +936,9 @@ fn an_overloaded_turn_is_resumed_automatically() -> Result<()> {
     let invocation = turn_record(&machine, &run_id, "0002", "invocation.json")?;
     assert_that!(
         invocation.get("auto_resume"),
-        some(eq(&serde_json::json!({ "attempt": 1, "attempts": 12 })))
+        some(eq(
+            &serde_json::json!({ "attempt": 1, "attempts": 12, "reason": "overloaded" })
+        ))
     );
     let transcript =
         std::fs::read_to_string(machine.run_dir(&run_id).join("transcript.md")).or_fail()?;

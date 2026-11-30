@@ -569,16 +569,14 @@ impl LockedRun<'_> {
         let delegate_gone = self.delegate_gone(files, record.as_ref(), &turn.outcome);
         turn.left_running = left_running(files, record.as_ref(), &turn.outcome, delegate_gone)?;
 
-        let pending_rate_limit_lookup = match vendor {
-            Vendor::Codex => cached_rate_limit_or_lookup(
-                files,
-                &mut turn,
-                turn_session.as_ref(),
-                invocation.config_dir.as_deref(),
-                delegate_gone,
-            ),
-            Vendor::Claude | Vendor::Agy | Vendor::Pi | Vendor::Opencode => None,
-        };
+        let pending_rate_limit_lookup = usage_window_or_lookup(
+            vendor,
+            files,
+            &mut turn,
+            turn_session.as_ref(),
+            invocation.config_dir.as_deref(),
+            delegate_gone,
+        );
 
         let finality = self.settle_inputs(
             files,
@@ -713,6 +711,28 @@ impl LockedRun<'_> {
     }
 }
 
+/// Give a turn the usage window its vendor reported outside its stream, or say where to search for
+/// one: a Codex turn's session rollout, or the reopening an agy turn's error names.
+fn usage_window_or_lookup(
+    vendor: Vendor,
+    files: &TurnFiles,
+    turn: &mut Turn,
+    session: Option<&SessionRef>,
+    codex_home: Option<&Path>,
+    delegate_gone: bool,
+) -> Option<RateLimitLookup> {
+    match vendor {
+        Vendor::Codex => {
+            cached_rate_limit_or_lookup(files, turn, session, codex_home, delegate_gone)
+        }
+        Vendor::Agy => {
+            turn.usage_window = agy_exhausted_window(&files.dir, &turn.outcome);
+            None
+        }
+        Vendor::Claude | Vendor::Pi | Vendor::Opencode => None,
+    }
+}
+
 /// Read a finished Codex turn's remembered usage window, or say where to search for one.
 ///
 /// Codex says nothing about usage on the stream agentmux captures, but records it in the
@@ -744,6 +764,31 @@ fn cached_rate_limit_or_lookup(
             delegate_has_exited: delegate_gone,
         }),
     }
+}
+
+/// The window an agy turn that failed rate limited waits on, from the duration its error names.
+///
+/// agy says only how long until the window reopens, so the reopening is counted from the last
+/// write to the turn's capture, which is when agy reported it, give or take the moment it took
+/// to exit.
+/// The capture of a settled turn is never written again, so every fold reads the same time.
+fn agy_exhausted_window(dir: &TurnDir, outcome: &Outcome) -> Option<UsageWindow> {
+    let Outcome::Failed {
+        kind: FailureKind::RateLimited,
+        detail,
+    } = outcome
+    else {
+        return None;
+    };
+    let resets_in =
+        chrono::TimeDelta::from_std(crate::vendor::agy::fold::resets_in(detail)?).ok()?;
+    let reported_at = chrono::DateTime::<chrono::Utc>::from(last_write(dir)?);
+    Some(UsageWindow {
+        resets_at: reported_at.checked_add_signed(resets_in)?,
+        window: None,
+        exhausted: true,
+        used_percent: None,
+    })
 }
 
 /// What a turn left running, read like a recovered reply: only once the turn is over and its

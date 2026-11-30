@@ -27,8 +27,9 @@
 //! spawn closes: a supervisor found gone there leaves a turn that is neither settled nor
 //! replaced, and says so.
 //!
-//! A turn that failed because the model was overloaded is not the end of its supervisor's work:
-//! it waits, and resumes the consultation as the next turn, which gets a supervisor of its own.
+//! A turn that failed because the model was overloaded or the usage window was exhausted is not
+//! the end of its supervisor's work: it waits, and resumes the consultation as the next turn,
+//! which gets a supervisor of its own.
 //!
 //! A Claude turn reading stream-json input has its supervisor hold its input too: the write end
 //! of the pipe that is Claude's stdin, through which it writes the question and each steer
@@ -117,7 +118,7 @@ pub async fn supervise(
     match store.supervise_turn(&plan).await {
         Ok(Supervised::Settled) => match store.resume_when_due(&plan).await {
             Ok(Resumption::Resumed) => {
-                eprintln!("agentmux: the model was overloaded; resumed the consultation");
+                eprintln!("agentmux: resumed the consultation automatically");
                 0
             }
             Ok(Resumption::NotScheduled) => 0,

@@ -32,7 +32,9 @@ use agentmux::run::{
     Asked, AutoResume, HookReopening, Meta, QuotaReport, RunLabel, RunStatus, RunSummary,
     SettledTurn, TranscriptPage, TurnLeftRunning, TurnQuestion, describe_delegate,
 };
-use agentmux::transcript::{FailureKind, UsageWindow, describe_unsaved_session_store};
+use agentmux::transcript::{
+    FailureKind, Outcome, ResumeReason, UsageWindow, describe_unsaved_session_store,
+};
 use chrono::Utc;
 
 use crate::tools::MAX_WAIT_SECONDS;
@@ -373,15 +375,16 @@ fn failure_advice(status: &RunStatus, kind: FailureKind) -> Cow<'static, str> {
             status.content_flagged_in_a_row
         ));
     }
+    let advice = recovery_advice(
+        kind,
+        status.exhausted_window(),
+        &status.quota,
+        status.delegate.vendor(),
+        status.delegate.account.alias(),
+    );
     match &status.auto_resume {
-        Some(resume) => Cow::Owned(auto_resume_advice(resume)),
-        None => recovery_advice(
-            kind,
-            status.exhausted_window(),
-            &status.quota,
-            status.delegate.vendor(),
-            status.delegate.account.alias(),
-        ),
+        Some(resume) => Cow::Owned(auto_resume_advice(resume, &advice)),
+        None => advice,
     }
 }
 
@@ -462,26 +465,39 @@ fn recovery_advice(
     Cow::Borrowed(fixed_advice(kind))
 }
 
-/// What agentmux is doing about a turn that failed because the model was overloaded, and what
-/// that leaves the caller to do.
+/// What agentmux is doing about a turn that failed because the model was overloaded or the usage
+/// window was exhausted, and what that leaves the caller to do.
 ///
 /// While a resume is pending the caller has nothing to do but wait for the turn it starts, which
-/// can only be waited for once it has begun; once agentmux has stopped resuming, the advice for
-/// the failure itself applies.
-fn auto_resume_advice(resume: &AutoResume) -> String {
+/// can only be waited for once it has begun, though a window can be hours from reopening, and a
+/// caller with another account may rather not wait for it.
+/// Once agentmux has stopped resuming, `failure_advice`, the advice for the failure itself,
+/// applies.
+fn auto_resume_advice(resume: &AutoResume, failure_advice: &str) -> String {
     let line = auto_resume_line(resume);
     match resume {
-        AutoResume::Scheduled { turn, .. } => format!(
+        AutoResume::Scheduled {
+            turn,
+            reason: ResumeReason::Overloaded,
+            ..
+        } => format!(
             "{line}. Nothing to do but wait: once that time has passed, wait for turn {turn}."
+        ),
+        AutoResume::Scheduled {
+            turn,
+            reason: ResumeReason::WindowReopened,
+            ..
+        } => format!(
+            "{line}. Once that time has passed, wait for turn {turn}; to go on sooner with \
+             another account or vendor, `cancel` this first, so the resume does not run beside \
+             it."
         ),
         AutoResume::Resumed { turn, .. } | AutoResume::Unknown { turn, .. } => {
             format!("{line}; wait for turn {turn}.")
         }
         AutoResume::Cancelled { .. }
         | AutoResume::Abandoned { .. }
-        | AutoResume::Exhausted { .. } => {
-            format!("{line}. {}", fixed_advice(FailureKind::Overloaded))
-        }
+        | AutoResume::Exhausted { .. } => format!("{line}. {failure_advice}"),
     }
 }
 
@@ -723,7 +739,8 @@ pub struct SettledContext<'a> {
     /// The newest turn's number where it could be read, which names a follow-up that has begun
     /// since.
     pub newest: Option<u32>,
-    /// What agentmux does about the settled turn having failed overloaded, when it does anything.
+    /// What agentmux does about the settled turn having failed overloaded or rate limited, when it
+    /// does anything.
     pub auto_resume: Option<&'a AutoResume>,
     /// The questions the settled turn asked, from the capture its settlement froze.
     pub questions: &'a [TurnQuestion],
@@ -784,8 +801,9 @@ pub fn settled(
             "bytes:      {bytes} — more follows; call wait with offset {next}"
         );
     }
-    if let Some(resume) = auto_resume {
-        let _ = writeln!(out, "resume:     {}", auto_resume_advice(resume));
+    if let (Some(resume), Outcome::Failed { kind, .. }) = (auto_resume, settled.outcome()) {
+        let advice = auto_resume_advice(resume, fixed_advice(*kind));
+        let _ = writeln!(out, "resume:     {advice}");
     }
     // Where else the work can go, as `status` reports it while the turn is the newest.
     for (position, line) in quota_block(quota, delegate).into_iter().enumerate() {

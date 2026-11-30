@@ -172,8 +172,8 @@ pub(super) struct SupervisorPlan {
     pub(super) launch_id: String,
     /// What to run as the delegate.
     pub(super) producer: ProducerCommand,
-    /// How the turn is resumed automatically should its model be overloaded, or `None` when it
-    /// is not.
+    /// How the turn is resumed automatically should its model be overloaded or its usage window
+    /// be exhausted, or `None` when it is not.
     pub(super) auto_resume: Option<AutoResumePlan>,
 }
 
@@ -521,8 +521,8 @@ pub(super) struct InvocationRecord {
     /// consultation's record says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) delegate: Option<Delegate>,
-    /// Which automatic resume this turn is, along an unbroken run of turns that failed
-    /// overloaded, when agentmux rather than a caller sent it.
+    /// Which automatic resume this turn is, along an unbroken run of automatic resumes, and why
+    /// agentmux sent it, when agentmux rather than a caller sent it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) auto_resume: Option<ResumeAttempt>,
     /// The label the caller gave this turn, when it gave one: `start`'s for the first turn, a
