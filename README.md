@@ -691,6 +691,9 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   sandbox, which mounts every directory read-only, so a reviewer can run `git diff` or `rg`, and a
   command that writes fails without ending the turn; the sandbox does not cut the network. agy's
   own file writes are denied, and fetching a URL with its own tool asks, which headless agy denies.
+  The sandbox hides your home, so tools under hidden paths such as mise's shims are not found by a
+  sandboxed command, in this mode or the next; where the sandbox cannot start, every command is
+  refused.
   The two modes that write are asked for with `sandbox`, within `[agy.limits] max_sandbox`, which
   is `workspace_write` unless set:
   - `workspace_write` runs commands in agy's terminal sandbox (`--sandbox`, `accept-edits`,
@@ -702,9 +705,7 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
     (`agy --sandbox --print=/help`, which calls no model), and refuses the launch with agy's own
     reason where it does not, since every command would be refused: where AppArmor restricts
     unprivileged user namespaces, as Ubuntu does by default, it needs a profile granting agy's
-    binary `userns`. The sandbox hides your home, so building
-    with `cargo` needs `ignore_user_config: false`, and tools under hidden paths such as mise's
-    shims are not found. A hard link already in the working directory still writes through to its
+    binary `userns`. Building with `cargo` needs `ignore_user_config: false`. A hard link already in the working directory still writes through to its
     target, and the project's own tooling still runs.
   - `danger_full_access` runs every command outside any sandbox, even one your settings switch
     on, so a command may write anywhere you can, agentmux's state directory included, and so may

@@ -15,14 +15,20 @@ under agy's default execution mode, mounts everything read-only, the working dir
 ## Decision
 
 **`read_only` runs under `--sandbox` with `agentMode: ""` and
-`toolPermission: "proceed-in-sandbox"`, and allows `command(*)`.** Native file writes stay denied
+`toolPermission: "proceed-in-sandbox"`.** It needs no `command(*)` allow rule, as
+`workspace_write` needs none, and must not have one: where the sandbox cannot start,
+`proceed-in-sandbox` falls back to a review, which such a rule would approve outside the sandbox;
+and where it starts, agy offers a model whose command failed in it to retry with `BypassSandbox`,
+a request for permission that the rule would grant too. Without it, headless agy denies both.
+Native file writes stay denied
 (`write_file(*)`). A command that writes fails with "Read-only file system", which is a failed
 command rather than a denial, so the turn goes on. This was measured on Linux with agy 1.5.20.
 This supersedes 0035's denial of commands.
 
-Both sandboxed modes set `enableTerminalSandbox: true`, so a user's saved setting cannot run their
-commands unsandboxed. Because the sandbox refuses a rule with a relative path, the user's carried-over
-rules are made absolute in `read_only` too (`vendor::agy::absolute_rule`).
+`--sandbox` overrides a user's saved `enableTerminalSandbox`. Because the sandbox refuses a rule
+with a relative path, the user's carried-over rules are made absolute in `read_only` too
+(`vendor::agy::absolute_rule`), except where a rule cannot name the working directory, which keeps
+them as written rather than refusing a read-only launch.
 
 ## Consequences
 

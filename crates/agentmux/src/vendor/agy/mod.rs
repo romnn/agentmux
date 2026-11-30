@@ -193,17 +193,19 @@ const READ_ANYWHERE: &str = "read_file(*)";
 ///   saved setting would still run commands in a sandbox that mounts the working directory
 ///   read-only.
 ///
-/// The two sandboxed modes set `enableTerminalSandbox: true`, beside `--sandbox`, so a user's
-/// saved setting cannot switch it off. Where the sandbox cannot start, `proceed-in-sandbox`
-/// refuses every command, as a read-only delegate's commands were once denied; a builder is
-/// refused before it starts instead (`RunError::AgySandboxUnavailable`).
+/// Neither sandboxed mode allows `command(*)`: where the sandbox cannot start,
+/// `proceed-in-sandbox` falls back to a review that headless agy denies, and an allow rule would
+/// approve the command outside the sandbox instead. So there every command is refused, as a
+/// read-only delegate's commands were once denied; a builder is refused before it starts
+/// (`RunError::AgySandboxUnavailable`).
 /// Both write modes allow native file writes inside the working directory and deny them in its
 /// `.git`. `allowNonWorkspaceAccess` is `false` but under `danger_full_access`, which lifts every
 /// limit, so the user's settings cannot let agy's own file tools write outside it.
 ///
 /// `--settings` replaces the user's whole `permissions` object rather than merging its lists, so
 /// the user's own `deny` and `ask` rules are carried over beside these, their relative file paths
-/// made absolute ([`absolute_rule`]), which the sandbox needs.
+/// made absolute ([`absolute_rule`]), which the sandbox needs; a read-only delegate whose working
+/// directory a rule cannot name keeps them as written.
 /// Their `allow` rules are not, since those only widen what a delegate may do.
 /// Every mode allows reading any file (`read_file(*)`), as a Codex delegate reads the whole disk:
 /// headless agy ends its turn on a call it denies, so a read refused outside the working directory
@@ -214,53 +216,67 @@ fn agy_settings(
     plan: &TurnPlan<'_>,
     user_rules: &AgyPermissionRules,
 ) -> Result<String, DelegateError> {
-    let cwd = rule_path(plan.cwd)?;
-    let write_cwd = format!("write_file({cwd}/)");
-    let git = format!("write_file({cwd}/.git/)");
+    // A read-only delegate names its working directory only to make a user's relative rule
+    // absolute, so one a rule cannot name keeps that rule as written rather than refusing it.
+    let named = rule_path(plan.cwd).ok();
     let (agent_mode, tool_permission, allow, denied) = match sandbox {
         SandboxMode::ReadOnly => (
             "",
             "proceed-in-sandbox",
-            vec![READ_ANYWHERE.to_owned(), "command(*)".to_owned()],
+            vec![READ_ANYWHERE.to_owned()],
             "write_file(*)".to_owned(),
         ),
-        SandboxMode::WorkspaceWrite => (
-            "accept-edits",
-            "proceed-in-sandbox",
-            vec![READ_ANYWHERE.to_owned(), write_cwd],
-            git,
-        ),
-        SandboxMode::DangerFullAccess => (
-            "",
-            "request-review",
-            vec![READ_ANYWHERE.to_owned(), write_cwd, "command(*)".to_owned()],
-            git,
-        ),
+        SandboxMode::WorkspaceWrite => {
+            let cwd = rule_path(plan.cwd)?;
+            (
+                "accept-edits",
+                "proceed-in-sandbox",
+                vec![READ_ANYWHERE.to_owned(), format!("write_file({cwd}/)")],
+                format!("write_file({cwd}/.git/)"),
+            )
+        }
+        SandboxMode::DangerFullAccess => {
+            let cwd = rule_path(plan.cwd)?;
+            (
+                "",
+                "request-review",
+                vec![
+                    READ_ANYWHERE.to_owned(),
+                    format!("write_file({cwd}/)"),
+                    "command(*)".to_owned(),
+                ],
+                format!("write_file({cwd}/.git/)"),
+            )
+        }
+    };
+    let resolve = |rule: &String| match named {
+        Some(cwd) => absolute_rule(rule, cwd),
+        None => Some(rule.clone()),
     };
     let deny: Vec<String> = AGY_ALWAYS_DENIED
         .into_iter()
         .map(str::to_owned)
         .chain([denied])
-        .chain(
-            user_rules
-                .deny
-                .iter()
-                .filter_map(|rule| absolute_rule(rule, cwd)),
-        )
+        .chain(user_rules.deny.iter().filter_map(resolve))
         .collect();
-    let ask: Vec<String> = user_rules
-        .ask
-        .iter()
-        .filter_map(|rule| absolute_rule(rule, cwd))
-        .collect();
-    let settings = serde_json::json!({
+    let ask: Vec<String> = user_rules.ask.iter().filter_map(resolve).collect();
+    let mut settings = serde_json::json!({
         "agentMode": agent_mode,
         "toolPermission": tool_permission,
-        "enableTerminalSandbox": sandbox != SandboxMode::DangerFullAccess,
-        "allowNonWorkspaceAccess": sandbox == SandboxMode::DangerFullAccess,
         "permissions": {"allow": allow, "deny": deny, "ask": ask},
         "useG1Credits": false,
     });
+    if let Some(settings) = settings.as_object_mut()
+        && sandbox != SandboxMode::ReadOnly
+    {
+        settings.insert(
+            "allowNonWorkspaceAccess".to_owned(),
+            (sandbox == SandboxMode::DangerFullAccess).into(),
+        );
+        if sandbox == SandboxMode::DangerFullAccess {
+            settings.insert("enableTerminalSandbox".to_owned(), false.into());
+        }
+    }
     Ok(settings.to_string())
 }
 

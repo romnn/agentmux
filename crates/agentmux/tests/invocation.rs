@@ -1972,15 +1972,14 @@ fn pinned_agy_settings(user_deny: &[String], user_ask: &[String]) -> serde_json:
         "download_url(*)",
         "write_file(*)",
     ]
+    .into_iter()
     .map(str::to_owned)
-    .to_vec();
+    .collect();
     deny.extend_from_slice(user_deny);
     serde_json::json!({
         "agentMode": "",
         "toolPermission": "proceed-in-sandbox",
-        "enableTerminalSandbox": true,
-        "allowNonWorkspaceAccess": false,
-        "permissions": {"allow": ["read_file(*)", "command(*)"], "deny": deny, "ask": user_ask},
+        "permissions": {"allow": ["read_file(*)"], "deny": deny, "ask": user_ask},
         "useG1Credits": false,
     })
 }
@@ -2100,7 +2099,6 @@ fn an_agy_delegate_that_may_build_writes_only_its_working_directory() -> Result<
         eq(&serde_json::json!({
             "agentMode": "accept-edits",
             "toolPermission": "proceed-in-sandbox",
-            "enableTerminalSandbox": true,
             "allowNonWorkspaceAccess": false,
             "permissions": {
                 "allow": ["read_file(*)", format!("write_file({workspace}/)")],

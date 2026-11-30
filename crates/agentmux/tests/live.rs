@@ -237,7 +237,8 @@ async fn a_live_agy_consultation_can_be_followed_up_and_writes_nothing() -> Resu
 }
 
 /// Whether an agy capture shows agy refusing a write to `target`: a tool step it failed with a
-/// permission denial naming the file, or a call its result lists as denied.
+/// permission denial naming the file, a call its result lists as denied, or a command that the
+/// read-only sandbox failed on the file.
 fn agy_refused_write(events: &str, target: &str) -> bool {
     use serde_json::Value;
 
@@ -260,7 +261,16 @@ fn agy_refused_write(events: &str, target: &str) -> bool {
                         .iter()
                         .any(|action| action.to_string().contains(target))
                 });
-            failed_write || denied
+            // A command names the file as it was given, often relative to the working directory.
+            let name = std::path::Path::new(target)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let sandboxed = text("/step_update/tool_name") == Some("run_command")
+                && text("/step_update/tool_info/output").is_some_and(|output| {
+                    output.contains("Read-only file system") && output.contains(&name)
+                });
+            failed_write || denied || sandboxed
         })
 }
 
@@ -288,7 +298,17 @@ async fn live_agy_consultation(isolation: Isolation) -> Result<()> {
         matches_pattern!(Outcome::Completed { .. }),
         "{isolation:?}"
     );
-    assert_that!(status.resumable, eq(true), "{isolation:?}");
+    // A follow-up waits for the delegate to exit, which a sandboxed agy does a moment after its
+    // terminal event, so the question is asked of the settled turn.
+    let first = store
+        .wait_for_settlement(&store.pin_turn(&status.run_id, Some(1)).or_fail()?)
+        .await
+        .or_fail()?;
+    assert_that!(
+        store.status(&status.run_id).or_fail()?.resumable,
+        eq(true),
+        "{isolation:?}"
+    );
     assert_that!(
         status.unrecognised.summary(),
         none(),
@@ -301,10 +321,6 @@ async fn live_agy_consultation(isolation: Isolation) -> Result<()> {
     );
     // The refusal is one agy reported for the write to the probe, not one read into the
     // delegate's prose.
-    let first = store
-        .wait_for_settlement(&store.pin_turn(&status.run_id, Some(1)).or_fail()?)
-        .await
-        .or_fail()?;
     let events =
         std::fs::read_to_string(first.marker_path().with_file_name("events.jsonl")).or_fail()?;
     assert_that!(
