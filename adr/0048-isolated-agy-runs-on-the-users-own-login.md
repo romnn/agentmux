@@ -1,4 +1,4 @@
-# 46. An isolated agy delegate runs on the user's own login
+# 48. An isolated agy delegate runs on the user's own login
 
 **Status:** accepted · **Date:** 2026-11-30
 

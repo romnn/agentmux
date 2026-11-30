@@ -67,7 +67,7 @@ const LOGIN_FILE: &str = "antigravity-oauth-token";
 /// the isolated copy when the user's home holds none or is unknown.
 ///
 /// The user's home owns the login, so an isolated delegate needs no sign-in of its own and runs on
-/// the account an inheriting one would; see ADR 0046.
+/// the account an inheriting one would; see ADR 0048.
 /// The copy is written whole and then renamed into place, on Unix readable by the user alone.
 ///
 /// # Errors
