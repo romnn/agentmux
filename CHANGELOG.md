@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- **Breaking: a Codex `workspace_write` delegate writes only its working directory and the
-  temporary directories Codex adds,** and not one of those holding agentmux's state or machine
-  file; `sandbox_workspace_write.writable_roots` in your Codex configuration no longer applies.
+- **Breaking: `sandbox_workspace_write.writable_roots` in your Codex configuration no longer
+  applies to a Codex `workspace_write` delegate,** and `/tmp` or `TMPDIR` is not writable to it
+  where it overlaps agentmux's state or machine file. Codex's Windows sandbox and a thread started
+  before this release are not covered; ADR 0042 lists the limits.
 - **Breaking: an agy delegate reads the whole disk in every mode, as a Codex delegate does, and one
   in `danger_full_access` writes outside its working directory too,** since headless agy ends its
   turn on any call it denies; a `read_only` agy consultation can now read any file you can,

@@ -48,12 +48,12 @@ handed as is.
   way round (`vendor::codex::CodexTempRoots`), rather than refused, since a build needs them
   otherwise. `TMPDIR` is read from the child's own environment, once it is final.
   Not covered: Codex's Windows sandbox, which grants `TEMP` and `TMP` instead; an automatic
-  resume, whose supervisor finds the machine file only where its filtered environment would read
-  it; and a thread started before this pin over the app-server, which can restore a workspace
-  root an earlier `writable_roots` gave it.
+  resume, as below; and a thread started before this pin over the app-server, which can restore a
+  workspace root an earlier `writable_roots` gave it.
 - A consultation started before its working directory was recorded resolved runs in the
   directory as spelled, where a link re-pointed between a turn's check and its launch is not seen.
-- An automatic resume's supervisor has only the delegate's filtered environment, so its check finds
-  the state directory, but the machine file only where that environment would read it.
+- An automatic resume's supervisor has only the delegate's filtered environment, so its check, and
+  its Codex temporary-directory exclusions, find the state directory, but the machine file only
+  where that environment would read it.
 - `a_writer_is_refused_a_working_directory_holding_agentmuxs_policy`
   (`crates/agentmux/tests/permissions.rs`) pins the refusal.
