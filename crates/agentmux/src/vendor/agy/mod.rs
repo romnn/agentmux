@@ -287,7 +287,8 @@ fn absolute_rule(rule: &str, cwd: &str) -> Option<String> {
         return Some(rule.to_owned());
     };
     let path = path.strip_prefix("file://").unwrap_or(path);
-    if Path::new(path).is_absolute() {
+    // agy's rules spell paths with `/`, so one starting with it is absolute on Windows too.
+    if path.starts_with('/') || Path::new(path).is_absolute() {
         return Some(format!("{action}{path})"));
     }
     let mut resolved = PathBuf::new();
@@ -300,11 +301,18 @@ fn absolute_rule(rule: &str, cwd: &str) -> Option<String> {
             other => resolved.push(other),
         }
     }
-    if !resolved.starts_with(cwd) {
-        return None;
-    }
-    let directory = if path.ends_with('/') { "/" } else { "" };
-    Some(format!("{action}{}{directory})", resolved.display()))
+    let rest: Vec<_> = resolved
+        .strip_prefix(cwd)
+        .ok()?
+        .iter()
+        .map(|part| part.to_string_lossy())
+        .collect();
+    let directory = if path.ends_with('/') && !rest.is_empty() {
+        "/"
+    } else {
+        ""
+    };
+    Some(format!("{action}{cwd}/{}{directory})", rest.join("/")))
 }
 
 /// `path` as an agy permission rule names it, without a trailing `/`.
