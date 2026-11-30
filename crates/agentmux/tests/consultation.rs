@@ -2012,7 +2012,8 @@ fn a_rollout_is_found_where_the_requests_environment_sent_the_child() -> Result<
         err(matches_pattern!(RunError::NotResumable(eq(
             &NotResumable::SessionUnavailable {
                 run_id: started.run_id.clone(),
-                store: codex_home.join("sessions"),
+                // Where the child's own working directory, as recorded, puts the relative home.
+                store: started.cwd.join("elsewhere").join("sessions"),
             }
         ))))
     );
