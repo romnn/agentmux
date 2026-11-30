@@ -147,7 +147,12 @@ impl Harness {
     /// Start a consultation whose first turn fails as its script says, overloaded unless it says
     /// otherwise, and read its status once the turn has settled.
     fn failed_consultation(&self) -> Result<(RunId, RunStatus)> {
-        let run_id = self.store.start(&request()?).or_fail()?.run_id;
+        self.failed_consultation_of(&request()?)
+    }
+
+    /// As [`Harness::failed_consultation`], for a consultation started by `request`.
+    fn failed_consultation_of(&self, request: &StartRequest) -> Result<(RunId, RunStatus)> {
+        let run_id = self.store.start(request).or_fail()?.run_id;
         self.admit(&run_id, 1, 1)?;
         let status = self.store.status(&run_id).or_fail()?;
         Ok((run_id, status))
@@ -193,16 +198,33 @@ fn an_overloaded_turn_is_scheduled_for_an_automatic_resume() -> Result<()> {
     Ok(())
 }
 
-/// A turn refused because its usage window ran out is scheduled to resume a minute after the
-/// window reopens, counted on the same twelve attempts as an overload, and says why.
+/// An agy turn that said something, then was refused because its Gemini window ran out, in agy's
+/// own words, which say how long until the window reopens.
+const AGY_QUOTA_REACHED: &str = indoc::indoc! {r#"
+    {"event":"init","conversation_id":"e4c7ded7-2bf0-480b-9326-24191d51e4bb","init":{"model":"gemini-3.8-flash-low"}}
+    {"event":"step_update","step_update":{"conversation_id":"e4c7ded7-2bf0-480b-9326-24191d51e4bb","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"Halfway through."}}
+    {"event":"result","result":{"conversation_id":"e4c7ded7-2bf0-480b-9326-24191d51e4bb","status":"ERROR","response":"","error":"Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h0m0s."}}
+"#};
+
+/// A turn refused because its usage window ran out, by a vendor that says when the window
+/// reopens, is scheduled to resume a minute after it does, counted on the same twelve attempts as
+/// an overload, and says why.
 #[gtest]
 fn a_rate_limited_turn_is_resumed_once_its_window_reopens() -> Result<()> {
-    // Whole seconds, as the vendor reports a reopening.
-    let reopens_at =
-        chrono::DateTime::from_timestamp_secs(chrono::Utc::now().timestamp() + 3 * 3600)
-            .or_fail()?;
-    let harness = supervised([Script::completed(rate_limited(Some(reopens_at)))])?;
-    let (_, status) = harness.failed_consultation()?;
+    let harness = supervised([Script::completed(AGY_QUOTA_REACHED)])?;
+    let mut request = request()?;
+    request.delegate = Delegate {
+        model: ModelId::parse("gemini-3.8-flash-low").or_fail()?,
+        effort: None,
+        account: AccountChoice::Default,
+        isolation: None,
+        permissions: Permissions::Agy {
+            sandbox: SandboxMode::ReadOnly,
+        },
+    };
+    let before = chrono::Utc::now();
+    let (_, status) = harness.failed_consultation_of(&request)?;
+    let after = chrono::Utc::now();
 
     assert_that!(
         status.outcome,
@@ -211,25 +233,30 @@ fn a_rate_limited_turn_is_resumed_once_its_window_reopens() -> Result<()> {
             detail: anything(),
         })
     );
+    // Two hours from when agy said so, and a minute more.
+    let wait = chrono::TimeDelta::hours(2) + chrono::TimeDelta::minutes(1);
     assert_that!(
         status.auto_resume,
         some(matches_pattern!(AutoResume::Scheduled {
             turn: eq(&2),
             attempt: eq(&1),
             attempts: eq(&12),
-            due_at: eq(&(reopens_at + chrono::TimeDelta::minutes(1))),
+            due_at: all![
+                ge(&(before + wait - chrono::TimeDelta::seconds(1))),
+                le(&(after + wait))
+            ],
             reason: eq(&ResumeReason::WindowReopened),
         }))
     );
     Ok(())
 }
 
-/// A rate-limited turn is left to the caller when nothing says the window will reopen later:
-/// one reported as reopening already, or none reported at all.
+/// A rate-limited Codex turn is left to the caller, even when the server reported a window that
+/// reopens later: Codex's reports roll in apart from its refusals, so none can time a resume.
 #[gtest]
-fn a_rate_limited_turn_without_a_window_still_to_reopen_is_not_resumed() -> Result<()> {
-    let past = chrono::Utc::now() - chrono::TimeDelta::minutes(5);
-    for events in [rate_limited(Some(past)), rate_limited(None)] {
+fn a_rate_limited_codex_turn_is_not_resumed() -> Result<()> {
+    let later = chrono::Utc::now() + chrono::TimeDelta::hours(3);
+    for events in [rate_limited(Some(later)), rate_limited(None)] {
         let harness = supervised([Script::completed(events.as_str())])?;
         let (_, status) = harness.failed_consultation()?;
 

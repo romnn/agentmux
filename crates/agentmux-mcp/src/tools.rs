@@ -1166,8 +1166,8 @@ it returned.
 A turn that fails because the vendor's model is overloaded is resumed by agentmux itself: after a
 short wait it sends "continue" in the same session as the next turn, waiting longer each time the
 model is still overloaded, and gives up after a dozen tries. A turn that fails rate limited is
-resumed the same way a minute after its usage window reopens, when the vendor said when that is,
-which can be hours away. The failed turn says when, and which turn to wait for next; `cancel`
+resumed the same way a minute after its usage window reopens, when Claude or agy said when that
+is, which can be hours away; a Codex one is not. The failed turn says when, and which turn to wait for next; `cancel`
 stops it.
 
 The transcript is the deliverable and the last message is not the answer. No tool returns "the

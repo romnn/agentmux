@@ -1244,8 +1244,8 @@ fn a_rate_limit_warning_leaves_the_window_open() {
 }
 
 /// A Codex turn over the app-server that ran out of its usage window fails rate limited, and
-/// carries the window from the latest rates the server reported: of two that read as used up,
-/// which whole-number rounding can make of one at 99.6%, the one reopening first.
+/// carries the window from the latest rates the server reported: of two used up, the one
+/// reopening last.
 #[gtest]
 fn a_codex_turn_refused_for_usage_carries_its_exhausted_window() -> Result<()> {
     let events = indoc::indoc! {r#"
@@ -1266,7 +1266,7 @@ fn a_codex_turn_refused_for_usage_carries_its_exhausted_window() -> Result<()> {
     assert_that!(
         turn.usage_window,
         some(eq(&UsageWindow {
-            resets_at: chrono::DateTime::from_timestamp_secs(1_788_720_000).or_fail()?,
+            resets_at: chrono::DateTime::from_timestamp_secs(1_789_000_000).or_fail()?,
             window: Some("codex".to_owned()),
             exhausted: true,
             used_percent: Some(100.0),

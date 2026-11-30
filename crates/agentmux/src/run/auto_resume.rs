@@ -30,7 +30,7 @@ use std::time::Duration;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::delegate::Isolation;
+use crate::delegate::{Isolation, Vendor};
 use crate::transcript::{FailureKind, Outcome, ResumeAttempt, ResumeReason, Turn};
 
 use super::error::RunError;
@@ -386,10 +386,10 @@ impl LockedRun<'_> {
     /// resumes the consultation after it, and record the decision in the turn's directory.
     ///
     /// Only a turn whose plan carries an [`AutoResumePlan`] and which nobody asked to cancel
-    /// qualifies, and only when it failed overloaded, or rate limited against an exhausted usage
-    /// window that names a reopening still to come.
-    /// A rate-limited turn whose window is not known yet is left to the caller, as a Codex turn
-    /// over `codex exec` is, whose window is read from its rollout only after the settlement.
+    /// qualifies, and only when it failed overloaded, or, for Claude and agy, rate limited against
+    /// an exhausted usage window that names a reopening still to come.
+    /// A rate-limited Codex turn is left to the caller: its windows are reported apart from its
+    /// refusals, so none says which one refused it.
     /// Its own launch record says how many automatic resumes in a row came before it, so a run
     /// that has used up its attempts is recorded as exhausted.
     /// Otherwise the resume is scheduled only while the turn's supervisor is there to make it
@@ -408,7 +408,12 @@ impl LockedRun<'_> {
         // When the window the turn waits on reopens, for a rate limit.
         let reopens_at = match kind {
             FailureKind::Overloaded => None,
-            FailureKind::RateLimited => {
+            // Only where the vendor reports the reopening with the refusal itself: Claude's
+            // `rate_limit_event` and agy's error. Codex's rate-limit reports roll in apart from
+            // its refusals, sparse and rounded, so none of them can be tied to one (ADR 0048).
+            FailureKind::RateLimited
+                if matches!(meta.delegate.vendor(), Vendor::Claude | Vendor::Agy) =>
+            {
                 let Some(window) = turn
                     .usage_window
                     .as_ref()

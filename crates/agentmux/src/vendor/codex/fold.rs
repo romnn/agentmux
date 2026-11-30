@@ -226,10 +226,10 @@ fn record_own_event(turn: &mut Turn, event: CaptureEvent, value: &Value) {
             turn.questions_before_last_steer = Some(turn.delegate_questions.len());
         }
         CaptureEvent::Question(asked) => record_questions(turn, asked),
-        // The latest report decides on its own, so a window an earlier one named never times a
-        // resume for a refusal it did not report.
+        // The latest report decides on its own, so the turn never shows a window an earlier
+        // report named in place of the one that refused it.
         CaptureEvent::RateLimits(snapshot) => {
-            turn.usage_window = super::quota::reported_usage_window(&snapshot);
+            turn.usage_window = super::quota::usage_window(&snapshot);
         }
         // Drift the driver recorded, counted as such.
         CaptureEvent::Undecoded(_) => {

@@ -407,13 +407,13 @@ when the window reopens rather than only that it closed — the difference betwe
 minutes" and "wait nine hours, go elsewhere". On a refusal, agentmux also reports what the
 machine's *other* accounts have left, so the next call is obvious.
 
-When the vendor said when the exhausted window reopens, agentmux resumes the consultation itself a
-minute after that, as it resumes an overloaded model ([below](#overloaded-models)), sending
-`continue` in the same session: Claude reports the window in its stream, Codex over its
-app-server, and agy in its error's `Resets in 1h40m53s`, counted from when agy wrote it. A pending
-resume may be hours away; `cancel` stops it, so you can ask with another account instead. A Codex
-turn run with `codex exec` is not resumed: its window is read from its session rollout only after
-the turn has settled.
+When Claude or agy said, with the refusal, when the exhausted window reopens, agentmux resumes the
+consultation itself a minute after that, as it resumes an overloaded model
+([below](#overloaded-models)), sending `continue` in the same session: Claude reports the window
+in its stream, and agy in its error's `Resets in 1h40m53s`, counted from when agy wrote it. A
+pending resume may be hours away; `cancel` stops it, so you can ask with another account instead.
+A rate-limited Codex turn is not resumed: Codex reports its windows apart from the refusal, so
+none of them says which one refused it.
 
 `agentmux quota` asks the same question at any time. It costs nothing and spends no tokens: Claude
 answers from the cache it keeps itself, refreshed with its own free `/usage`; Codex answers over
