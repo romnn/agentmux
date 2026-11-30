@@ -15,6 +15,8 @@
   `status` and `list`, instead of `nothing reported yet` until the turn ends.
 - **A rate-limited turn reports the accounts' figures probed when it failed,** not those an
   earlier rate-limited turn of the same consultation cached.
+- **A settled turn keeps the transcript and outcome it was committed with when a later release
+  reads it,** so `wait`, `tail` cursors and `status` agree after an upgrade.
 
 ## v0.3.0
 

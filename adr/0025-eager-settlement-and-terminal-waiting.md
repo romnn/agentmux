@@ -80,6 +80,9 @@ section of `transcript.md`, and everything before `transcript_end` is final. A r
 (`SettledTurn`) refuses another version, a running outcome, a reversed range, or a capture or
 recovered reply shorter than it commits. Every read of a turn checks its marker before folding
 from it; the transcript, a cache a fold writes again, is checked where a page of it is read.
+That a fold writes a settled turn's section again is superseded by
+[0046](0046-a-settled-turn-is-final-across-releases.md): the published bytes through the newest
+marker are kept, and the marker's outcome is the turn's.
 
 **Waits are pinned and terminal-only.** A wait chooses its turn once, by one-based number or as
 the newest turn at the start, and never moves to a follow-up begun meanwhile. It polls the marker

@@ -23,28 +23,23 @@ impl RunStore {
     ///   reads past a turn's settlement, which [`super::settle`] documents and enforces.
     ///
     /// Adding a mutable field to the header would silently invalidate every outstanding cursor.
-    pub(super) fn render(meta: &Meta, state: &RunState) -> Rendered {
-        use std::fmt::Write as _;
-        let mut text = String::new();
-        let _ = write!(
-            text,
-            "# Consultation {}\n\n\
-             - delegate: {}\n\
-             - working directory: `{}`\n\
-             - started: {}\n",
-            meta.run_id,
-            describe_delegate(&meta.delegate, meta.rewritten_from.as_ref()),
-            meta.cwd.display(),
-            meta.created_at.to_rfc3339(),
-        );
-        // Written only when there is one, so a transcript rendered before it existed renders
-        // byte for byte as it did.
-        if let Some(continues) = &meta.continues {
-            let _ = writeln!(text, "- continues: {continues}");
-        }
+    ///
+    /// `kept`, the published transcript through the newest committed turn, is taken as it is and
+    /// only the turns after that one are rendered: a later release may render a committed turn
+    /// differently, and its bytes are read by the offsets its marker holds.
+    pub(super) fn render(meta: &Meta, state: &RunState, kept: Option<KeptPrefix>) -> Rendered {
+        let (mut text, through) = match kept {
+            Some(KeptPrefix { through, text }) => (text, Some(through)),
+            None => (header(meta), None),
+        };
         let offset = |text: &str| u64::try_from(text.len()).unwrap_or(u64::MAX);
         let mut spans = Vec::with_capacity(state.transcript.turns.len());
-        for turn in &state.transcript.turns {
+        for turn in state
+            .transcript
+            .turns
+            .iter()
+            .filter(|turn| through.is_none_or(|through| turn.index > through))
+        {
             let start = offset(&text);
             text.push_str(&render_turn(turn));
             spans.push(TurnSpan {
@@ -57,11 +52,43 @@ impl RunStore {
     }
 }
 
+/// The transcript's header, built only from values fixed when the consultation was created.
+fn header(meta: &Meta) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    let _ = write!(
+        text,
+        "# Consultation {}\n\n\
+         - delegate: {}\n\
+         - working directory: `{}`\n\
+         - started: {}\n",
+        meta.run_id,
+        describe_delegate(&meta.delegate, meta.rewritten_from.as_ref()),
+        meta.cwd.display(),
+        meta.created_at.to_rfc3339(),
+    );
+    // Written only when there is one, so a transcript rendered before it existed renders byte for
+    // byte as it did.
+    if let Some(continues) = &meta.continues {
+        let _ = writeln!(text, "- continues: {continues}");
+    }
+    text
+}
+
 /// A rendered consultation, with where each turn's section lies in it.
 #[derive(Debug)]
 pub(super) struct Rendered {
     pub(super) text: String,
     pub(super) spans: Vec<TurnSpan>,
+}
+
+/// The published transcript through the end of the newest committed turn, which every later
+/// render starts from.
+#[derive(Debug)]
+pub(super) struct KeptPrefix {
+    /// The newest committed turn's index.
+    pub(super) through: u32,
+    pub(super) text: String,
 }
 
 /// Where one turn's section lies in a rendered consultation, in bytes.
@@ -114,7 +141,8 @@ impl LockedRun<'_> {
     /// marker.
     pub(super) fn fold_and_publish(&self, meta: &Meta) -> Result<Published, RunError> {
         let state = self.fold_run(meta)?;
-        let rendered = RunStore::render(meta, &state);
+        let kept = self.kept_prefix(&state)?;
+        let rendered = RunStore::render(meta, &state, kept);
         self.publish_transcript(&rendered.text)?;
         for span in &rendered.spans {
             let (Some(Finality::Ready(frozen)), Some(turn)) = (
@@ -155,6 +183,47 @@ impl LockedRun<'_> {
             tracing::debug!(run_id = %self.run_id, turn = span.index, "turn settled");
         }
         Ok(Published { state, rendered })
+    }
+}
+
+impl LockedRun<'_> {
+    /// The published transcript through the newest committed turn's end, or `None` when no turn
+    /// is committed or the transcript no longer holds those bytes whole, deleted or cut short by
+    /// hand, and is rendered again from the start.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RunError::Io`] when a transcript that exists cannot be read, rather than
+    /// replacing bytes it could not check.
+    fn kept_prefix(&self, state: &RunState) -> Result<Option<KeptPrefix>, RunError> {
+        let Some((through, end)) =
+            state
+                .finality
+                .iter()
+                .rev()
+                .find_map(|(index, finality)| match finality {
+                    Finality::Committed { transcript_end } => Some((*index, *transcript_end)),
+                    Finality::Ready(_) | Finality::Open | Finality::UncertainStart => None,
+                })
+        else {
+            return Ok(None);
+        };
+        let path = self.store.transcript_path(&self.run_id);
+        let mut published = match std::fs::read(&path) {
+            Ok(published) => published,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(RunError::io("reading the published transcript")(error)),
+        };
+        let Ok(end) = usize::try_from(end) else {
+            return Ok(None);
+        };
+        if published.len() < end {
+            return Ok(None);
+        }
+        published.truncate(end);
+        Ok(String::from_utf8(published)
+            .ok()
+            .map(|text| KeptPrefix { through, text }))
     }
 }
 

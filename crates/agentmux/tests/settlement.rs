@@ -168,6 +168,65 @@ fn a_settlement_is_committed_once_and_rewritten_the_same() -> Result<()> {
     Ok(())
 }
 
+/// A settled turn keeps what its marker committed, its bytes and its outcome, when a later release
+/// would fold or render it differently, and the next turn's section starts where it ended.
+#[gtest]
+fn a_settled_turn_keeps_what_an_earlier_release_committed() -> Result<()> {
+    let harness = harness([
+        Script::completed(fixtures::CODEX_HAPPY),
+        Script::completed(fixtures::CODEX_HAPPY),
+    ])?;
+    let started = harness.store.start(&request("first")?)?;
+    harness.store.finalize_turn(&started.run_id, 1)?.or_fail()?;
+
+    // What an earlier release published and committed for the same frozen capture.
+    let earlier = harness.transcript(&started.run_id)?.replace(
+        "_Turn 1 completed",
+        "_Turn 1 finished, as an earlier release put it",
+    );
+    let transcript_path = harness
+        .store
+        .root()
+        .join("runs")
+        .join(started.run_id.as_str())
+        .join("transcript.md");
+    std::fs::write(&transcript_path, &earlier).or_fail()?;
+    let marker = harness.turn_dir(&started.run_id, 1).join("settled.json");
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&marker).or_fail()?).or_fail()?;
+    record["transcript_end"] = serde_json::json!(earlier.len());
+    record["outcome"] = serde_json::json!({
+        "state": "failed", "kind": "unclassified", "detail": "as an earlier release classified it",
+    });
+    std::fs::write(&marker, serde_json::to_vec(&record).or_fail()?).or_fail()?;
+
+    let status = harness.store.status(&started.run_id)?;
+    assert_that!(
+        status.outcome,
+        matches_pattern!(Outcome::Failed {
+            detail: eq("as an earlier release classified it"),
+            ..
+        })
+    );
+    assert_that!(harness.transcript(&started.run_id)?, eq(&earlier));
+    let (_, page) = harness.store.view(&started.run_id, 0, usize::MAX)?;
+    assert_that!(page.text, eq(&earlier));
+
+    harness.store.follow_up(&started.run_id, "second")?;
+    let second = harness.store.finalize_turn(&started.run_id, 2)?.or_fail()?;
+    let transcript = harness.transcript(&started.run_id)?;
+    assert_that!(transcript, starts_with(earlier.as_str()));
+    assert_that!(
+        second.transcript_start(),
+        eq(u64::try_from(earlier.len()).or_fail()?)
+    );
+    assert_that!(
+        transcript.get(usize::try_from(second.transcript_start()).or_fail()?..),
+        some(starts_with("\n## Turn 2"))
+    );
+    Ok(())
+}
+
 /// A delegate that left without a terminal event settles on its exit record, as an older store's
 /// turn does the first time it is read.
 #[gtest]

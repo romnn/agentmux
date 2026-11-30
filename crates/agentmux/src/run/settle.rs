@@ -98,7 +98,10 @@ pub(super) struct FoldedTurn {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Finality {
     /// Its marker is on disk, and the fold read only what the marker froze.
-    Committed,
+    Committed {
+        /// Where the marker says the turn's section ends in the published transcript.
+        transcript_end: u64,
+    },
     /// Its outcome and everything its render reads are final, so the marker can be written.
     Ready(Frozen),
     /// It is still running, or it ended while its delegate may still write what it renders.
@@ -375,7 +378,10 @@ impl NewestTurn {
             settled_by: folded.settled_by,
             launch_mode: folded.launch_mode,
             input: folded.input,
-            settled: matches!(folded.finality, Finality::Committed | Finality::Ready(_)),
+            settled: matches!(
+                folded.finality,
+                Finality::Committed { .. } | Finality::Ready(_)
+            ),
             delegate_gone: folded.delegate_gone,
             delegate: files.launch.as_ref().map(|record| record.launched),
             supervisor: files.supervisor.as_ref().map(|record| record.launched),
@@ -480,18 +486,15 @@ impl LockedRun<'_> {
         // its capture folds, which session it asked to resume, and whether the child was ever
         // going to be able to save its own.
         let invocation = read_json::<InvocationRecord>(&dir.invocation())?.unwrap_or_default();
-        // A settled turn's capture is read only up to the length its records froze: the
-        // marker's, which agrees with an exit record's wherever both exist.
-        let frozen_len = files
-            .settled
-            .as_ref()
-            .map(|settled| settled.events_len)
-            .or_else(|| files.exit.as_ref().map(ExitRecord::events_len));
-        let (events, mut folded_len) = read_complete_records(&dir.events(), frozen_len)?;
+        let (events, mut folded_len) = read_complete_records(&dir.events(), files.frozen_len())?;
         let input = stream_input(dir, invocation.launch_mode, files.supervisor.as_ref())?;
         let fold_events =
             |events: &str| fold_events(vendor, files.index, &question, events, input.as_ref());
         let mut fold = fold_events(&events);
+        // The marker owns the outcome it committed, so the turn is never settled again (ADR 0046).
+        if let Some(settled) = &files.settled {
+            fold.turn.outcome = settled.outcome.clone();
+        }
 
         // Reaping goes through the handle this process retained, whatever the turn's state: it
         // costs a lookup, cannot mistake another process for the child, and is what keeps a
@@ -547,8 +550,10 @@ impl LockedRun<'_> {
             steers_taken,
             unfinished,
         } = fold;
-        let settled_by =
-            RunStore::settle_outcome(&mut turn, dir, record.as_ref(), last_result, vendor);
+        let settled_by = match &files.settled {
+            Some(settled) => Some(settled.settled_by),
+            None => RunStore::settle_outcome(&mut turn, dir, record.as_ref(), last_result, vendor),
+        };
         keep_unfinished(&mut turn, unfinished);
 
         note_launch_record(&mut turn, &invocation, &meta.delegate);
@@ -620,7 +625,9 @@ impl LockedRun<'_> {
     ) -> Result<Finality, RunError> {
         if let Some(settled) = files.settled.as_ref() {
             turn.recovered = read_recovered(&files.dir, settled.recovered_bytes)?;
-            return Ok(Finality::Committed);
+            return Ok(Finality::Committed {
+                transcript_end: settled.transcript_end,
+            });
         }
         let final_inputs = turn.outcome.is_terminal() && (inputs.recorded || inputs.delegate_gone);
         self.recover_from_last_message(files, turn, final_inputs)?;
@@ -878,7 +885,7 @@ impl LockedRun<'_> {
                 turn: turn_index.saturating_add(1),
                 dir: self.store.turn_dir(run_id, turn_index).root,
             }),
-            Some(Finality::Committed | Finality::Ready(_) | Finality::Open) => {
+            Some(Finality::Committed { .. } | Finality::Ready(_) | Finality::Open) => {
                 self.store.read_settled(run_id, turn_index)
             }
         }
