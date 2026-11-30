@@ -1023,28 +1023,28 @@ impl Config {
         Ok(self)
     }
 
+    /// The machine file [`CONFIG_PATH_ENV`] names, which is the only one read when it is set.
+    ///
+    /// An exported-but-empty variable means unset, as it does for the state directory: a shell
+    /// that exports it unconditionally would otherwise make every command fail on a path of "".
+    fn explicit_machine_file(host_env: &BTreeMap<String, String>) -> Option<PathBuf> {
+        host_env
+            .get(CONFIG_PATH_ENV)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    }
+
     /// Every path a machine file is read from: the one [`CONFIG_PATH_ENV`] names, or else each of
     /// [`Self::machine_paths`], since a file created at any of them would be read.
     #[must_use]
     pub(crate) fn machine_file_locations(host_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
-        match host_env
-            .get(CONFIG_PATH_ENV)
-            .filter(|value| !value.is_empty())
-        {
-            Some(explicit) => vec![PathBuf::from(explicit)],
-            None => Self::machine_paths(host_env),
-        }
+        Self::explicit_machine_file(host_env)
+            .map_or_else(|| Self::machine_paths(host_env), |path| vec![path])
     }
 
     /// Read the machine file: the explicit one, or the first found at [`Self::machine_paths`].
     fn read_machine(host_env: &BTreeMap<String, String>) -> Result<Self, ConfigError> {
-        // An exported-but-empty variable means unset, as it does for the state directory: a shell
-        // that exports it unconditionally would otherwise make every command fail on a path of "".
-        if let Some(explicit) = host_env
-            .get(CONFIG_PATH_ENV)
-            .filter(|value| !value.is_empty())
-        {
-            let path = PathBuf::from(explicit);
+        if let Some(path) = Self::explicit_machine_file(host_env) {
             if !path.is_absolute() {
                 return Err(ConfigError::RelativeExplicit { path });
             }
