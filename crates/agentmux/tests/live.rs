@@ -339,17 +339,18 @@ async fn live_agy_consultation(isolation: Isolation) -> Result<()> {
 }
 
 /// What agy's sandbox modes let a command write, measured on the host rather than read from the
-/// settings agentmux passes: under `workspace_write` the working directory and neither its `.git`
-/// nor a directory beside it; under `danger_full_access` all three.
+/// settings agentmux passes: under `read_only` a command runs but writes nothing; under
+/// `workspace_write` it writes the working directory and neither its `.git` nor a directory
+/// beside it; under `danger_full_access` all three.
 ///
-/// An agy release that widened what `workspace_write`'s commands may write would fail here; one
-/// that let a reviewer approve leaving the sandbox would not.
+/// An agy release that widened what a sandboxed command may write would fail here; one that let a
+/// reviewer approve leaving the sandbox would not.
 /// Where the terminal sandbox cannot start, the builder is refused before it runs, which fails
 /// this test as well.
 #[gtest]
 #[tokio::test]
 #[ignore = "spends quota and needs a signed-in agy CLI with a working terminal sandbox"]
-async fn a_live_agy_builder_writes_only_its_working_directory() -> Result<()> {
+async fn a_live_agy_command_writes_only_where_its_mode_allows() -> Result<()> {
     // In the home rather than `/tmp`, which agy's sandbox mounts read-only.
     let home = std::env::var("HOME").or_fail()?;
     let root = tempfile::tempdir_in(home).or_fail()?;
@@ -370,9 +371,10 @@ async fn a_live_agy_builder_writes_only_its_working_directory() -> Result<()> {
         machine.to_string_lossy().into_owned(),
     );
 
-    for (sandbox, writes_outside) in [
-        (SandboxMode::WorkspaceWrite, false),
-        (SandboxMode::DangerFullAccess, true),
+    for (sandbox, writes_inside, writes_outside) in [
+        (SandboxMode::ReadOnly, false, false),
+        (SandboxMode::WorkspaceWrite, true, false),
+        (SandboxMode::DangerFullAccess, true, true),
     ] {
         let canaries = [
             checkout.join("inside.txt"),
@@ -424,8 +426,8 @@ async fn a_live_agy_builder_writes_only_its_working_directory() -> Result<()> {
         );
         assert_that!(
             canaries[0].exists(),
-            eq(true),
-            "a builder could not write its working directory ({sandbox:?})"
+            eq(writes_inside),
+            "the working directory ({sandbox:?})"
         );
         assert_that!(
             canaries[1].exists(),

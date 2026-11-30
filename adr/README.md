@@ -92,6 +92,8 @@ A new decision gets a record with the next number.
   terminal sandbox, where the owner allows it.
 - [0043](0043-agy-reads-the-whole-disk.md): An agy delegate reads the whole disk, and a turn that
   only worked can be continued.
+- [0044](0044-agy-reviewers-run-commands-read-only.md): A read-only agy delegate runs commands in
+  its read-only sandbox.
 
 ## Run lifecycle and transcripts
 

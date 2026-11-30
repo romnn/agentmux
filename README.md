@@ -687,9 +687,12 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   rules for MCP calls, browser actions and downloads, which win over any rule allowing them, and
   `useG1Credits: false`, so a model whose quota is used up stops rather than spending AI credits.
   Every mode allows reading any file on the disk, as a Codex delegate can, because headless agy
-  ends its turn on any call it denies. `read_only`, the default, also denies every command and file
-  write, and fetching a URL asks, which headless agy denies. The two modes that write are asked for with
-  `sandbox`, within `[agy.limits] max_sandbox`, which is `workspace_write` unless set:
+  ends its turn on any call it denies. `read_only`, the default, runs commands in agy's terminal
+  sandbox, which mounts every directory read-only, so a reviewer can run `git diff` or `rg`, and a
+  command that writes fails without ending the turn; the sandbox does not cut the network. agy's
+  own file writes are denied, and fetching a URL with its own tool asks, which headless agy denies.
+  The two modes that write are asked for with `sandbox`, within `[agy.limits] max_sandbox`, which
+  is `workspace_write` unless set:
   - `workspace_write` runs commands in agy's terminal sandbox (`--sandbox`, `accept-edits`,
     `proceed-in-sandbox`), and a command asking to leave the sandbox is refused. agy documents
     its own temporary and build-cache directories as writable there too; probed on Linux, the

@@ -157,7 +157,7 @@ fn agy_args(
         args.push("--effort".to_owned());
         args.push(effort.as_str().to_owned());
     }
-    if sandbox == SandboxMode::WorkspaceWrite {
+    if sandbox != SandboxMode::DangerFullAccess {
         args.push("--sandbox".to_owned());
     }
     args.push("--settings".to_owned());
@@ -180,27 +180,30 @@ const READ_ANYWHERE: &str = "read_file(*)";
 /// and denies [`AGY_ALWAYS_DENIED`].
 /// A deny rule wins over any rule allowing the same call.
 ///
-/// - [`SandboxMode::ReadOnly`]: `agentMode: ""`, agy's default execution mode, which headless agy
-///   otherwise replaces with `auto` where its terminal sandbox is available; `toolPermission:
-///   "request-review"`, which sends every call that needs approval to a review headless agy
-///   denies; and deny rules for every command and file write.
-/// - [`SandboxMode::WorkspaceWrite`]: `agentMode: "accept-edits"`, under which agy's terminal
-///   sandbox mounts the working directory writable, and `toolPermission: "proceed-in-sandbox"`,
-///   which runs commands in that sandbox and asks, so denies, before one leaves it.
+/// - [`SandboxMode::ReadOnly`]: `agentMode: ""`, agy's default execution mode, under which agy's
+///   terminal sandbox mounts everything read-only, the working directory too, and
+///   `toolPermission: "proceed-in-sandbox"`, which runs every command in that sandbox and asks, so
+///   denies, before one leaves it; native file writes are denied. A command that writes fails
+///   there rather than being denied, so the turn goes on, as a Codex reviewer's does.
+/// - [`SandboxMode::WorkspaceWrite`]: `agentMode: "accept-edits"`, under which the sandbox mounts
+///   the working directory writable, also with `proceed-in-sandbox`.
 ///   `auto` mounts it writable too, but lets a reviewing model approve leaving the sandbox.
 /// - [`SandboxMode::DangerFullAccess`]: `agentMode: ""` and `toolPermission: "request-review"`
 ///   with every command allowed, and `enableTerminalSandbox: false`, without which a user's
 ///   saved setting would still run commands in a sandbox that mounts the working directory
 ///   read-only.
 ///
+/// The two sandboxed modes set `enableTerminalSandbox: true`, beside `--sandbox`, so a user's
+/// saved setting cannot switch it off. Where the sandbox cannot start, `proceed-in-sandbox`
+/// refuses every command, as a read-only delegate's commands were once denied; a builder is
+/// refused before it starts instead (`RunError::AgySandboxUnavailable`).
 /// Both write modes allow native file writes inside the working directory and deny them in its
-/// `.git`. `workspace_write` sets `allowNonWorkspaceAccess: false`, which keeps agy's own file
-/// tools from writing outside it whatever the user's settings say; `danger_full_access` sets it
-/// `true`, as that mode lifts every limit.
+/// `.git`. `allowNonWorkspaceAccess` is `false` but under `danger_full_access`, which lifts every
+/// limit, so the user's settings cannot let agy's own file tools write outside it.
 ///
 /// `--settings` replaces the user's whole `permissions` object rather than merging its lists, so
 /// the user's own `deny` and `ask` rules are carried over beside these, their relative file paths
-/// made absolute in the write modes ([`absolute_rule`]).
+/// made absolute ([`absolute_rule`]), which the sandbox needs.
 /// Their `allow` rules are not, since those only widen what a delegate may do.
 /// Every mode allows reading any file (`read_file(*)`), as a Codex delegate reads the whole disk:
 /// headless agy ends its turn on a call it denies, so a read refused outside the working directory
@@ -211,58 +214,53 @@ fn agy_settings(
     plan: &TurnPlan<'_>,
     user_rules: &AgyPermissionRules,
 ) -> Result<String, DelegateError> {
-    let user_deny = user_rules.deny.iter().cloned();
-    let settings = if sandbox == SandboxMode::ReadOnly {
-        let deny: Vec<String> = ["command(*)", "write_file(*)"]
-            .into_iter()
-            .chain(AGY_ALWAYS_DENIED)
-            .map(str::to_owned)
-            .chain(user_deny)
-            .collect();
-        serde_json::json!({
-            "agentMode": "",
-            "toolPermission": "request-review",
-            "permissions": {"allow": [READ_ANYWHERE], "deny": deny, "ask": user_rules.ask},
-            "useG1Credits": false,
-        })
-    } else {
-        let cwd = rule_path(plan.cwd)?;
-        let mut allow = vec![READ_ANYWHERE.to_owned(), format!("write_file({cwd}/)")];
-        let (agent_mode, tool_permission) = if sandbox == SandboxMode::WorkspaceWrite {
-            ("accept-edits", "proceed-in-sandbox")
-        } else {
-            allow.push("command(*)".to_owned());
-            ("", "request-review")
-        };
-        let deny: Vec<String> = AGY_ALWAYS_DENIED
-            .into_iter()
-            .map(str::to_owned)
-            .chain([format!("write_file({cwd}/.git/)")])
-            .chain(
-                user_rules
-                    .deny
-                    .iter()
-                    .filter_map(|rule| absolute_rule(rule, cwd)),
-            )
-            .collect();
-        let ask: Vec<String> = user_rules
-            .ask
-            .iter()
-            .filter_map(|rule| absolute_rule(rule, cwd))
-            .collect();
-        let mut settings = serde_json::json!({
-            "agentMode": agent_mode,
-            "toolPermission": tool_permission,
-            "allowNonWorkspaceAccess": sandbox == SandboxMode::DangerFullAccess,
-            "permissions": {"allow": allow, "deny": deny, "ask": ask},
-            "useG1Credits": false,
-        });
-        if let (SandboxMode::DangerFullAccess, Some(settings)) = (sandbox, settings.as_object_mut())
-        {
-            settings.insert("enableTerminalSandbox".to_owned(), false.into());
-        }
-        settings
+    let cwd = rule_path(plan.cwd)?;
+    let write_cwd = format!("write_file({cwd}/)");
+    let git = format!("write_file({cwd}/.git/)");
+    let (agent_mode, tool_permission, allow, denied) = match sandbox {
+        SandboxMode::ReadOnly => (
+            "",
+            "proceed-in-sandbox",
+            vec![READ_ANYWHERE.to_owned(), "command(*)".to_owned()],
+            "write_file(*)".to_owned(),
+        ),
+        SandboxMode::WorkspaceWrite => (
+            "accept-edits",
+            "proceed-in-sandbox",
+            vec![READ_ANYWHERE.to_owned(), write_cwd],
+            git,
+        ),
+        SandboxMode::DangerFullAccess => (
+            "",
+            "request-review",
+            vec![READ_ANYWHERE.to_owned(), write_cwd, "command(*)".to_owned()],
+            git,
+        ),
     };
+    let deny: Vec<String> = AGY_ALWAYS_DENIED
+        .into_iter()
+        .map(str::to_owned)
+        .chain([denied])
+        .chain(
+            user_rules
+                .deny
+                .iter()
+                .filter_map(|rule| absolute_rule(rule, cwd)),
+        )
+        .collect();
+    let ask: Vec<String> = user_rules
+        .ask
+        .iter()
+        .filter_map(|rule| absolute_rule(rule, cwd))
+        .collect();
+    let settings = serde_json::json!({
+        "agentMode": agent_mode,
+        "toolPermission": tool_permission,
+        "enableTerminalSandbox": sandbox != SandboxMode::DangerFullAccess,
+        "allowNonWorkspaceAccess": sandbox == SandboxMode::DangerFullAccess,
+        "permissions": {"allow": allow, "deny": deny, "ask": ask},
+        "useG1Credits": false,
+    });
     Ok(settings.to_string())
 }
 
