@@ -5,6 +5,9 @@
 - **A consultation records its working directory with its symlinks resolved, and an automatic
   resume is checked as a follow-up is,** so re-pointing a link cannot move a delegate that may
   write onto agentmux's own policy or state.
+- **An agy `workspace_write` delegate can run commands again when your agy settings hold relative
+  file rules,** such as `write_file(.git/)`; they are made absolute below the working directory,
+  since agy's terminal sandbox refused to start with them.
 
 ## v0.2.0
 

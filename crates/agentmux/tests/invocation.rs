@@ -1988,8 +1988,13 @@ const PERMISSIVE_AGY_SETTINGS: &str = r#"{
     "useG1Credits": true,
     "permissions": {
         "allow": ["command(echo)", "write_file(*)"],
-        "deny": ["read_file(/work/project/barred.txt)"],
-        "ask": ["read_url(*)"]
+        "deny": [
+            "read_file(/work/project/barred.txt)",
+            "write_file(secrets/)",
+            "write_file(../project/keys/)",
+            "write_file(../outside/)"
+        ],
+        "ask": ["read_url(*)", "write_file(./target/)", "read_file(file:///etc/hosts)"]
     }
 }"#;
 
@@ -2008,8 +2013,17 @@ fn an_inheriting_agy_launch_keeps_the_users_deny_and_ask_rules_and_nothing_wider
     assert_that!(
         agy_settings(invocation.args())?,
         eq(&pinned_agy_settings(
-            &["read_file(/work/project/barred.txt)"],
-            &["read_url(*)"]
+            &[
+                "read_file(/work/project/barred.txt)",
+                "write_file(secrets/)",
+                "write_file(../project/keys/)",
+                "write_file(../outside/)",
+            ],
+            &[
+                "read_url(*)",
+                "write_file(./target/)",
+                "read_file(file:///etc/hosts)",
+            ]
         ))
     );
     // It runs in the user's own home.
@@ -2095,8 +2109,16 @@ fn an_agy_delegate_that_may_build_writes_only_its_working_directory() -> Result<
                     "download_url(*)",
                     format!("write_file({workspace}/.git/)"),
                     "read_file(/work/project/barred.txt)",
+                    // Relative, it would stop agy's sandbox from starting; one that leaves the
+                    // workspace matches nothing there, so it is dropped.
+                    format!("write_file({workspace}/secrets/)"),
+                    format!("write_file({workspace}/keys/)"),
                 ],
-                "ask": ["read_url(*)"],
+                "ask": [
+                    "read_url(*)",
+                    format!("write_file({workspace}/target/)"),
+                    "read_file(file:///etc/hosts)",
+                ],
             },
             "useG1Credits": false,
         }))

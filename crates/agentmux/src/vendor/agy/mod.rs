@@ -5,7 +5,7 @@ pub mod fold;
 pub mod quota;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -203,7 +203,8 @@ const AGY_ALWAYS_DENIED: [&str; 3] = ["mcp(*)", "execute_url(*)", "download_url(
 /// user's settings cannot open the rest of the disk to agy's own file tools.
 ///
 /// `--settings` replaces the user's whole `permissions` object rather than merging its lists, so
-/// the user's own `deny` and `ask` rules are carried over beside these.
+/// the user's own `deny` and `ask` rules are carried over beside these, their relative file paths
+/// made absolute in the write modes ([`absolute_rule`]).
 /// Their `allow` rules are not, since those only widen what a delegate may do.
 /// A read-only delegate reads files and fetches URLs at agy's own defaults: a read is allowed, and
 /// a fetch asks, which headless agy denies.
@@ -242,13 +243,23 @@ fn agy_settings(
             .into_iter()
             .map(str::to_owned)
             .chain([format!("write_file({cwd}/.git/)")])
-            .chain(user_deny)
+            .chain(
+                user_rules
+                    .deny
+                    .iter()
+                    .filter_map(|rule| absolute_rule(rule, cwd)),
+            )
+            .collect();
+        let ask: Vec<String> = user_rules
+            .ask
+            .iter()
+            .filter_map(|rule| absolute_rule(rule, cwd))
             .collect();
         let mut settings = serde_json::json!({
             "agentMode": agent_mode,
             "toolPermission": tool_permission,
             "allowNonWorkspaceAccess": false,
-            "permissions": {"allow": allow, "deny": deny, "ask": user_rules.ask},
+            "permissions": {"allow": allow, "deny": deny, "ask": ask},
             "useG1Credits": false,
         });
         if let (SandboxMode::DangerFullAccess, Some(settings)) = (sandbox, settings.as_object_mut())
@@ -258,6 +269,52 @@ fn agy_settings(
         settings
     };
     Ok(settings.to_string())
+}
+
+/// `rule` with a relative `read_file` or `write_file` path made absolute below `cwd`, or `None`
+/// for one that resolves outside `cwd`.
+///
+/// agy's terminal sandbox refuses to build its profile from a path that is not absolute ("non-absolute
+/// file path"), which leaves every command unable to run; elsewhere agy resolves a relative one
+/// against a workspace root, and a delegate that may write has `cwd` as its only one, so the
+/// meaning is kept. One that resolves outside the root matches nothing there, so dropping it keeps
+/// that meaning too.
+/// An absolute path, a `file://` URI, which agy decodes by rules of its own, and `*` are kept as
+/// written; agy's rules spell paths with `/`, so one starting with it is absolute on Windows too.
+fn absolute_rule(rule: &str, cwd: &str) -> Option<String> {
+    let target = ["read_file(", "write_file("]
+        .into_iter()
+        .find_map(|action| Some((action, rule.strip_prefix(action)?.strip_suffix(')')?)));
+    let Some((action, path)) = target.filter(|&(_, path)| {
+        path != "*"
+            && !path.starts_with("file://")
+            && !path.starts_with('/')
+            && !Path::new(path).is_absolute()
+    }) else {
+        return Some(rule.to_owned());
+    };
+    let mut resolved = PathBuf::new();
+    for component in Path::new(cwd).join(path).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            other => resolved.push(other),
+        }
+    }
+    let rest: Vec<_> = resolved
+        .strip_prefix(cwd)
+        .ok()?
+        .iter()
+        .map(|part| part.to_string_lossy())
+        .collect();
+    let directory = if path.ends_with('/') && !rest.is_empty() {
+        "/"
+    } else {
+        ""
+    };
+    Some(format!("{action}{cwd}/{}{directory})", rest.join("/")))
 }
 
 /// `path` as an agy permission rule names it, without a trailing `/`.
