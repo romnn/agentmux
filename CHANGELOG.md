@@ -8,6 +8,8 @@
 - **`agentmux quota` reports agy's windows on macOS, instead of timing out,** because the probe
   now runs agy in your own home, where macOS keeps its login; an agy that is not signed in is
   reported as such.
+- **An agy turn that ran out of its usage window fails as `rate limited`, not as an unclassified
+  error,** so the failure reports agy's windows and when the exhausted one reopens.
 
 ## v0.3.0
 

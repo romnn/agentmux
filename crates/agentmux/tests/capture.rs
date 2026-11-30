@@ -1455,6 +1455,36 @@ fn an_unknown_agy_model_is_model_unavailable() {
     assert_that!(session, none());
 }
 
+/// An exhausted agy usage window is a rate limit, so the failure reports the account's windows and
+/// when they reset.
+#[gtest]
+fn an_exhausted_agy_window_is_rate_limited() {
+    // agy 1.5.20's words for an exhausted Gemini window, as issue #91 quotes them: the short
+    // text, and the structured line agy prints on stderr.
+    for error in [
+        "Individual quota reached. Please upgrade your subscription to increase your limits. \
+         Resets in 2h53m53s.",
+        r#"AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h53m53s.","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http"}"#,
+    ] {
+        let stream = format!(
+            "{}\n",
+            serde_json::json!({"event": "result", "result": {
+                "conversation_id": "c1", "status": "ERROR", "response": "", "error": error,
+            }})
+        );
+        let Fold { turn, .. } = stream::fold(Vendor::Agy, 0, "q", &stream);
+
+        assert_that!(
+            turn.outcome,
+            eq(&Outcome::Failed {
+                kind: FailureKind::RateLimited,
+                detail: error.to_owned(),
+            }),
+            "{error}"
+        );
+    }
+}
+
 /// Every other agy error stays unclassified, an overload included: a classified overload would
 /// have agentmux resume the consultation at a cost, on a guess at agy's wording.
 #[gtest]

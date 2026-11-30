@@ -18,10 +18,10 @@
 //!   Either way the run exits 0, so a turn that then gave no answer is failed here.
 //! - **An `error_message` step with no payload is routine.**
 //!   agy writes them in healthy runs, so they mean nothing on their own.
-//! - **Only an unknown model is classified.**
-//!   agy reports every failure as `result.error` prose, and only its model rejection has been
-//!   observed; anything else stays unclassified rather than guessed at, an overload included,
-//!   which agentmux would act on by itself.
+//! - **Only an unknown model and an exhausted window are classified.**
+//!   agy reports every failure as `result.error` prose, and only those two have been observed;
+//!   anything else stays unclassified rather than guessed at, an overload included, which
+//!   agentmux would act on by itself.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -187,10 +187,14 @@ fn unparsable_drift_label(value: &Value) -> String {
 
 /// Classify the error agy reported for a run that did not finish.
 ///
-/// Only its rejection of an unknown model has been observed, and that alone is classified.
+/// Only the failures that have been observed are classified: its rejection of an unknown model,
+/// and an exhausted usage window, which agy reports as `Individual quota reached`, with the
+/// `RESOURCE_EXHAUSTED` status of Google's API in its structured form.
 pub(crate) fn classify(error: &str) -> FailureKind {
     if error.contains("invalid model selection") {
         FailureKind::ModelUnavailable
+    } else if error.contains("RESOURCE_EXHAUSTED") || error.contains("Individual quota reached") {
+        FailureKind::RateLimited
     } else {
         FailureKind::Unclassified
     }
