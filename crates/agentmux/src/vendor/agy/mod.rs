@@ -243,12 +243,17 @@ fn agy_settings(
             .into_iter()
             .map(str::to_owned)
             .chain([format!("write_file({cwd}/.git/)")])
-            .chain(user_deny.map(|rule| absolute_rule(&rule, cwd)))
+            .chain(
+                user_rules
+                    .deny
+                    .iter()
+                    .filter_map(|rule| absolute_rule(rule, cwd)),
+            )
             .collect();
         let ask: Vec<String> = user_rules
             .ask
             .iter()
-            .map(|rule| absolute_rule(rule, cwd))
+            .filter_map(|rule| absolute_rule(rule, cwd))
             .collect();
         let mut settings = serde_json::json!({
             "agentMode": agent_mode,
@@ -266,23 +271,41 @@ fn agy_settings(
     Ok(settings.to_string())
 }
 
-/// `rule` with a relative `read_file` or `write_file` path made absolute below `cwd`.
+/// `rule` with a relative `read_file` or `write_file` path made absolute below `cwd`, or `None`
+/// for one that leaves `cwd`.
 ///
 /// agy's terminal sandbox refuses to build its profile from a relative path ("non-absolute file
 /// path"), which leaves every command unable to run; elsewhere agy reads one below a workspace
 /// root, and a delegate that may write has `cwd` as its only one, so the meaning is kept.
-fn absolute_rule(rule: &str, cwd: &str) -> String {
-    for action in ["read_file(", "write_file("] {
-        if let Some(path) = rule
-            .strip_prefix(action)
-            .and_then(|rest| rest.strip_suffix(')'))
-            && path != "*"
-            && !Path::new(path).is_absolute()
-        {
-            return format!("{action}{cwd}/{path})");
+/// A relative path that leaves the root matches nothing there, so dropping it keeps that meaning
+/// too. A path with a `:`, such as a `file://` URI, is kept as written.
+fn absolute_rule(rule: &str, cwd: &str) -> Option<String> {
+    let relative = ["read_file(", "write_file("]
+        .into_iter()
+        .find_map(|action| {
+            let path = rule.strip_prefix(action)?.strip_suffix(')')?;
+            (path != "*" && !path.contains(':') && !Path::new(path).is_absolute())
+                .then_some((action, path))
+        });
+    let Some((action, path)) = relative else {
+        return Some(rule.to_owned());
+    };
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
         }
     }
-    rule.to_owned()
+    let directory = if path.ends_with('/') && !parts.is_empty() {
+        "/"
+    } else {
+        ""
+    };
+    Some(format!("{action}{cwd}/{}{directory})", parts.join("/")))
 }
 
 /// `path` as an agy permission rule names it, without a trailing `/`.
