@@ -110,4 +110,3 @@ defines it.
   the consultation's private home and is pruned with it; only agentmux's own records are redacted.
 - A key an endpoint or a model deliberately encodes or splits, such as in base64 or across text
   deltas, is not found; redacting it would mean giving up a faithful capture of that output.
-- A keyed launch keeps none of opencode's own startup diagnostics.

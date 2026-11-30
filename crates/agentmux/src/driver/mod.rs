@@ -251,9 +251,8 @@ pub(crate) struct Server {
 
 /// Start `program` with `args` in `cwd` as the driver's server.
 ///
-/// Its stderr goes to the driver's own, which is the turn's `stderr.log`, with every occurrence
-/// of `redact` replaced, where that is a secret the server holds and may print, such as a
-/// provider's key in an error.
+/// Its stderr goes to the driver's own, which is the turn's `stderr.log`, unless `pipe_stderr`
+/// asks for a pipe, which [`copy_stderr_redacted`] reads.
 /// The environment is the driver's, which the launcher built; under a subscription it is
 /// scrubbed again here, because this is where the process that could spend money is made.
 /// `child_env` is set over it for the server alone, such as a password the driver made, which the
@@ -268,9 +267,8 @@ pub(crate) fn spawn_server(
     cwd: &Path,
     billing: Billing,
     child_env: &BTreeMap<String, String>,
-    redact: Option<&str>,
+    pipe_stderr: bool,
 ) -> std::io::Result<Server> {
-    let redact = redact.filter(|secret| !secret.is_empty());
     let mut env: BTreeMap<String, String> = crate::host_env();
     if billing == Billing::Subscription {
         scrub_billing_env(&mut env);
@@ -290,7 +288,7 @@ pub(crate) fn spawn_server(
             .envs(&env)
             .stdin(Stdio::from(input))
             .stdout(Stdio::piped())
-            .stderr(if redact.is_some() {
+            .stderr(if pipe_stderr {
                 Stdio::piped()
             } else {
                 Stdio::inherit()
@@ -298,28 +296,59 @@ pub(crate) fn spawn_server(
             .spawn()?;
         Ok(Server { child, to_server })
     };
-    let mut server = match spawn(program) {
+    match spawn(program) {
         // An npm-installed CLI on Windows is a `.cmd` shim, which `Command` does not find by its
         // bare name.
         #[cfg(windows)]
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            spawn(&format!("{program}.cmd")).map_err(|_| error)?
+            spawn(&format!("{program}.cmd")).map_err(|_| error)
         }
-        spawned => spawned?,
-    };
-    if let (Some(secret), Some(stderr)) = (redact, server.child.stderr.take()) {
-        let secret = secret.to_owned();
-        std::thread::spawn(move || copy_redacted(stderr, &secret, &mut std::io::stderr()));
+        spawned => spawned,
     }
-    Ok(server)
 }
+
+/// Copy the piped stderr of `child` to the driver's own, which is the turn's `stderr.log`, with
+/// every occurrence of `secret` replaced, on a thread [`drain_stderr`] lets finish once the
+/// server has gone.
+///
+/// For a secret the server holds and may print, such as a provider's key in an error.
+pub(crate) fn copy_stderr_redacted(
+    child: &mut Child,
+    secret: &str,
+) -> Option<std::thread::JoinHandle<()>> {
+    let stderr = child.stderr.take()?;
+    let secret = secret.to_owned();
+    Some(std::thread::spawn(move || {
+        copy_redacted(stderr, &secret, &mut std::io::stderr());
+    }))
+}
+
+/// Let the server's stderr copier write what the server said last, once the server has gone,
+/// waiting at most [`STDERR_DRAIN`].
+///
+/// Bounded, because a process the server left behind can hold the pipe open past it.
+pub(crate) fn drain_stderr(copier: Option<std::thread::JoinHandle<()>>) {
+    let Some(copier) = copier else {
+        return;
+    };
+    let deadline = std::time::Instant::now() + STDERR_DRAIN;
+    while !copier.is_finished() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if copier.is_finished() {
+        let _ = copier.join();
+    }
+}
+
+/// The longest [`drain_stderr`] waits for the server's last words.
+const STDERR_DRAIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Copy `from` to `to` line by line, with every occurrence of `secret` replaced by `[redacted]`,
 /// until `from` ends or `to` fails.
 ///
 /// A line is read whole before it is written, so a secret is never split across two writes; bytes
 /// that are not UTF-8 are written as replacement characters.
-pub(crate) fn copy_redacted(from: impl std::io::Read, secret: &str, to: &mut impl std::io::Write) {
+fn copy_redacted(from: impl std::io::Read, secret: &str, to: &mut impl std::io::Write) {
     use std::io::BufRead as _;
 
     let mut from = std::io::BufReader::new(from);
@@ -706,7 +735,7 @@ mod tests {
 
     use googletest::prelude::*;
 
-    use super::{confirm_launch, copy_redacted};
+    use super::{confirm_launch, copy_redacted, drain_stderr};
     use crate::launch::Launched;
     use crate::run::layout::TurnDir;
 
@@ -725,6 +754,27 @@ mod tests {
 
     /// A driver goes on only when its turn's launch record names it: a record naming another
     /// process, one that cannot be parsed, and one that never appears all stop it.
+    /// Draining waits for a copier still writing the server's last words, so they reach the
+    /// turn's stderr before the driver's own reason does.
+    #[gtest]
+    fn draining_waits_for_the_copier_to_finish() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let written = Arc::new(AtomicBool::new(false));
+        let copier = {
+            let written = Arc::clone(&written);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                written.store(true, Ordering::SeqCst);
+            })
+        };
+
+        drain_stderr(Some(copier));
+
+        assert_that!(written.load(Ordering::SeqCst), eq(true));
+    }
+
     /// A server's stderr keeps every line, with the secret replaced wherever it appears, however
     /// often, and a last line without a newline still arrives.
     #[gtest]

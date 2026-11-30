@@ -14,12 +14,14 @@ then left only agentmux's own diagnostics, which say that the turn failed but no
 ## Decision
 
 **The driver keeps a keyed launch's stderr, with every occurrence of the key replaced by
-`[redacted]`.** `driver::spawn_server` (`crates/agentmux/src/driver/mod.rs`) takes the secret to
-redact. With one, it pipes the server's stderr through a thread (`copy_redacted`) that reads it a
-line at a time and writes each line to the driver's own stderr with the key replaced. A line is
-read whole before it is written, so a key is never split across two writes. Without a secret, the
-server inherits the driver's stderr, as before. stderr is plain text, so replacing the key is
-enough, which is not true of the JSON capture that 0039 redacts event by event.
+`[redacted]`.** The opencode driver has `driver::spawn_server` (`crates/agentmux/src/driver/mod.rs`)
+pipe the server's stderr, and `copy_stderr_redacted` copies it on a thread a line at a time to the
+driver's own stderr, with the key replaced. A line is read whole before it is written, so a key is
+never split across two writes. Once the server has stopped, `drain_stderr` waits up to two
+seconds for the copier, so opencode's last words reach the turn's stderr before the driver's own
+reason; it is bounded because a process the server left behind can hold the pipe open. Without a
+key, the server inherits the driver's stderr, as before. stderr is plain text, so replacing the key
+is enough, which is not true of the JSON capture that 0039 redacts event by event.
 
 ## Consequences
 
