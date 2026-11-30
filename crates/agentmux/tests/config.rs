@@ -1636,7 +1636,7 @@ fn a_project_file_that_blocks_a_model_is_refused() -> Result<()> {
 /// The ways an agy account could claim more than agy offers are refused at load, and the one
 /// shape it can take loads.
 ///
-/// agy keeps one login in the operating system's keyring and reads nothing an account could name,
+/// agy keeps one login itself and reads nothing an account could name,
 /// so an account only labels that login: two would report one window twice, one holding a key or
 /// a directory would claim a switch agy never makes, and one that is not the default would leave
 /// the login reported both under its label and unnamed.

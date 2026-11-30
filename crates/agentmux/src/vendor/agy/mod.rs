@@ -19,7 +19,7 @@ use crate::transcript::Usage;
 /// The home every isolated agy delegate of a run store runs in, under the store's root, which
 /// keeps their conversations for as long as the store is kept.
 ///
-/// One for the store, because agy has one login, which its keyring holds.
+/// One for the store, because agy has one login.
 /// The store owns it: nothing but agy writes there, and nothing else should.
 const HOME_IN_STORE: &str = "agy-home";
 
@@ -79,7 +79,7 @@ pub(crate) fn read_spend(usage: &Usage) -> ReadSpend {
 }
 
 /// Credential variables agy reads, of which there are none: its login is in the operating
-/// system's keyring, and every variable it authenticates with otherwise is a
+/// system's keyring, or on macOS in its home, and every variable it authenticates with otherwise is a
 /// [billing name](crate::delegate::is_billing_env_name).
 pub(crate) const CREDENTIAL_KEYS: &[&str] = &[];
 

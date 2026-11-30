@@ -26,8 +26,9 @@ Probes of agy 1.5.18 established what it has instead:
   and the documentation disables them only one by one.
 - It honours `HOME`, and has no other variable for its configuration: `GEMINI_HOME` and
   `ANTIGRAVITY_CONFIG_REL_DIR` move nothing.
-  Its login is in the operating system's keyring, not in its home.
-  Under a fresh absolute `HOME` a turn authenticated, stored its conversation in that home, resumed
+  On Linux its login is in the operating system's keyring, not in its home; on macOS, agy 1.5.20
+  keeps it as a file under `~/.gemini/antigravity-cli/`, in the home.
+  Under a fresh absolute `HOME` on Linux a turn authenticated, stored its conversation in that home, resumed
   it with `--conversation`, and `/usage` answered; the user's hooks and MCP servers did not run.
 - agy rewrites the settings file in the home it runs under, so a file is not a place to pin a
   setting.
@@ -99,9 +100,12 @@ only a `description` and `inherit_settings`, and it must be the `[defaults.agy]`
   does; pruning a run does not delete them, as it does not delete a Claude or Codex session.
 - The quota probe runs `agy --print /usage` in a fresh temporary home, because agy starts the MCP
   servers of the home it runs in even to answer that command.
+  That consequence is superseded by [0045](0045-agy-quota-probe-runs-in-the-users-home.md): on
+  macOS a fresh home holds no login.
 - `useG1Credits: false` could not be observed while quota remained: `/usage` and `agy models` read
   the same either way.
   It is the documented setting, and `--settings` accepts it as a boolean.
-- On macOS the keyring is the login keychain, which does not follow `HOME`; that a private home
-  still reaches the login there is untested.
+- On macOS the login is a file in the home, so the store's `agy-home` holds none until agy is
+  signed in there once, with `HOME` set to that directory; until then an isolated agy delegate
+  there asks for a browser sign-in and fails.
 - The user's rules are read at every launch, so an edit to them applies from the next turn.

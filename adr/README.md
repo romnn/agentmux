@@ -94,6 +94,8 @@ A new decision gets a record with the next number.
   only worked can be continued.
 - [0044](0044-agy-reviewers-run-commands-read-only.md): A read-only agy delegate runs commands in
   its read-only sandbox.
+- [0045](0045-agy-quota-probe-runs-in-the-users-home.md): agy's quota probe runs in the user's own
+  home, where agy finds its login on every platform.
 
 ## Run lifecycle and transcripts
 

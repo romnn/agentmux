@@ -24,30 +24,32 @@ pub(crate) fn probe(request: &ProbeRequest<'_>) -> Observation {
 
 /// Run `agy --print /usage --output-format json` and read the usage it reports.
 ///
-/// It runs in a fresh home of its own, because agy starts the MCP servers its home configures even
-/// to answer `/usage`, and its login is in the operating system's keyring rather than in the home.
-/// Its output goes to a file rather than a pipe, as the version probe's does: a descendant that
+/// It runs in the user's own home, as a consultation that loads the user's configuration does,
+/// because that is where agy finds its login on every platform: on macOS the login is a file in
+/// that home, and agy in any other home stops to ask for a browser sign-in.
+/// Its output goes to files rather than pipes, as the version probe's does: a descendant that
 /// inherited a pipe could hold it open past the deadline, where a file is read for what it holds.
 fn agy_usage(request: &ProbeRequest<'_>) -> Result<serde_json::Value, String> {
     use std::io::{Read as _, Seek as _};
     use std::process::Stdio;
 
     let unavailable = |what: &str, error: std::io::Error| format!("{what}: {error}");
-    let home = tempfile::tempdir()
-        .map_err(|error| unavailable("cannot make a home for `agy --print /usage`", error))?;
     let mut output = tempfile::tempfile()
         .map_err(|error| unavailable("cannot make a file for `agy --print /usage`", error))?;
     let stdout = output
         .try_clone()
         .map_err(|error| unavailable("cannot hand `agy --print /usage` its output", error))?;
+    let mut errors = tempfile::tempfile()
+        .map_err(|error| unavailable("cannot make a file for `agy --print /usage`", error))?;
+    let stderr = errors
+        .try_clone()
+        .map_err(|error| unavailable("cannot hand `agy --print /usage` its output", error))?;
     let mut command = probe_command(request, Vendor::Agy.program());
     command
         .args(["--print", "/usage", "--output-format", "json"])
-        .env("HOME", home.path())
-        .env("USERPROFILE", home.path())
         .stdin(Stdio::null())
         .stdout(stdout)
-        .stderr(Stdio::null());
+        .stderr(stderr);
     let mut child = command
         .spawn()
         .map_err(|error| unavailable("cannot run `agy --print /usage`", error))?;
@@ -62,6 +64,9 @@ fn agy_usage(request: &ProbeRequest<'_>) -> Result<serde_json::Value, String> {
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if asked_to_sign_in(&mut errors) {
+                    return Err(NOT_SIGNED_IN.to_owned());
+                }
                 return Err(format!(
                     "`agy --print /usage` did not answer within {}s",
                     PROBE_TIMEOUT.as_secs()
@@ -77,6 +82,9 @@ fn agy_usage(request: &ProbeRequest<'_>) -> Result<serde_json::Value, String> {
             }
         }
     };
+    if asked_to_sign_in(&mut errors) {
+        return Err(NOT_SIGNED_IN.to_owned());
+    }
     if !status.success() {
         return Err(format!("`agy --print /usage` exited with {status}"));
     }
@@ -86,6 +94,21 @@ fn agy_usage(request: &ProbeRequest<'_>) -> Result<serde_json::Value, String> {
         .and_then(|()| output.read_to_string(&mut printed))
         .map_err(|error| unavailable("reading `agy --print /usage`", error))?;
     agy_usage_payload(&printed)
+}
+
+/// Why the probe failed when agy found no login: it asks for a browser sign-in and waits for it.
+const NOT_SIGNED_IN: &str =
+    "agy is not signed in on this machine; run `agy` once to sign in, then ask again";
+
+/// Whether agy asked for a sign-in on `stderr`, the file its standard error went to.
+fn asked_to_sign_in(stderr: &mut std::fs::File) -> bool {
+    use std::io::{Read as _, Seek as _};
+
+    let mut printed = String::new();
+    stderr
+        .rewind()
+        .and_then(|()| stderr.read_to_string(&mut printed))
+        .is_ok_and(|_| printed.contains("Authentication required"))
 }
 
 /// The usage figures in what `agy --print /usage --output-format json` printed.
