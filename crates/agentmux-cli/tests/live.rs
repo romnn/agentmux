@@ -17,6 +17,9 @@
 //! The pi test runs [`PI_MODEL`] through pi's own configuration, which `PI_CODING_AGENT_DIR` can
 //! point at a directory whose `models.json` names it; the opencode test runs it from the local
 //! Ollama opencode finds by itself.
+//! The keyed opencode test runs only when `AGENTMUX_LIVE_OPENCODE_URL`,
+//! `AGENTMUX_LIVE_OPENCODE_MODEL` and `AGENTMUX_LIVE_OPENCODE_KEY_ENV` name an OpenAI-compatible
+//! provider and the variable holding its key, and spends one API turn on it.
 //! The driver and the supervisor are the `agentmux` built with these tests, never an installed
 //! one.
 //! The store is kept, and its path printed, so a failure's capture can be read afterwards.
@@ -28,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{
-    AccountAlias, AccountChoice, Delegate, Effort, Isolation, ModelId, Permissions,
+    AccountAlias, AccountChoice, Billing, Delegate, Effort, Isolation, ModelId, Permissions,
 };
 use agentmux::launch::ProcessLauncher;
 use agentmux::run::{Retention, RunError, RunId, RunStatus, RunStore, StartRequest, SteerError};
@@ -386,6 +389,116 @@ async fn a_live_opencode_turn_is_steered_followed_up_and_cancelled() -> Result<(
         "session.step.first-token",
     )
     .await
+}
+
+/// One opencode consultation on a keyed remote provider, which the machine file defines with
+/// `api_key_env` and `billing = "api"`: first with a key the endpoint rejects, then with the real
+/// one, and neither key in anything agentmux keeps.
+///
+/// It spends one API turn on the provider the environment names, so it runs only when
+/// `AGENTMUX_LIVE_OPENCODE_URL`, `AGENTMUX_LIVE_OPENCODE_MODEL` and
+/// `AGENTMUX_LIVE_OPENCODE_KEY_ENV` are set, the last naming the variable that holds the key.
+/// opencode's own database, in the consultation's `opencode` home, keeps an endpoint's error as it
+/// came, as ADR 0039 records, so that directory is not searched.
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "spends an API turn on the keyed provider the environment names"]
+async fn a_live_opencode_turn_on_a_keyed_provider_keeps_its_key_out() -> Result<()> {
+    let named = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let (Some(url), Some(model), Some(key_env)) = (
+        named("AGENTMUX_LIVE_OPENCODE_URL"),
+        named("AGENTMUX_LIVE_OPENCODE_MODEL"),
+        named("AGENTMUX_LIVE_OPENCODE_KEY_ENV"),
+    ) else {
+        eprintln!("skipped: AGENTMUX_LIVE_OPENCODE_URL, _MODEL and _KEY_ENV name no provider");
+        return Ok(());
+    };
+    let key = named(&key_env).or_fail()?;
+    let root = tempfile::tempdir().or_fail()?.keep();
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).or_fail()?;
+    let config = root.join("agentmux.toml");
+    std::fs::write(
+        &config,
+        indoc::formatdoc! {r#"
+            [opencode.providers.live]
+            base_url = "{url}"
+            api_key_env = "{key_env}"
+            billing = "api"
+            models."{model}" = {{ context = 65536 }}
+        "#},
+    )
+    .or_fail()?;
+
+    let rejected = "sk-agentmux-live-rejected-0123456789abcdef";
+    for (key, accepted) in [(rejected, false), (key.as_str(), true)] {
+        let mut env: BTreeMap<String, String> = std::env::vars().collect();
+        env.insert(
+            "AGENTMUX_CONFIG".to_owned(),
+            config.to_string_lossy().into_owned(),
+        );
+        env.insert(key_env.clone(), key.to_owned());
+        let store = RunStore::open(root.join("state"), Arc::new(ProcessLauncher::new()), env)
+            .or_fail()?
+            .with_driver(env!("CARGO_BIN_EXE_agentmux"));
+        let started = store.start(&StartRequest {
+            delegate: Delegate {
+                model: ModelId::parse(&format!("live/{model}")).or_fail()?,
+                effort: None,
+                account: AccountChoice::Default,
+                isolation: None,
+                permissions: Permissions::Opencode,
+            },
+            question: "Reply with one line: LIVE_DONE.".to_owned(),
+            cwd: project.clone(),
+            retention: Retention::UntilReleased,
+            env: BTreeMap::new(),
+            billing: None,
+            force_codex_exec: false,
+            label: None,
+        })?;
+        let id = started.run_id.clone();
+        eprintln!(
+            "live run {id}, transcript {}",
+            started.transcript_path.display()
+        );
+        store.wait_until_terminal(&id, TURN_WAIT).await?;
+        let (status, page) = store.view(&id, 0, usize::MAX)?;
+        assert_that!(status.billing, some(eq(Billing::Api)));
+        if accepted {
+            assert_that!(status.outcome, matches_pattern!(Outcome::Completed { .. }));
+            assert_that!(page.text, contains_substring("LIVE_DONE"));
+        } else {
+            assert_that!(status.outcome, matches_pattern!(Outcome::Failed { .. }));
+        }
+
+        let run_dir = started.transcript_path.parent().or_fail()?;
+        for file in files_under(run_dir, &run_dir.join("opencode"))? {
+            let kept = std::fs::read(&file).or_fail()?;
+            let holds_key = kept
+                .windows(key.len())
+                .any(|window| window == key.as_bytes());
+            assert_that!(holds_key, eq(false), "{}", file.display());
+        }
+    }
+    Ok(())
+}
+
+/// Every file under `dir`, but none under `skipped`.
+fn files_under(dir: &Path, skipped: &Path) -> Result<Vec<std::path::PathBuf>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).or_fail()? {
+        let path = entry.or_fail()?.path();
+        if path == skipped {
+            continue;
+        }
+        if path.is_dir() {
+            files.extend(files_under(&path, skipped)?);
+        } else {
+            files.push(path);
+        }
+    }
+    Ok(files)
 }
 
 /// Start, steer, finish, follow up, and cancel one consultation of a driven `delegate`, steering
