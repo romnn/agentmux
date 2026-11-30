@@ -117,6 +117,8 @@ A new decision gets a record with the next number.
   executable it launches from has been replaced.
 - [0031](0031-spend-derived-from-vendor-reports.md): What a consultation spent is derived from the
   vendors' reports, which stay evidence.
+- [0046](0046-a-settled-turn-is-final-across-releases.md): A settled turn's outcome and transcript
+  bytes are final across releases.
 
 ## Codex integration
 

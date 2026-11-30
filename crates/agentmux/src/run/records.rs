@@ -249,6 +249,15 @@ impl TurnFiles {
         self.launch.is_some() || self.exit.is_some() || self.supervisor.is_some()
     }
 
+    /// How much of the capture a settled turn is read from: the length its marker froze, which
+    /// agrees with an exit record's wherever both exist, or the exit record's alone.
+    pub(super) fn frozen_len(&self) -> Option<u64> {
+        self.settled
+            .as_ref()
+            .map(|settled| settled.events_len)
+            .or_else(|| self.exit.as_ref().map(ExitRecord::events_len))
+    }
+
     /// Whether the turn's supervisor left while spawning its delegate without recording it, so a
     /// delegate may be running that nothing names.
     ///
