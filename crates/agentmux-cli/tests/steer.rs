@@ -440,7 +440,7 @@ async fn a_consultation_is_steered_followed_up_and_cancelled_over_the_app_server
         elements_are![eq(&serde_json::json!({
             "threadId": "th-fake",
             "model": "gpt-6-astra",
-            "cwd": harness.project_dir.to_string_lossy(),
+            "cwd": started.cwd.to_string_lossy(),
             "sandbox": "read-only",
             "approvalPolicy": "never",
             "approvalsReviewer": "user",
