@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- **An agy delegate reads the whole disk in every mode, as a Codex delegate does, and one in
-  `danger_full_access` writes outside its working directory too,** since headless agy ends its turn
-  on any call it denies. Writes under `workspace_write` stay in the working directory.
+- **Breaking: an agy delegate reads the whole disk in every mode, as a Codex delegate does, and one
+  in `danger_full_access` writes outside its working directory too,** since headless agy ends its
+  turn on any call it denies; a `read_only` agy consultation can now read any file you can,
+  credentials included. Writes under `workspace_write` stay in the working directory.
 - **A consultation whose delegate only called tools before its turn failed can be followed up,**
   such as an agy turn agy ended on a denied call, instead of being refused as one that said
   nothing.

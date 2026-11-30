@@ -297,5 +297,13 @@ fn an_agy_turn_that_only_worked_can_be_followed_up() -> Result<()> {
 
     let followed = harness.store.follow_up(&started.run_id, "Carry on.")?;
     assert_that!(followed.turns, eq(2));
+    // In the conversation the denied turn worked in, not a fresh one.
+    let resumed = harness.launcher.launches().get(1).or_fail()?.args.clone();
+    assert_that!(
+        resumed
+            .windows(2)
+            .any(|pair| pair == ["--conversation", "e6dcd1f0-b5c6-490d-bc36-4208eef2dca6"]),
+        eq(true)
+    );
     Ok(())
 }

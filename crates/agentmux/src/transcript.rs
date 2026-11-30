@@ -537,8 +537,9 @@ pub struct Turn {
     /// Whether the delegate called a tool in this turn.
     ///
     /// Tool activity is kept in the capture but never rendered, so without this a turn that only
-    /// worked would look like one in which nothing happened.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// worked would look like one in which nothing happened. Folded from the capture every time,
+    /// so never serialized.
+    #[serde(skip)]
     pub used_tools: bool,
     /// The questions the delegate asked the caller in this turn, in the order it asked them.
     ///
