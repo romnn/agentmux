@@ -278,19 +278,21 @@ fn agy_settings(
 /// file path"), which leaves every command unable to run; elsewhere agy resolves a relative one
 /// against a workspace root, and a delegate that may write has `cwd` as its only one, so the
 /// meaning is kept. One that resolves outside the root matches nothing there, so dropping it keeps
-/// that meaning too. A `file://` URI is written as the path it names.
+/// that meaning too.
+/// An absolute path, a `file://` URI, which agy decodes by rules of its own, and `*` are kept as
+/// written; agy's rules spell paths with `/`, so one starting with it is absolute on Windows too.
 fn absolute_rule(rule: &str, cwd: &str) -> Option<String> {
     let target = ["read_file(", "write_file("]
         .into_iter()
         .find_map(|action| Some((action, rule.strip_prefix(action)?.strip_suffix(')')?)));
-    let Some((action, path)) = target.filter(|&(_, path)| path != "*") else {
+    let Some((action, path)) = target.filter(|&(_, path)| {
+        path != "*"
+            && !path.starts_with("file://")
+            && !path.starts_with('/')
+            && !Path::new(path).is_absolute()
+    }) else {
         return Some(rule.to_owned());
     };
-    let path = path.strip_prefix("file://").unwrap_or(path);
-    // agy's rules spell paths with `/`, so one starting with it is absolute on Windows too.
-    if path.starts_with('/') || Path::new(path).is_absolute() {
-        return Some(format!("{action}{path})"));
-    }
     let mut resolved = PathBuf::new();
     for component in Path::new(cwd).join(path).components() {
         match component {

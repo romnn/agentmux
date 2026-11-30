@@ -2117,7 +2117,7 @@ fn an_agy_delegate_that_may_build_writes_only_its_working_directory() -> Result<
                 "ask": [
                     "read_url(*)",
                     format!("write_file({workspace}/target/)"),
-                    "read_file(/etc/hosts)",
+                    "read_file(file:///etc/hosts)",
                 ],
             },
             "useG1Credits": false,
