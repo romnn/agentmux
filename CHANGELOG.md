@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.3.0
+
 - **An agy `workspace_write` consultation is refused, with agy's own reason and fix, where agy's
   terminal sandbox cannot start,** instead of running a turn whose every command is refused; the
   check calls no model and takes about two seconds.

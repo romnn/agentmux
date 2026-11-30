@@ -1869,7 +1869,7 @@ dependencies = [
 
 [[package]]
 name = "codex-app-server-codegen"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "indoc",
@@ -1915,7 +1915,7 @@ version = "0.0.0"
 dependencies = [
  "codex-app-server-codegen",
  "codex-app-server-protocol 0.171.0",
- "codex-app-server-protocol 0.2.0",
+ "codex-app-server-protocol 0.3.0",
  "codex-exec",
  "codex-history",
  "codex-protocol",
@@ -1925,7 +1925,7 @@ dependencies = [
 
 [[package]]
 name = "codex-app-server-protocol"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
