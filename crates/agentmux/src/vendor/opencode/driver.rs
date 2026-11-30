@@ -46,8 +46,8 @@ use crate::delegate::{Billing, Effort, ModelId, SessionRef};
 use crate::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply};
 use crate::driver::{
     DescendantMonitor, DriverOutcome, DriverTimeouts, LAUNCH_RECORD_WAIT, POLL_INTERVAL, Server,
-    adopt_orphans, confirm_launch, contain_descendants, keep_left_running, spawn_server,
-    stop_server,
+    adopt_orphans, confirm_launch, contain_descendants, copy_stderr_redacted, drain_stderr,
+    keep_left_running, spawn_server, stop_server,
 };
 use crate::run::layout::TurnDir;
 
@@ -250,7 +250,10 @@ pub fn drive(plan_path: &Path) -> i32 {
     }
 
     let password = uuid::Uuid::new_v4().simple().to_string();
-    let key = crate::host_env().remove(KEY_ENV);
+    // An empty key is no key: there is nothing to keep out of what opencode says.
+    let key = crate::host_env()
+        .remove(KEY_ENV)
+        .filter(|key| !key.is_empty());
     let adopting = adopt_orphans();
     contain_descendants();
     let Server {
@@ -263,8 +266,8 @@ pub fn drive(plan_path: &Path) -> i32 {
         &plan.cwd,
         Billing::Subscription,
         &plan.server_env(&password, key.as_deref()),
-        // opencode's own diagnostics are kept only when they cannot hold the key.
-        !plan.keyed(),
+        // Piped where it can hold the key, which the copier below replaces.
+        key.is_some(),
     ) {
         Ok(spawned) => spawned,
         Err(err) => {
@@ -275,6 +278,9 @@ pub fn drive(plan_path: &Path) -> i32 {
             return 1;
         }
     };
+    let stderr_copier = key
+        .as_deref()
+        .and_then(|key| copy_stderr_redacted(&mut child, key));
     let descendant_monitor =
         (!cfg!(windows)).then(|| DescendantMonitor::start(child.id(), adopting));
     let Some(from_server) = child.stdout.take() else {
@@ -308,6 +314,8 @@ pub fn drive(plan_path: &Path) -> i32 {
     // opencode's input is its lease: it stays open until here, so a turn is never shut down
     // before it has ended or been cancelled.
     let left_running = stop_server(&mut child, to_server, recorded_descendants);
+    // What opencode said last reaches the turn's stderr before the driver's own reason does.
+    drain_stderr(stderr_copier);
     if outcome != DriverOutcome::Cancelled {
         keep_left_running(&plan.turn(), left_running);
     }
