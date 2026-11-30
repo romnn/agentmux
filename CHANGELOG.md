@@ -11,6 +11,8 @@
 - **An agy turn that ran out of its usage window fails as `rate limited`, not as an unclassified
   error,** with agy's own note of when the window resets, and the failure reports agy's windows
   from `/usage` where that answers.
+- **A running agy turn shows the tokens it has spent so far,** counted from agy's steps, in
+  `status` and `list`, instead of `nothing reported yet` until the turn ends.
 
 ## v0.3.0
 
