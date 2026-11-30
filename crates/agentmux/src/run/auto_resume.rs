@@ -334,6 +334,9 @@ impl RunStore {
         if delegate.isolation.is_none() {
             delegate.isolation = Some(Isolation::Isolated);
         }
+        // Checked again, as a caller's follow-up is: what the working directory holds may have
+        // changed since the turn it continues was admitted.
+        self.refuse_writable_policy(&delegate, &meta.cwd, meta.continues.as_ref())?;
         let next = NextTurn {
             delegate: &delegate,
             index: next_index,

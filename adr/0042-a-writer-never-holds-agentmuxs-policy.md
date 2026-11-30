@@ -31,9 +31,11 @@ any of them would be read.
 Paths are compared with their symlinks resolved as far as they exist, and every symlink on the way
 to the machine file or the state directory counts where the link is, which a writer could
 replace, as well as where it points.
-The check runs where a consultation starts and before every follow-up.
-On Unix the working directory is recorded canonical, so the check and the launch of every turn use
-one place; Windows keeps it absolute, since a canonical path's `\\?\` prefix would reach the CLIs.
+The check runs where a consultation starts, before every follow-up and before an automatic
+resume.
+The working directory is recorded as the check resolves it, so the check and the launch of every
+turn use one place; on Windows without the `\\?\` prefix of a disk path, which the CLIs would be
+handed as is.
 
 ## Consequences
 
@@ -43,10 +45,9 @@ one place; Windows keeps it absolute, since a canonical path's `\\?\` prefix wou
 - What a CLI makes writable besides is not seen: the temporary directories Codex's
   `workspace_write` adds, which hold agentmux's state only where `AGENTMUX_STATE_DIR` points
   there, and `writable_roots` in the user's Codex configuration.
-- A consultation started before its working directory was recorded canonical, or on Windows,
-  runs in the directory as spelled, where a link re-pointed between a turn's check and its launch
-  is not seen.
-- An automatic resume relaunches as the turn it continues ran, without the check: its supervisor
-  has only the delegate's filtered environment, which does not name where the machine file is.
+- A consultation started before its working directory was recorded resolved runs in the
+  directory as spelled, where a link re-pointed between a turn's check and its launch is not seen.
+- An automatic resume's supervisor has only the delegate's filtered environment, so its check finds
+  the state directory, but the machine file only where that environment would read it.
 - `a_writer_is_refused_a_working_directory_holding_agentmuxs_policy`
   (`crates/agentmux/tests/permissions.rs`) pins the refusal.

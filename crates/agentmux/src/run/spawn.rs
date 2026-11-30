@@ -281,16 +281,12 @@ impl RunStore {
         // Everything that can be decided without touching the store is decided first, so a
         // refused request leaves no half-made consultation for `list` to report as running.
         self.refuse_to_spawn(request.delegate.vendor())?;
-        // Recorded canonical on Unix, so every turn's check and launch use the one place: a link
-        // re-pointed between them cannot move a writer elsewhere. Windows keeps the absolute path,
-        // since a canonical one carries a `\\?\` prefix that Codex and agy would be handed as is.
-        let cwd = std::path::absolute(&request.cwd)
-            .map_err(RunError::io("resolving the working directory"))?;
-        let cwd = if cfg!(unix) {
-            cwd.canonicalize().unwrap_or(cwd)
-        } else {
-            cwd
-        };
+        // Recorded as the policy check resolves it, so every turn's check and launch use the one
+        // place: a link re-pointed between them cannot move a writer elsewhere.
+        let cwd = plain(resolved(
+            &std::path::absolute(&request.cwd)
+                .map_err(RunError::io("resolving the working directory"))?,
+        ));
         let config = crate::config::Config::load(&self.host_env, &cwd)?;
 
         // Resolved now rather than at each launch, so the record names the identity that
@@ -1408,4 +1404,16 @@ fn locations(path: &Path) -> Vec<PathBuf> {
     let (leads_to, mut links) = resolve(path);
     links.push(leads_to);
     links
+}
+
+/// `path` without the `\\?\` prefix Windows canonicalisation puts on a disk path, which the
+/// CLIs a delegate runs would be handed as is; any other path is returned unchanged.
+fn plain(path: PathBuf) -> PathBuf {
+    if cfg!(windows)
+        && let Some(disk) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\"))
+        && disk.get(1..2) == Some(":")
+    {
+        return PathBuf::from(disk);
+    }
+    path
 }
