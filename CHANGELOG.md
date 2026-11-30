@@ -2,9 +2,12 @@
 
 ## Unreleased
 
+- **An isolated agy delegate on macOS runs on your own agy login, instead of failing until agy is
+  signed in a second time inside agentmux's state directory.** `ignore_user_config: true` copies
+  only the login into agy's isolated home before each turn.
 - **Breaking: a `read_only` agy delegate runs commands, in agy's terminal sandbox, which mounts
-  every directory read-only,** so a reviewer's `git diff` or `rg` no longer ends its turn; a
-  sandboxed command can reach the network.
+  every directory read-only on Linux,** so a reviewer's `git diff` or `rg` no longer ends its
+  turn; a sandboxed command can reach the network, and on macOS write `/tmp` and `$TMPDIR`.
 - **`agentmux quota` reports agy's windows on macOS, instead of timing out,** because the probe
   now runs agy in your own home, where macOS keeps its login; an agy that is not signed in is
   reported as such.

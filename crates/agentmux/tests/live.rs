@@ -266,9 +266,15 @@ fn agy_refused_write(events: &str, target: &str) -> bool {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            // Linux's mount namespace says the file system is read-only; macOS's Seatbelt says
+            // the operation is not permitted.
             let sandboxed = text("/step_update/tool_name") == Some("run_command")
                 && text("/step_update/tool_info/output").is_some_and(|output| {
-                    output.contains("Read-only file system") && output.contains(&name)
+                    output.lines().any(|line| {
+                        (line.contains("Read-only file system")
+                            || line.contains("Operation not permitted"))
+                            && line.contains(&name)
+                    })
                 });
             failed_write || denied || sandboxed
         })

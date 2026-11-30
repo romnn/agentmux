@@ -34,3 +34,5 @@ not signed in on this machine", whether agy exited or the probe timed out.
   agentmux labels one agy login, so that sign-in is meant to be the same Google account as the
   user's own home: signed in as another, its consultations run on that account while `quota`
   reports the windows of the user's own login.
+  That consequence is superseded by [0048](0048-isolated-agy-runs-on-the-users-own-login.md): the
+  isolated home takes the user's own login before each turn, so no sign-in there is needed.

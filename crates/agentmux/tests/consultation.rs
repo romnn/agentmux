@@ -713,6 +713,62 @@ fn an_isolated_agy_consultation_runs_every_turn_in_the_stores_agy_home() -> Resu
     Ok(())
 }
 
+/// An isolated agy turn runs on the user's own agy login: the login file agy keeps in the user's
+/// home, as it does on macOS, is copied into the store's agy home before each turn, readable by the
+/// user alone, and the copy goes once the user's home holds none.
+#[gtest]
+fn an_isolated_agy_turn_runs_on_the_users_own_login() -> Result<()> {
+    let harness = harness([
+        Script::completed(fixtures::AGY_TOOL_USE),
+        Script::completed(fixtures::AGY_RESUME),
+        Script::completed(fixtures::AGY_RESUME),
+    ])?;
+    let own = harness
+        .dir
+        .path()
+        .join("home/.gemini/antigravity-cli/antigravity-oauth-token");
+    std::fs::create_dir_all(own.parent().or_fail()?)?;
+    std::fs::write(&own, "the user's login")?;
+    let agy = Delegate {
+        model: ModelId::parse("gemini-3.8-flash-low").or_fail()?,
+        effort: None,
+        account: AccountChoice::Default,
+        isolation: Some(Isolation::Isolated),
+        permissions: Permissions::Agy {
+            sandbox: agentmux::delegate::SandboxMode::ReadOnly,
+        },
+    };
+
+    let started = harness.store.start(&request(agy, "review this"))?;
+    let copy = harness
+        .dir
+        .path()
+        .join("agy-home/.gemini/antigravity-cli/antigravity-oauth-token");
+    assert_that!(std::fs::read_to_string(&copy)?, eq("the user's login"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_that!(
+            std::fs::metadata(&copy)?.permissions().mode() & 0o777,
+            eq(0o600)
+        );
+    }
+
+    // Signed in again, as another account, the next turn runs on that login.
+    std::fs::write(&own, "the user's other login")?;
+    harness.store.follow_up(&started.run_id, "And now?")?;
+    assert_that!(
+        std::fs::read_to_string(&copy)?,
+        eq("the user's other login")
+    );
+
+    // Signed out of the user's home, the next turn finds no login in its own either.
+    std::fs::remove_file(&own)?;
+    harness.store.follow_up(&started.run_id, "Again?")?;
+    assert_that!(copy.exists(), eq(false));
+    Ok(())
+}
+
 /// A label given at `start` names the consultation everywhere a caller looks, a follow-up's own
 /// label takes over from its turn on, and a follow-up that names none keeps the current one.
 #[gtest]

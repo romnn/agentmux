@@ -48,6 +48,8 @@ The public `Delegate::invocation` refuses an isolated agy delegate with
 `DelegateError::AgyHomeUnknown`, since built anywhere else it would run in the user's own home.
 agentmux writes nothing into it: the pinned settings travel in `--settings` on every launch, as for
 an inheriting delegate.
+That is superseded, for agy's login file alone, by
+[0048](0048-isolated-agy-runs-on-the-users-own-login.md): the user's login is copied there.
 Its conversations live there, so a follow-up resumes them and the session-store check
 ([0016](0016-unsaved-session-store.md)) reads them through the same environment.
 A follow-up that would change an agy consultation's isolation, and so its home, is refused before
@@ -108,4 +110,6 @@ only a `description` and `inherit_settings`, and it must be the `[defaults.agy]`
 - On macOS the login is a file in the home, so the store's `agy-home` holds none until agy is
   signed in there once, with `HOME` set to that directory; until then an isolated agy delegate
   there asks for a browser sign-in and fails.
+  That consequence is superseded by [0048](0048-isolated-agy-runs-on-the-users-own-login.md): the
+  user's own login is copied there before each turn.
 - The user's rules are read at every launch, so an edit to them applies from the next turn.

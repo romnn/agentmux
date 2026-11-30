@@ -677,10 +677,11 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
 - **It is isolated by a home of its own.** agy has no argument that skips its user settings, hooks
   or MCP servers, so an agy delegate with `ignore_user_config: true` runs with `HOME` set to
   `agy-home` in agentmux's state directory, which agentmux owns and where its conversations stay
-  too. On Linux its login, in the operating system's keyring, still reaches it; on macOS the login
-  is a file in the home, so sign agy in once there, with `HOME` set to that directory and the
-  Google account of your own home, whose windows `agentmux quota` reports. That keeps out your
-  own configuration only, which is narrower than Claude's isolation. With
+  too. It runs on your own agy login, the one `agentmux quota` reports unless your configuration
+  sets agy's `HOME`: on Linux the login is in
+  the operating system's keyring, and on macOS, where it is a file in the home, agentmux copies it
+  there from your home before each turn, so no second sign-in is needed. That keeps out your own
+  configuration only, which is narrower than Claude's isolation. With
   `ignore_user_config: false` agy runs in your own home and loads all of it, as the other vendors
   do, and its own sign-in decides what is billed. A follow-up cannot change which of the two a
   consultation runs in, because its conversation is kept in that home.
@@ -691,20 +692,26 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   `useG1Credits: false`, so a model whose quota is used up stops rather than spending AI credits.
   Every mode allows reading any file on the disk, as a Codex delegate can, because headless agy
   ends its turn on any call it denies. `read_only`, the default, runs commands in agy's terminal
-  sandbox, which mounts every directory read-only, so a reviewer can run `git diff` or `rg`, and a
-  command that writes fails without ending the turn; the sandbox does not cut the network. agy's
-  own file writes are denied, and fetching a URL with its own tool asks, which headless agy denies.
-  The sandbox hides your home, so tools under hidden paths such as mise's shims are not found by a
-  sandboxed command, in this mode or the next; where the sandbox cannot start, every command is
-  refused.
+  sandbox, so a reviewer can run `git diff` or `rg`, and a command whose write the sandbox blocks
+  fails without ending the turn; the sandbox does not cut the network. On Linux it mounts every directory
+  read-only. On macOS it is Seatbelt, which still lets a command write `/tmp` and your temporary
+  directory; probed there, writes to a working directory under your home, its `.git` and a
+  directory beside it failed, and a checkout inside a temporary directory was not probed. agy's own file writes are denied, and fetching a URL with its own tool asks, which
+  headless agy denies.
+  On Linux the sandbox hides your home, so tools under hidden paths such as mise's shims are not
+  found by a sandboxed command, in this mode or the next; on macOS, probed in your own home, a
+  sandboxed command found mise's shims and ran `cargo`. Where the sandbox cannot start, every
+  command is refused.
   The two modes that write are asked for with `sandbox`, within `[agy.limits] max_sandbox`, which
   is `workspace_write` unless set:
   - `workspace_write` runs commands in agy's terminal sandbox (`--sandbox`, `accept-edits`,
     `proceed-in-sandbox`), and a command asking to leave the sandbox is refused. agy documents
     its own temporary and build-cache directories as writable there too; probed on Linux, the
     working directory was writable, while `.git`, the home and `/tmp` were read-only and other
-    directories were not there. agy's own file tools may write the working directory, and not
-    its `.git`. Before each such turn agentmux asks agy whether its sandbox starts
+    directories were not there. Probed on macOS in your own home, the working directory, `/tmp`
+    and your temporary directory were writable, while `.git`, a directory beside the working
+    directory, the home, `~/.cache` and `~/Library/Caches` were not. agy's own file tools may write the working directory, and not its `.git`. Before
+    each such turn agentmux asks agy whether its sandbox starts
     (`agy --sandbox --print=/help`, which calls no model), and refuses the launch with agy's own
     reason where it does not, since every command would be refused: where AppArmor restricts
     unprivileged user namespaces, as Ubuntu does by default, it needs a profile granting agy's
@@ -719,7 +726,8 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   rules; a file there that cannot be parsed refuses the launch. agy takes none of the
   `network_access`, `permission_mode` or tool-list options.
 - **One login, so at most one account.** agy keeps its login in the operating system's keyring
-  on Linux and in its home on macOS, and reads no directory or credential an account could name. An `[accounts.agy.<alias>]` table
+  on Linux and in its home on macOS, and reads no directory or credential an account could
+  name. An `[accounts.agy.<alias>]` table
   may only label that login with a `description` and choose `inherit_settings`, there may be one,
   and it must be the `[defaults.agy]` account.
 - **A turn cannot be steered**, because `agy --print` reads its question once: a stream-json record

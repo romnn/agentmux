@@ -41,6 +41,20 @@ Probes of agy 1.5.20 on Linux, with each overlay passed through `--settings`, es
 - agy documents its own temporary and build-cache directories as writable in the sandbox; the
   probes above are of one Linux host.
 
+On macOS agy's terminal sandbox is Seatbelt (`sandbox-exec`), whose documented writable set differs.
+Probes of agy 1.5.20 on macOS 26.6.2, through the settings agentmux pins for each mode (`read_only`'s
+are [0044](0044-agy-reviewers-run-commands-read-only.md)'s), in the user's own home, established:
+
+- Under `read_only` a command runs, and a write to the working directory, its `.git` or a directory
+  beside it fails with `Operation not permitted`, where Linux reports a read-only file system.
+  `/tmp` and the user's temporary directory (`$TMPDIR`) stay writable.
+- Under `workspace_write` the working directory is writable, while its `.git`, a directory beside it,
+  the home, `~/.cache` and `~/Library/Caches` are not; `/tmp` and `$TMPDIR` are writable here too.
+- The sandbox does not hide the home: a sandboxed command listed it, found mise's shims and ran
+  `cargo --version`.
+- Under `danger_full_access` a command writes the working directory, its `.git` and a directory
+  beside it.
+
 ## Decision
 
 **An agy delegate has a `sandbox` mode, the one Codex has.**
@@ -49,11 +63,12 @@ and the request's `sandbox` (`--sandbox`) chooses it, as for Codex.
 `[agy.limits] max_sandbox` caps it, `workspace_write` unless the machine file sets it
 (`BUILT_IN_MAX_SANDBOX`, Codex's): a consultation reads unless its caller asks for more, and only
 the owner allows full access.
-The guarantee rests on settings agentmux pins rather than on a sandbox agy keeps itself, measured on
-Linux with agy 1.5.20 and not on macOS.
+The guarantee rests on settings agentmux pins rather than on a sandbox agy keeps itself, measured
+with agy 1.5.20 on Linux and on macOS 26.6.2.
 `a_live_agy_command_writes_only_where_its_mode_allows` (`crates/agentmux/tests/live.rs`) measures it
-again against the installed agy.
-There is no `[agy.defaults]` sandbox: a consultation writes only when its caller asks.
+again against the installed agy, and passed on macOS 26.6.2.
+There is no `[agy.defaults]` sandbox: a consultation writes only when its caller asks, apart from
+the temporary directories agy's sandbox leaves writable on macOS.
 The limit is held before every turn, and a follow-up may change the mode within it, as for Codex.
 
 **Each mode pins its own settings** (`vendor::agy::agy_settings`), all with `useG1Credits: false`
@@ -93,8 +108,13 @@ must render byte for byte alike; the mode is in the delegate record and in what 
   edit files but run no command.
 - A builder's working directory is the caller's to choose: one that holds agentmux's machine file
   or its state directory lets the builder edit them, as a Codex `workspace_write` delegate can.
-- A builder needs `ignore_user_config: false` to find toolchains in the user's home, and does not
-  find tools under paths the sandbox hides.
+- A builder needs `ignore_user_config: false` to find toolchains in the user's home, and on Linux
+  does not find tools under paths the sandbox hides.
+- On macOS neither sandboxed mode confines writes to `/tmp` and `$TMPDIR`, so a `read_only` command
+  can leave files there; the probes' writes to a working directory under the home, its `.git` and
+  a directory beside it failed, and a working directory inside a temporary directory was not
+  probed. This is a known limit: denying commands instead would end a reviewer's turn on its first
+  `git diff`, which [0044](0044-agy-reviewers-run-commands-read-only.md) fixed.
 - `danger_full_access` lets a command write anywhere the user can, agentmux's state directory and
   agy's shared isolated home included.
 - `an_agy_delegate_that_may_build_writes_only_its_working_directory` and
@@ -102,4 +122,4 @@ must render byte for byte alike; the mode is in the delegate record and in what 
   (`crates/agentmux/tests/invocation.rs`) pin the settings, and
   `an_agy_delegate_writes_only_where_the_owner_allows_it` (`crates/agentmux/tests/permissions.rs`)
   the limit.
-  The sandbox's behaviour itself was probed by hand, and is not under test.
+  The sandbox's behaviour itself is measured only by the live test, which CI does not run.
