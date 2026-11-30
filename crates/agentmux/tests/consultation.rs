@@ -1376,6 +1376,67 @@ fn a_rate_limited_follow_up_leaves_the_consultation_resumable() -> Result<()> {
     Ok(())
 }
 
+/// Each rate-limited turn reports the figures probed when it failed, not those a turn before it
+/// cached: a consultation refused on its 5-hour window and later on its weekly one is told about
+/// the window that refused it.
+#[gtest]
+fn each_rate_limited_turn_is_probed_for_its_own_figures() -> Result<()> {
+    use agentmux::quota::{Observation, Origin, ProbeRequest, QuotaProbe};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// A probe that numbers its answers.
+    #[derive(Debug, Default)]
+    struct CountingProbe(AtomicU32);
+    impl QuotaProbe for CountingProbe {
+        fn probe(&self, _request: &ProbeRequest<'_>) -> Observation {
+            Observation::Reported {
+                origin: Origin::Live,
+                payload: serde_json::json!({ "probe": self.0.fetch_add(1, Ordering::SeqCst) }),
+            }
+        }
+    }
+    let probed = |status: &agentmux::run::RunStatus| -> Vec<serde_json::Value> {
+        status
+            .quota
+            .iter()
+            .filter_map(|account| match &account.observation {
+                Observation::Reported { payload, .. } => Some(payload.clone()),
+                Observation::Unavailable { .. } => None,
+            })
+            .collect()
+    };
+
+    let rate_limited = indoc::indoc! {r#"
+        {"type":"thread.started","thread_id":"01a0784a-915b-7d92-a381-b53d765296c4"}
+        {"type":"turn.failed","error":{"message":"rate limit reached for this account"}}
+    "#};
+    let harness = harness([
+        Script::completed(fixtures::CODEX_HAPPY),
+        Script::completed(rate_limited),
+        Script::completed(rate_limited),
+    ])?;
+    let store = harness
+        .store
+        .with_quota_probe(Arc::new(CountingProbe::default()));
+    let started = store.start(&request(codex()?, "the original brief"))?;
+
+    let first = store.follow_up(&started.run_id, "and now?")?;
+    // Read again, as a caller polling `status` does: the figures are not probed twice.
+    let first_again = store.status(&started.run_id)?;
+    let second = store.follow_up(&started.run_id, "and now?")?;
+
+    assert_that!(
+        probed(&first),
+        elements_are![eq(&serde_json::json!({"probe": 0}))]
+    );
+    assert_that!(probed(&first_again), eq(&probed(&first)));
+    assert_that!(
+        probed(&second),
+        elements_are![eq(&serde_json::json!({"probe": 1}))]
+    );
+    Ok(())
+}
+
 /// A child that finished in the moment before the signal landed is reported as having finished.
 ///
 /// Cancellation records the child's departure, not the caller's wish, so whatever the child wrote

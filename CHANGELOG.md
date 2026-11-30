@@ -13,6 +13,8 @@
   from `/usage` where that answers.
 - **A running agy turn shows the tokens it has spent so far,** counted from agy's steps, in
   `status` and `list`, instead of `nothing reported yet` until the turn ends.
+- **A rate-limited turn reports the accounts' figures probed when it failed,** not those an
+  earlier rate-limited turn of the same consultation cached.
 
 ## v0.3.0
 
