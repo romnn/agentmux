@@ -24,17 +24,37 @@ pub(crate) fn probe(request: &ProbeRequest<'_>) -> Observation {
 
 /// Run `agy --print /usage --output-format json` and read the usage it reports.
 ///
-/// It runs in a fresh home of its own, because agy starts the MCP servers its home configures even
-/// to answer `/usage`, and its login is in the operating system's keyring rather than in the home.
-/// Its output goes to a file rather than a pipe, as the version probe's does: a descendant that
-/// inherited a pipe could hold it open past the deadline, where a file is read for what it holds.
+/// It runs in the user's own home, as a consultation that loads the user's configuration does,
+/// because that is where agy finds its login on every platform: on macOS the login is a file in
+/// that home, and agy in any other home stops to ask for a browser sign-in.
+/// A probe that failed after agy asked for one is reported as not signed in.
 fn agy_usage(request: &ProbeRequest<'_>) -> Result<serde_json::Value, String> {
+    let mut errors = tempfile::tempfile()
+        .map_err(|error| format!("cannot make a file for `agy --print /usage`: {error}"))?;
+    let stderr = errors
+        .try_clone()
+        .map_err(|error| format!("cannot hand `agy --print /usage` its output: {error}"))?;
+    ask_usage(request, stderr).map_err(|reason| {
+        if asked_to_sign_in(&mut errors) {
+            NOT_SIGNED_IN.to_owned()
+        } else {
+            reason
+        }
+    })
+}
+
+/// Run `agy --print /usage --output-format json` with its standard error going to `stderr`.
+///
+/// Its output goes to files rather than pipes, as the version probe's does: a descendant that
+/// inherited a pipe could hold it open past the deadline, where a file is read for what it holds.
+fn ask_usage(
+    request: &ProbeRequest<'_>,
+    stderr: std::fs::File,
+) -> Result<serde_json::Value, String> {
     use std::io::{Read as _, Seek as _};
     use std::process::Stdio;
 
     let unavailable = |what: &str, error: std::io::Error| format!("{what}: {error}");
-    let home = tempfile::tempdir()
-        .map_err(|error| unavailable("cannot make a home for `agy --print /usage`", error))?;
     let mut output = tempfile::tempfile()
         .map_err(|error| unavailable("cannot make a file for `agy --print /usage`", error))?;
     let stdout = output
@@ -43,11 +63,9 @@ fn agy_usage(request: &ProbeRequest<'_>) -> Result<serde_json::Value, String> {
     let mut command = probe_command(request, Vendor::Agy.program());
     command
         .args(["--print", "/usage", "--output-format", "json"])
-        .env("HOME", home.path())
-        .env("USERPROFILE", home.path())
         .stdin(Stdio::null())
         .stdout(stdout)
-        .stderr(Stdio::null());
+        .stderr(stderr);
     let mut child = command
         .spawn()
         .map_err(|error| unavailable("cannot run `agy --print /usage`", error))?;
@@ -86,6 +104,20 @@ fn agy_usage(request: &ProbeRequest<'_>) -> Result<serde_json::Value, String> {
         .and_then(|()| output.read_to_string(&mut printed))
         .map_err(|error| unavailable("reading `agy --print /usage`", error))?;
     agy_usage_payload(&printed)
+}
+
+/// Why the probe failed when agy found no login: it asks for a browser sign-in and waits for it.
+const NOT_SIGNED_IN: &str =
+    "agy is not signed in on this machine; run `agy` once to sign in, then ask again";
+
+fn asked_to_sign_in(stderr: &mut std::fs::File) -> bool {
+    use std::io::{Read as _, Seek as _};
+
+    let mut printed = String::new();
+    stderr
+        .rewind()
+        .and_then(|()| stderr.read_to_string(&mut printed))
+        .is_ok_and(|_| printed.contains("Authentication required"))
 }
 
 /// The usage figures in what `agy --print /usage --output-format json` printed.

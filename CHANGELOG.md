@@ -5,6 +5,10 @@
 - **Breaking: a `read_only` agy delegate runs commands, in agy's terminal sandbox, which mounts
   every directory read-only,** so a reviewer's `git diff` or `rg` no longer ends its turn; a
   sandboxed command can reach the network.
+- **`agentmux quota` reports agy's windows on macOS, instead of timing out,** because the probe
+  now runs agy in your own home, where macOS keeps its login; an agy that is not signed in is
+  reported as such.
+
 ## v0.3.0
 
 - **An agy `workspace_write` consultation is refused, with agy's own reason and fix, where agy's

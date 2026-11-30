@@ -1221,9 +1221,9 @@ impl Config {
 
     /// Refuse an agy account that could not do what it reads as.
     ///
-    /// agy keeps its one login in the operating system's keyring and reads no credential,
-    /// directory or environment an account could name, so an agy account can only label that
-    /// login.
+    /// agy keeps its one login itself, in the operating system's keyring or in its home, and reads
+    /// no credential, directory or environment an account could name, so an agy account can only
+    /// label that login.
     /// There is at most one, it holds only a `description` and `inherit_settings`, and it is the
     /// file's own default, so a consultation naming no account runs as it and `quota` reports the
     /// login once.
@@ -1244,8 +1244,8 @@ impl Config {
                  account may label"
             } else if *account != label_only {
                 "sets more than a `description` and `inherit_settings`, but agy keeps its one \
-                 login in the operating system's keyring and reads no credential, directory or \
-                 environment an account could name"
+                 login itself and reads no credential, directory or environment an account could \
+                 name"
             } else if default != Some(alias) {
                 "is not the `[defaults.agy]` account, but agy has one login, which a \
                  consultation naming no account runs as too, so the account labelling it must be \

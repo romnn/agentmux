@@ -791,9 +791,14 @@ fn a_probe_child_is_given_no_billing_credentials() -> Result<()> {
     Ok(())
 }
 
-/// What the real agy probe reports when `agy` on `PATH` prints `output` and exits with `status`.
+/// What the real agy probe reports when `agy` on `PATH` prints `output`, writes `errors` to its
+/// standard error and exits with `status`, and the `HOME` it ran in.
 #[cfg(unix)]
-fn probe_agy_with_fake_cli(output: &str, status: u8) -> Result<(Observation, String)> {
+fn probe_agy_with_fake_cli(
+    output: &str,
+    errors: &str,
+    status: u8,
+) -> Result<(Observation, String)> {
     use std::os::unix::fs::PermissionsExt as _;
 
     let root = tempfile::tempdir().or_fail()?;
@@ -801,6 +806,8 @@ fn probe_agy_with_fake_cli(output: &str, status: u8) -> Result<(Observation, Str
     std::fs::create_dir_all(&bin).or_fail()?;
     let printed = root.path().join("printed.json");
     std::fs::write(&printed, output).or_fail()?;
+    let complained = root.path().join("complained.txt");
+    std::fs::write(&complained, errors).or_fail()?;
     let home = root.path().join("home");
     let program = bin.join("agy");
     std::fs::write(
@@ -810,10 +817,12 @@ fn probe_agy_with_fake_cli(output: &str, status: u8) -> Result<(Observation, Str
                 #!/bin/sh
                 printf '%s' \"$HOME\" > '{}'
                 cat '{}'
+                cat '{}' >&2
                 exit {status}
             ",
             home.display(),
-            printed.display()
+            printed.display(),
+            complained.display()
         ),
     )
     .or_fail()?;
@@ -836,9 +845,10 @@ fn probe_agy_with_fake_cli(output: &str, status: u8) -> Result<(Observation, Str
 #[cfg(unix)]
 #[gtest]
 fn agy_usage_is_the_data_of_its_usage_command() -> Result<()> {
-    let (observation, home) = probe_agy_with_fake_cli(agentmux::testing::fixtures::AGY_USAGE, 0)?;
-    // In a home of its own, so it starts none of the MCP servers the user's home configures.
-    assert_that!(home.as_str(), not(eq("/home/dev")));
+    let (observation, home) =
+        probe_agy_with_fake_cli(agentmux::testing::fixtures::AGY_USAGE, "", 0)?;
+    // In the user's own home, where agy finds its login on every platform.
+    assert_that!(home.as_str(), eq("/home/dev"));
 
     let reply: serde_json::Value =
         serde_json::from_str(agentmux::testing::fixtures::AGY_USAGE).or_fail()?;
@@ -850,6 +860,33 @@ fn agy_usage_is_the_data_of_its_usage_command() -> Result<()> {
         return fail!("a usage reply must be reported live");
     };
     assert_that!(payload, eq(&reply["command"]["data"]));
+    Ok(())
+}
+
+/// An agy that asks for a sign-in and fails is reported as not signed in, rather than by how it
+/// failed, so the caller knows what to fix; one that asks and still answers is reported.
+#[cfg(unix)]
+#[gtest]
+fn an_agy_that_asks_for_a_sign_in_is_not_signed_in() -> Result<()> {
+    // What agy 1.5.20 prints with no login, before it gives up on its own.
+    let (observation, _) = probe_agy_with_fake_cli(
+        r#"{"status":"ERROR","error":"authentication failed or timed out"}"#,
+        "Authentication required. Please visit the URL to log in: https://accounts.google.com/o/oauth2/auth\n",
+        0,
+    )?;
+
+    let Observation::Unavailable { reason } = observation else {
+        return fail!("an agy without a login must be unavailable");
+    };
+    assert_that!(reason, contains_substring("agy is not signed in"));
+
+    // An MCP server of the user's home may print the same words about its own login.
+    let (observation, _) = probe_agy_with_fake_cli(
+        agentmux::testing::fixtures::AGY_USAGE,
+        "Authentication required for MCP server docs\n",
+        0,
+    )?;
+    assert_that!(observation, matches_pattern!(Observation::Reported { .. }));
     Ok(())
 }
 
@@ -872,7 +909,7 @@ fn an_agy_reply_without_usage_is_unavailable() -> Result<()> {
         (agentmux::testing::fixtures::AGY_USAGE, 1, "exited with"),
     ];
     for (printed, status, reason) in cases {
-        let (observation, _) = probe_agy_with_fake_cli(printed, status)?;
+        let (observation, _) = probe_agy_with_fake_cli(printed, "", status)?;
         let Observation::Unavailable { reason: reported } = observation else {
             return fail!("a reply without usage must be unavailable: {printed}");
         };
