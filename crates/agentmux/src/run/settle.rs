@@ -324,18 +324,9 @@ impl RunStore {
     /// a later miss erase an earlier hit.
     pub(super) fn resolve_rate_limit_lookups(&self, meta: &Meta, state: &mut RunState) {
         for lookup in std::mem::take(&mut state.pending_rate_limit_lookups) {
-            let found = self.codex_rate_limit(
-                meta,
-                lookup.codex_home.as_deref(),
-                lookup.thread_id.as_str(),
-            );
-            let found = if found.is_some() || lookup.delegate_has_exited {
-                write_json_once(&lookup.turn_dir.usage_window(), &found).unwrap_or_else(|err| {
-                    tracing::debug!(?err, "not remembering a turn's usage window");
-                    found
-                })
-            } else {
-                found
+            let found = match read_json::<Option<UsageWindow>>(&lookup.turn_dir.usage_window()) {
+                Ok(Some(remembered)) => remembered,
+                Ok(None) | Err(_) => self.search_rate_limit(meta, &lookup),
             };
             if let Some(turn) = state
                 .transcript
@@ -345,6 +336,24 @@ impl RunStore {
             {
                 turn.usage_window = found;
             }
+        }
+    }
+
+    /// Search the rollout `lookup` names for its turn's usage window, and remember what it finds,
+    /// or that it found nothing once the delegate has exited and nothing more will be written.
+    fn search_rate_limit(&self, meta: &Meta, lookup: &RateLimitLookup) -> Option<UsageWindow> {
+        let found = self.codex_rate_limit(
+            meta,
+            lookup.codex_home.as_deref(),
+            lookup.thread_id.as_str(),
+        );
+        if found.is_some() || lookup.delegate_has_exited {
+            write_json_once(&lookup.turn_dir.usage_window(), &found).unwrap_or_else(|err| {
+                tracing::debug!(?err, "not remembering a turn's usage window");
+                found
+            })
+        } else {
+            found
         }
     }
 
@@ -722,9 +731,7 @@ fn usage_window_or_lookup(
     delegate_gone: bool,
 ) -> Option<RateLimitLookup> {
     match vendor {
-        Vendor::Codex => {
-            cached_rate_limit_or_lookup(files, turn, session, codex_home, delegate_gone)
-        }
+        Vendor::Codex => rate_limit_lookup(files, turn, session, codex_home, delegate_gone),
         Vendor::Agy => {
             turn.usage_window = agy_exhausted_window(&files.dir, &turn.outcome);
             None
@@ -733,37 +740,30 @@ fn usage_window_or_lookup(
     }
 }
 
-/// Read a finished Codex turn's remembered usage window, or say where to search for one.
+/// Where to find a finished Codex turn's usage window, when its own capture reported none.
 ///
-/// Codex says nothing about usage on the stream agentmux captures, but records it in the
-/// session rollout it writes anyway.
-/// Reading that afterwards is the only way a Codex consultation reports a usage window at
-/// all, and it costs neither a process nor a token.
-/// Only once the turn is over: a running turn's rollout is still being written, and the
-/// search is too expensive to repeat on every fold.
-/// A remembered answer is read here; a search is left to the caller, after the lock.
-fn cached_rate_limit_or_lookup(
+/// Codex records usage in the session rollout it writes, which `codex exec`'s stream leaves out.
+/// The window found there, or remembered from an earlier search, is applied only when a report
+/// resolves the lookup, after the lock and after settlement: it describes the turn, but never
+/// times an automatic resume, which only a window the turn's own capture reported may do.
+/// Only once the turn is over: a running turn's rollout is still being written, and the search is
+/// too expensive to repeat on every fold.
+fn rate_limit_lookup(
     files: &TurnFiles,
-    turn: &mut Turn,
+    turn: &Turn,
     thread_id: Option<&SessionRef>,
     codex_home: Option<&Path>,
     delegate_gone: bool,
 ) -> Option<RateLimitLookup> {
     let thread_id =
         thread_id.filter(|_| turn.usage_window.is_none() && turn.outcome.is_terminal())?;
-    match read_json::<Option<UsageWindow>>(&files.dir.usage_window()) {
-        Ok(Some(remembered)) => {
-            turn.usage_window = remembered;
-            None
-        }
-        Ok(None) | Err(_) => Some(RateLimitLookup {
-            turn_index: files.index,
-            turn_dir: files.dir.clone(),
-            codex_home: codex_home.map(Path::to_path_buf),
-            thread_id: thread_id.clone(),
-            delegate_has_exited: delegate_gone,
-        }),
-    }
+    Some(RateLimitLookup {
+        turn_index: files.index,
+        turn_dir: files.dir.clone(),
+        codex_home: codex_home.map(Path::to_path_buf),
+        thread_id: thread_id.clone(),
+        delegate_has_exited: delegate_gone,
+    })
 }
 
 /// The window an agy turn that failed rate limited waits on, from the duration its error names.

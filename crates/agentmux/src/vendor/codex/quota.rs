@@ -266,7 +266,32 @@ pub(crate) fn rollout_usage_window(codex_home: &Path, thread_id: &str) -> Option
 /// The usage window a Codex snapshot reports a turn against, as [`select_rate_limit_window`]
 /// picks it, or `None` when no window in it names a reopening time.
 pub(crate) fn usage_window(snapshot: &RateLimitSnapshot) -> Option<UsageWindow> {
-    let selected = select_rate_limit_window(snapshot)?;
+    window_of(snapshot, select_rate_limit_window(snapshot)?)
+}
+
+/// The usage window a turn's own rate-limits report, from the app-server, says refused it, or
+/// the one it is reported against when none reads as exhausted.
+///
+/// The app-server rounds each window's percentage to a whole number, so a window at 99.6% reads
+/// as exhausted beside the one that truly is. Of several that read as exhausted, the one that
+/// reopens first is taken: when it was not the one that refused, a resume timed by it is refused
+/// at once and timed again by that turn's own report, which costs one refused attempt rather than
+/// a wait of days.
+pub(crate) fn reported_usage_window(snapshot: &RateLimitSnapshot) -> Option<UsageWindow> {
+    let first_to_reopen = [&snapshot.primary, &snapshot.secondary]
+        .into_iter()
+        .flatten()
+        .filter(|window| window.exhausted() && window.resets_at.is_some())
+        .min_by_key(|window| window.resets_at);
+    match first_to_reopen {
+        Some(window) => window_of(snapshot, window),
+        None => usage_window(snapshot),
+    }
+}
+
+/// `selected`, one of `snapshot`'s windows, as a usage window, or `None` when it names no
+/// reopening time.
+fn window_of(snapshot: &RateLimitSnapshot, selected: &RateLimitWindow) -> Option<UsageWindow> {
     let resets_at = selected
         .resets_at
         .and_then(chrono::DateTime::from_timestamp_secs)?;

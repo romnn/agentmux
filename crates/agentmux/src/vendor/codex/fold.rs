@@ -226,12 +226,10 @@ fn record_own_event(turn: &mut Turn, event: CaptureEvent, value: &Value) {
             turn.questions_before_last_steer = Some(turn.delegate_questions.len());
         }
         CaptureEvent::Question(asked) => record_questions(turn, asked),
-        // The latest report wins, but one naming no reopening time leaves the last that did: the
-        // server's updates may be sparse.
+        // The latest report decides on its own, so a window an earlier one named never times a
+        // resume for a refusal it did not report.
         CaptureEvent::RateLimits(snapshot) => {
-            if let Some(window) = super::quota::usage_window(&snapshot) {
-                turn.usage_window = Some(window);
-            }
+            turn.usage_window = super::quota::reported_usage_window(&snapshot);
         }
         // Drift the driver recorded, counted as such.
         CaptureEvent::Undecoded(_) => {

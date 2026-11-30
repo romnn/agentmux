@@ -37,13 +37,17 @@ the pending resume, and the advice says so.
 - **Claude:** its stream's `rate_limit_event`, folded by `vendor/claude/fold.rs`.
 - **Codex over `codex app-server`:** `account/rateLimits/updated`, which `appserver/translate.rs`
   writes as agentmux's own `agentmux.rate_limits` capture event.
-  The Codex fold takes the window as the rollout lookup selects it (`vendor/codex/quota.rs`): the
-  exhausted one, or of several, the one reopening last.
+  The latest report decides on its own (`vendor/codex/quota.rs` `reported_usage_window`): of the
+  windows that read as exhausted, the one reopening first, because the server rounds each
+  percentage to a whole number and a window at 99.6% reads as used up. When that was not the
+  window that refused, the resumed turn is refused at once and timed again by its own report.
 - **agy:** the `Resets in 1h40m53s.` that ends its `Individual quota reached` error
   (`vendor/agy/fold.rs` `resets_in`), counted from the last write to the turn's capture
   (`run/settle.rs`).
 - **Codex over `codex exec`:** none, because its window is read from the session rollout only after
-  the settlement.
+  the settlement. A window found there, or remembered in `usage-window.json`, is applied only when
+  a report resolves its lookup, never in the fold that decides a resume, so it cannot time one
+  whoever reads the consultation first.
 - **pi and opencode:** none, because neither reports a window.
 
 Codex's own usage-limit message, `You’ve hit your usage limit…` (`UsageLimitReachedError` in
