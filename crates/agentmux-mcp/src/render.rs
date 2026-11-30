@@ -164,7 +164,7 @@ pub fn warnings(status: &RunStatus) -> String {
                     );
                 }
                 // The alternatives, where the failure itself made them worth fetching.
-                for line in quota_block(status) {
+                for line in quota_block(&status.quota, &status.delegate) {
                     let _ = writeln!(out, "\x20           {line}");
                 }
             }
@@ -727,6 +727,8 @@ pub struct SettledContext<'a> {
     pub auto_resume: Option<&'a AutoResume>,
     /// The questions the settled turn asked, from the capture its settlement froze.
     pub questions: &'a [TurnQuestion],
+    /// What each account had left when the settled turn failed for a rate limit, or nothing.
+    pub quota: &'a [AccountQuota],
 }
 
 /// What `wait` returns: a settled turn's transcript, under a header built from the settlement
@@ -746,6 +748,7 @@ pub fn settled(
         newest,
         auto_resume,
         questions,
+        quota,
     } = *context;
     let id = settled.run_id();
     let turn = settled.turn_number();
@@ -783,6 +786,15 @@ pub fn settled(
     }
     if let Some(resume) = auto_resume {
         let _ = writeln!(out, "resume:     {}", auto_resume_advice(resume));
+    }
+    // Where else the work can go, as `status` reports it while the turn is the newest.
+    for (position, line) in quota_block(quota, delegate).into_iter().enumerate() {
+        let lead = if position == 0 {
+            "quota:      "
+        } else {
+            "            "
+        };
+        let _ = writeln!(out, "{lead}{line}");
     }
     if !questions.is_empty() {
         // A settled turn takes no steer, and whether it takes a follow-up depends on more than

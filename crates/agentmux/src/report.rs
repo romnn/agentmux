@@ -16,7 +16,7 @@ use std::path::Path;
 use chrono::Utc;
 
 use crate::accounting::{Spend, Tokens, Totals};
-use crate::delegate::{AccountAlias, Billing, Vendor};
+use crate::delegate::{AccountAlias, Billing, Delegate, Vendor};
 use crate::quota::{AccountQuota, Observation, Origin, Refresh};
 use crate::run::{
     AUTO_RESUME_QUESTION, AutoResume, HookReopening, RunStatus, TurnLeftRunning, TurnQuestion,
@@ -695,7 +695,8 @@ fn quota_lead_in(consultation_account: Option<&AccountAlias>, others_exist: bool
     }
 }
 
-/// The lines that report every account's figures after a rate-limited failure, lead-in first.
+/// The lines that report every account's figures, `quota`, after a rate-limited failure of a
+/// consultation with `delegate`, lead-in first.
 ///
 /// Empty for every other outcome, because only a rate limit fetches them.
 /// Both front ends print exactly these lines under their own indentation, so they cannot order
@@ -705,14 +706,13 @@ fn quota_lead_in(consultation_account: Option<&AccountAlias>, others_exist: bool
 /// failure already said, and a reader skimming the top of the list would otherwise meet the
 /// exhausted one first and conclude nothing is available.
 #[must_use]
-pub fn quota_block(status: &RunStatus) -> Vec<String> {
-    let consultation_account = status.delegate.account.alias();
+pub fn quota_block(quota: &[AccountQuota], delegate: &Delegate) -> Vec<String> {
+    let consultation_account = delegate.account.alias();
     // Only this vendor's accounts: the lead-in offers each as an `account` value, and an alias
     // from the other vendor's table resolves to nothing but a paid round trip.
-    let (consultation_accounts, others): (Vec<_>, Vec<_>) = status
-        .quota
+    let (consultation_accounts, others): (Vec<_>, Vec<_>) = quota
         .iter()
-        .filter(|entry| entry.vendor == status.delegate.vendor())
+        .filter(|entry| entry.vendor == delegate.vendor())
         .partition(|entry| entry.account.as_ref() == consultation_account);
     if consultation_accounts.is_empty() && others.is_empty() {
         return Vec::new();

@@ -234,6 +234,43 @@ async fn a_settled_wait_says_what_the_turn_asked() -> Result<()> {
     Ok(())
 }
 
+/// A settled `wait` on a turn that failed for a rate limit reports what each account had left
+/// above its transcript, as `status` does, so the caller learns where else the work can go.
+#[gtest]
+#[tokio::test(start_paused = true)]
+async fn a_rate_limited_wait_reports_the_accounts_quota() -> Result<()> {
+    let connected = connected_to(indoc::indoc! {r#"
+        {"type":"thread.started","thread_id":"01a0"}
+        {"type":"turn.failed","error":{"message":"rate limit reached for this account"}}
+    "#})
+    .await?;
+    connected
+        .launcher
+        .mark_process_gone(connected.launcher.launch_handle(0));
+    let handle = connected
+        .client
+        .send_cancellable_request(
+            wait_request(&connected.run_id)?,
+            PeerRequestOptions::no_options(),
+        )
+        .await
+        .or_fail()?;
+    let response = tokio::time::timeout(Duration::from_secs(10), handle.await_response())
+        .await
+        .or_fail()?
+        .or_fail()?;
+    let text = answer_text(response)?;
+
+    // The store probes nothing, so the account is reported as one that could not be asked.
+    let (header, _) = text.split_once("\n---\n").or_fail()?;
+    assert_that!(
+        header,
+        contains_substring("quota:      this account's usage:")
+    );
+    assert_that!(header, contains_substring("unavailable, not idle"));
+    Ok(())
+}
+
 /// `wait` holds the call for as long as the turn takes — well past the 540 seconds every bounded
 /// tool stops at — telling the client every thirty seconds that it still is, with its own token
 /// and a rising count, and answers only once the turn has settled.

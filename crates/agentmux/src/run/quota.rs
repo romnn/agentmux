@@ -11,7 +11,7 @@ use crate::transcript::{FailureKind, Outcome};
 use super::RunStore;
 use super::error::RunError;
 use super::layout::TurnDir;
-use super::records::{Meta, write_json};
+use super::records::{Meta, SettledTurn, write_json};
 
 impl RunStore {
     /// The other accounts' figures, when this consultation was refused for a rate limit.
@@ -56,6 +56,18 @@ impl RunStore {
             .inspect_err(|err| tracing::warn!(?err, "cannot cache a consultation's quota"))
             .ok();
         reported
+    }
+
+    /// The accounts' figures for `settled`, a turn of the consultation `meta` records, when it
+    /// failed for a rate limit: those cached when its failure was first read, or probed now.
+    #[must_use]
+    pub fn settled_quota(
+        &self,
+        meta: &Meta,
+        settled: &SettledTurn,
+    ) -> Vec<crate::quota::AccountQuota> {
+        let turn = self.turn_dir(settled.run_id(), settled.turn_index());
+        self.quota_for_failure(&turn, meta, settled.outcome())
     }
 
     /// Ask each configured account what it has left, for `vendor` or for every vendor.

@@ -17,6 +17,9 @@
   earlier rate-limited turn of the same consultation cached.
 - **A settled turn keeps the transcript and outcome it was committed with when a later release
   reads it,** so `wait`, `tail` cursors and `status` agree after an upgrade.
+- **`wait` on a rate-limited turn reports what each account has left,** as `status` does, so the
+  caller learns where else to send the work without a second call; `agentmux wait --json` carries
+  it as `quota`.
 
 ## v0.3.0
 

@@ -552,6 +552,7 @@ impl AgentMux {
             .store
             .auto_resume(&id, settled.turn_number())
             .map_err(|error| run_error(&error))?;
+        let quota = self.store.settled_quota(&meta, &settled);
         let context = render::SettledContext {
             meta: &meta,
             delegate: &delegate,
@@ -559,6 +560,7 @@ impl AgentMux {
             newest,
             auto_resume: auto_resume.as_ref(),
             questions: &questions,
+            quota: &quota,
         };
         Ok(text(render::settled(&settled, &context, &page)))
     }

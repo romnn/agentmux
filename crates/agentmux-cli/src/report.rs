@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
+use agentmux::quota::AccountQuota;
 use agentmux::report::{self, Warning};
 use agentmux::run::{
     Asked, AutoResume, HookReopening, RunError, RunId, RunLabel, RunStatus, RunStore, RunSummary,
@@ -64,7 +65,10 @@ pub fn status(status: &RunStatus, json: bool) -> Result<()> {
     }
     // Only a rate limit populates this, and the human reading it is the only party who can go
     // and log another account in.
-    for (position, line) in report::quota_block(status).into_iter().enumerate() {
+    for (position, line) in report::quota_block(&status.quota, &status.delegate)
+        .into_iter()
+        .enumerate()
+    {
         let indent = if position == 0 { "  " } else { "    " };
         println!("{indent}{line}");
     }
@@ -469,12 +473,25 @@ fn report_waited(store: &RunStore, waited: &Waited, json: bool) -> Result<WaitSt
     for settled in &waited.settled {
         let offset = settled.section_offset();
         let page = settled.page(offset, usize::MAX)?;
+        // Nothing is probed for a wait that has already run out of time.
+        let meta = store.meta(settled.run_id())?;
+        let quota = if waited.timed_out {
+            Vec::new()
+        } else {
+            store.settled_quota(&meta, settled)
+        };
         reports.push(SettledJson {
             settled,
             label: store.turn_label(settled)?,
             // Decided before the settlement was committed, so it is there for a turn that has one.
             auto_resume: store.auto_resume(settled.run_id(), settled.turn_number())?,
             delegate_questions: store.settled_questions(settled)?,
+            quota_lines: if json {
+                Vec::new()
+            } else {
+                report::quota_block(&quota, &meta.delegate)
+            },
+            quota,
             text_offset: offset,
             text: page.text,
         });
@@ -546,6 +563,15 @@ fn print_settled(settled_report: &SettledJson<'_>) -> Result<()> {
             )?;
         }
     }
+    // Where else the work can go, as `status` prints it while the turn is the newest.
+    for (position, line) in settled_report.quota_lines.iter().enumerate() {
+        let lead = if position == 0 {
+            "  quota       "
+        } else {
+            "                "
+        };
+        writeln!(resume, "{lead}{line}")?;
+    }
     // Its own lines under the state, ending in a newline each, or nothing.
     let mut asked = String::new();
     if !settled_report.delegate_questions.is_empty() {
@@ -596,6 +622,12 @@ struct SettledJson<'a> {
     /// The questions the turn asked.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     delegate_questions: Vec<TurnQuestion>,
+    /// What each account had left when the turn failed for a rate limit.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    quota: Vec<AccountQuota>,
+    /// The same figures as lines for a reader, lead-in first.
+    #[serde(skip)]
+    quota_lines: Vec<String>,
     text_offset: u64,
     text: String,
 }
