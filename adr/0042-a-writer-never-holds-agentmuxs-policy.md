@@ -42,9 +42,10 @@ handed as is.
 - A builder runs in a project directory, not the home.
 - A Claude continuation in an edit-permitting mode is refused; a new `start` that quotes what it
   needs of the earlier consultation is not.
-- What a CLI makes writable besides is not seen: the temporary directories Codex's
-  `workspace_write` adds, which hold agentmux's state only where `AGENTMUX_STATE_DIR` points
-  there, and `writable_roots` in the user's Codex configuration.
+- Codex's `workspace_write` writes only what agentmux grants: `writable_roots` is pinned empty, so
+  the user's configuration adds no place, and of the temporary directories it adds, `/tmp` and
+  `TMPDIR` are excluded when they hold the state directory or a machine-file location
+  (`vendor::codex::CodexTempRoots`), rather than refused, since a build needs them otherwise.
 - A consultation started before its working directory was recorded resolved runs in the
   directory as spelled, where a link re-pointed between a turn's check and its launch is not seen.
 - An automatic resume's supervisor has only the delegate's filtered environment, so its check finds

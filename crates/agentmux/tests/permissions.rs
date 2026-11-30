@@ -101,6 +101,7 @@ fn build(
         billing: None,
         read_dirs: &[],
         cwd: &std::env::temp_dir(),
+        codex_temp: agentmux::vendor::codex::CodexTempRoots::default(),
     };
     delegate.invocation(&plan, &host_env(), config)
 }
@@ -1182,6 +1183,51 @@ fn a_working_directory_is_recorded_where_its_links_lead() -> Result<()> {
             .join("project")
             .canonicalize()
             .or_fail()?)
+
+/// A Codex builder writes only its working directory: `writable_roots` is emptied, so the user's
+/// configuration cannot add a place, and a temporary directory Codex adds is excluded when it
+/// holds agentmux's state directory.
+#[gtest]
+fn a_codex_builder_cannot_write_a_temporary_directory_holding_agentmuxs_state() -> Result<()> {
+    let tmpdir = tempfile::tempdir().or_fail()?;
+    let state = tmpdir.path().join("state");
+    std::fs::create_dir_all(&state).or_fail()?;
+    let env = BTreeMap::from([
+        ("PATH".to_owned(), "/usr/bin".to_owned()),
+        (
+            "TMPDIR".to_owned(),
+            tmpdir.path().to_string_lossy().into_owned(),
+        ),
+    ]);
+    let launcher = Arc::new(ScriptedLauncher::new(codex_turns(1)));
+    let store = RunStore::open(&state, launcher.clone(), env)?;
+    store.start(&StartRequest {
+        delegate: codex(Some(SandboxMode::WorkspaceWrite), None)?,
+        question: "q".to_owned(),
+        cwd: PathBuf::from("/work/project"),
+        retention: Retention::Ttl,
+        env: BTreeMap::new(),
+        billing: None,
+        force_codex_exec: false,
+        label: None,
+    })?;
+
+    let args = launcher.launches().first().or_fail()?.args.clone();
+    assert_that!(
+        has_pair(
+            &args,
+            "--config",
+            "sandbox_workspace_write.writable_roots=[]"
+        ),
+        eq(true)
+    );
+    assert_that!(
+        has_pair(
+            &args,
+            "--config",
+            "sandbox_workspace_write.exclude_tmpdir_env_var=true"
+        ),
+        eq(true)
     );
     Ok(())
 }

@@ -52,6 +52,7 @@ pub(crate) fn prepare(
         cli_version,
         driver,
         codex_exec,
+        codex_temp,
         ..
     } = request;
 
@@ -63,7 +64,7 @@ pub(crate) fn prepare(
         let driver_plan = crate::appserver::DriverPlan {
             settings: AppServerSettings {
                 program: Vendor::Codex.program().to_owned(),
-                args: codex_app_server_args(delegate.effort.as_ref(), permissions),
+                args: codex_app_server_args(delegate.effort.as_ref(), permissions, codex_temp),
                 model: delegate.model.clone(),
                 sandbox: permissions.sandbox(),
                 network_access: permissions.network_access,
@@ -398,7 +399,7 @@ fn codex_sandbox_args(permissions: CodexPermissions, plan: &TurnPlan<'_>) -> Vec
     } else {
         vec!["--sandbox".to_owned(), sandbox.as_str().to_owned()]
     };
-    args.extend(workspace_network_args(permissions));
+    args.extend(workspace_args(permissions, plan.codex_temp));
     args
 }
 
@@ -412,19 +413,43 @@ fn unattended_approval_args() -> Vec<String> {
     ]
 }
 
-/// The override that decides a workspace-write delegate's network, when one was chosen.
+/// Which of the temporary directories Codex's `workspace_write` makes writable beside the working
+/// directory hold agentmux's own state or a place it reads its machine file from, and so must not
+/// be writable; see ADR 0042.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CodexTempRoots {
+    /// `/tmp`.
+    pub slash_tmp: bool,
+    /// The directory `TMPDIR` names.
+    pub tmpdir: bool,
+}
+
+/// The overrides that pin a workspace-write delegate's writable places and its network.
 ///
-/// Read-only without network needs none, since the legacy read-only mode has none, and the
-/// full-access mode has no network switch at all.
-fn workspace_network_args(permissions: CodexPermissions) -> Vec<String> {
-    match (permissions.sandbox(), permissions.network_access) {
-        (SandboxMode::WorkspaceWrite, Some(network)) => vec![
-            "--config".to_owned(),
-            format!("sandbox_workspace_write.network_access={network}"),
-        ],
-        (SandboxMode::WorkspaceWrite, None)
-        | (SandboxMode::ReadOnly | SandboxMode::DangerFullAccess, _) => Vec::new(),
+/// The working directory is the only place agentmux grants: `writable_roots` is emptied, so the
+/// user's configuration cannot add one, and a temporary directory Codex adds is excluded when it
+/// holds agentmux's own state or machine file (`temp`).
+/// The network is decided when one was chosen.
+/// Read-only and full access need none, since neither has writable roots and the legacy
+/// read-only mode has no network switch.
+fn workspace_args(permissions: CodexPermissions, temp: CodexTempRoots) -> Vec<String> {
+    if permissions.sandbox() != SandboxMode::WorkspaceWrite {
+        return Vec::new();
     }
+    let mut overrides = vec!["sandbox_workspace_write.writable_roots=[]".to_owned()];
+    if temp.slash_tmp {
+        overrides.push("sandbox_workspace_write.exclude_slash_tmp=true".to_owned());
+    }
+    if temp.tmpdir {
+        overrides.push("sandbox_workspace_write.exclude_tmpdir_env_var=true".to_owned());
+    }
+    if let Some(network) = permissions.network_access {
+        overrides.push(format!("sandbox_workspace_write.network_access={network}"));
+    }
+    overrides
+        .into_iter()
+        .flat_map(|value| ["--config".to_owned(), value])
+        .collect()
 }
 
 /// Argument vector that starts `codex app-server` for one turn.
@@ -438,13 +463,14 @@ fn workspace_network_args(permissions: CodexPermissions) -> Vec<String> {
 pub(crate) fn codex_app_server_args(
     effort: Option<&Effort>,
     permissions: CodexPermissions,
+    temp: CodexTempRoots,
 ) -> Vec<String> {
     let mut args = vec!["app-server".to_owned()];
     if let Some(effort) = effort {
         args.push("--config".to_owned());
         args.push(format!("model_reasoning_effort=\"{effort}\""));
     }
-    args.extend(workspace_network_args(permissions));
+    args.extend(workspace_args(permissions, temp));
     args
 }
 

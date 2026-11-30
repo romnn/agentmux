@@ -790,8 +790,7 @@ impl RunStore {
     /// granted for a Claude delegate, whose `--add-dir` it may edit as it edits `cwd`.
     /// Every symlink on the way to the machine file or the state directory counts where the link
     /// is, which a writer could replace, and where it points.
-    /// What a CLI makes writable besides is not seen: the temporary directories Codex's
-    /// `workspace_write` adds, and its configuration's `writable_roots`.
+    /// Codex's own writable roots are not checked here but pinned: see [`Self::codex_temp_roots`].
     pub(super) fn refuse_writable_policy(
         &self,
         delegate: &Delegate,
@@ -806,12 +805,7 @@ impl RunStore {
             writable.extend(continues.map(|id| self.run_dir(id)));
         }
         let store = resolved(&self.root);
-        let store_links = locations(&self.root);
-        let machine_files: Vec<PathBuf> =
-            crate::config::Config::machine_file_locations(&self.host_env)
-                .iter()
-                .flat_map(|path| locations(path))
-                .collect();
+        let (store_links, machine_files) = self.protected_locations();
         for dir in writable.iter().map(|dir| resolved(dir)) {
             let refusal = |held: &Path, what| RunError::WorkingDirectoryHoldsPolicy {
                 vendor: delegate.vendor(),
@@ -838,6 +832,36 @@ impl RunStore {
     /// Both are settled before anything is written, because neither can change while the process
     /// lives: agentmux inside a delegate spawns nothing, and a narrowed store spawns nothing of a
     /// denied vendor.
+    /// Where a write would change agentmux's state directory, and where it would change a machine
+    /// file it reads, each resolved and with every link on the way.
+    fn protected_locations(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let machine_files = crate::config::Config::machine_file_locations(&self.host_env)
+            .iter()
+            .flat_map(|path| locations(path))
+            .collect();
+        (locations(&self.root), machine_files)
+    }
+
+    /// Which of the temporary directories Codex's `workspace_write` adds hold any of
+    /// [`Self::protected_locations`].
+    fn codex_temp_roots(&self) -> crate::vendor::codex::CodexTempRoots {
+        let (store, machine_files) = self.protected_locations();
+        let holds = |root: &Path| {
+            let root = resolved(root);
+            store
+                .iter()
+                .chain(&machine_files)
+                .any(|path| path.starts_with(&root))
+        };
+        crate::vendor::codex::CodexTempRoots {
+            slash_tmp: cfg!(unix) && holds(Path::new("/tmp")),
+            tmpdir: self
+                .host_env
+                .get("TMPDIR")
+                .is_some_and(|tmpdir| holds(Path::new(tmpdir))),
+        }
+    }
+
     pub(super) fn refuse_to_spawn(&self, vendor: Vendor) -> Result<(), RunError> {
         if self.running_inside_a_delegate()? {
             return Err(RunError::Recursive);
@@ -995,6 +1019,7 @@ impl RunStore {
             billing: meta.billing,
             read_dirs: &read_dirs,
             cwd: &meta.cwd,
+            codex_temp: self.codex_temp_roots(),
         };
         let auto_resume = match resolution {
             Resolution::Configured(_) => None,
@@ -1042,6 +1067,7 @@ impl RunStore {
                 driver: self.driver.as_ref().map(super::Executable::path),
                 codex_exec: meta.force_codex_exec || self.codex_exec,
                 opencode_provider: meta.opencode_provider.as_ref(),
+                codex_temp: plan.codex_temp,
             },
         )?;
         if let Some(driver_plan) = &driver_plan {

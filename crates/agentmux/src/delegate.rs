@@ -1263,6 +1263,9 @@ pub struct TurnPlan<'a> {
     /// The directory the delegate runs in, which an agy delegate that may write is allowed to
     /// write.
     pub cwd: &'a Path,
+    /// Which of the temporary directories a Codex `workspace_write` delegate would also write
+    /// must stay unwritable.
+    pub codex_temp: codex::CodexTempRoots,
 }
 
 /// The delegate CLI's own handle on a conversation, so a later turn can continue it.
@@ -1773,6 +1776,8 @@ pub(crate) struct LaunchRequest<'a> {
     /// The provider an opencode consultation's first turn pinned, when its model selects one;
     /// only opencode reads it.
     pub(crate) opencode_provider: Option<&'a NamedProvider>,
+    /// What [`TurnPlan::codex_temp`] says, for the app-server's own overrides.
+    pub(crate) codex_temp: codex::CodexTempRoots,
 }
 
 /// One turn's launch, as its vendor prepared it.
