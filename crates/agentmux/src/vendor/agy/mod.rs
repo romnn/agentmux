@@ -181,10 +181,12 @@ const READ_ANYWHERE: &str = "read_file(*)";
 /// A deny rule wins over any rule allowing the same call.
 ///
 /// - [`SandboxMode::ReadOnly`]: `agentMode: ""`, agy's default execution mode, under which agy's
-///   terminal sandbox mounts everything read-only, the working directory too, and
+///   terminal sandbox on Linux mounts everything read-only, the working directory too, while on
+///   macOS, Seatbelt, it still lets a command write `/tmp` and `$TMPDIR`; and
 ///   `toolPermission: "proceed-in-sandbox"`, which runs every command in that sandbox and asks, so
-///   denies, before one leaves it; native file writes are denied. A command that writes fails
-///   there rather than being denied, so the turn goes on, as a Codex reviewer's does.
+///   denies, before one leaves it; native file writes are denied. A command whose write the
+///   sandbox blocks fails there rather than being denied, so the turn goes on, as a Codex
+///   reviewer's does.
 /// - [`SandboxMode::WorkspaceWrite`]: `agentMode: "accept-edits"`, under which the sandbox mounts
 ///   the working directory writable, also with `proceed-in-sandbox`.
 ///   `auto` mounts it writable too, but lets a reviewing model approve leaving the sandbox.

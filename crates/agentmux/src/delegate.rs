@@ -725,9 +725,9 @@ impl std::fmt::Display for Billing {
 ///
 /// A consultation is a second opinion, so `ReadOnly` is the default.
 /// `WorkspaceWrite` exists because a delegate asked to produce a large artefact cannot deliver it
-/// through a read-only sandbox — a read-only delegate told to write its report to a path completes
-/// the work, fails the write, and reports the failure instead of the findings — and because a
-/// delegate may be asked to build.
+/// through a read-only sandbox — a read-only delegate whose report write its sandbox blocks
+/// completes the work, fails the write, and reports the failure instead of the findings — and
+/// because a delegate may be asked to build.
 /// `DangerFullAccess` lifts the sandbox altogether; a launch may ask for it only when the machine
 /// file raises the vendor's `max_sandbox` to it.
 /// What each mode lets a vendor do is that vendor's: see `vendor::codex::codex_args` and
@@ -750,7 +750,8 @@ impl std::fmt::Display for Billing {
 #[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxMode {
-    /// Commands may read files and write none.
+    /// Commands may read files and write none, except in the temporary directories agy's sandbox
+    /// leaves writable on macOS.
     #[default]
     ReadOnly,
     /// Commands may also write inside the working directory, and for Codex the roots it adds to

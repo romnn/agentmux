@@ -23,6 +23,9 @@ a request for permission that the rule would grant too. Without it, headless agy
 Native file writes stay denied
 (`write_file(*)`). A command that writes fails with "Read-only file system", which is a failed
 command rather than a denial, so the turn goes on. This was measured on Linux with agy 1.5.20.
+On macOS 26.6.2, where the sandbox is Seatbelt, the same agy fails such a write with "Operation not
+permitted", and still lets a command write `/tmp` and `$TMPDIR`
+([0041](0041-agy-writes-through-its-terminal-sandbox.md)).
 This supersedes 0035's denial of commands.
 
 `--sandbox` overrides a user's saved `enableTerminalSandbox`. Because the sandbox refuses a rule

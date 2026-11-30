@@ -691,20 +691,26 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   `useG1Credits: false`, so a model whose quota is used up stops rather than spending AI credits.
   Every mode allows reading any file on the disk, as a Codex delegate can, because headless agy
   ends its turn on any call it denies. `read_only`, the default, runs commands in agy's terminal
-  sandbox, which mounts every directory read-only, so a reviewer can run `git diff` or `rg`, and a
-  command that writes fails without ending the turn; the sandbox does not cut the network. agy's
-  own file writes are denied, and fetching a URL with its own tool asks, which headless agy denies.
-  The sandbox hides your home, so tools under hidden paths such as mise's shims are not found by a
-  sandboxed command, in this mode or the next; where the sandbox cannot start, every command is
-  refused.
+  sandbox, so a reviewer can run `git diff` or `rg`, and a command whose write the sandbox blocks
+  fails without ending the turn; the sandbox does not cut the network. On Linux it mounts every directory
+  read-only. On macOS it is Seatbelt, which still lets a command write `/tmp` and your temporary
+  directory; probed there, writes to a working directory under your home, its `.git` and a
+  directory beside it failed, and a checkout inside a temporary directory was not probed. agy's own file writes are denied, and fetching a URL with its own tool asks, which
+  headless agy denies.
+  On Linux the sandbox hides your home, so tools under hidden paths such as mise's shims are not
+  found by a sandboxed command, in this mode or the next; on macOS, probed in your own home, a
+  sandboxed command found mise's shims and ran `cargo`. Where the sandbox cannot start, every
+  command is refused.
   The two modes that write are asked for with `sandbox`, within `[agy.limits] max_sandbox`, which
   is `workspace_write` unless set:
   - `workspace_write` runs commands in agy's terminal sandbox (`--sandbox`, `accept-edits`,
     `proceed-in-sandbox`), and a command asking to leave the sandbox is refused. agy documents
     its own temporary and build-cache directories as writable there too; probed on Linux, the
     working directory was writable, while `.git`, the home and `/tmp` were read-only and other
-    directories were not there. agy's own file tools may write the working directory, and not
-    its `.git`. Before each such turn agentmux asks agy whether its sandbox starts
+    directories were not there. Probed on macOS in your own home, the working directory, `/tmp`
+    and your temporary directory were writable, while `.git`, a directory beside the working
+    directory, the home, `~/.cache` and `~/Library/Caches` were not. agy's own file tools may write the working directory, and not its `.git`. Before
+    each such turn agentmux asks agy whether its sandbox starts
     (`agy --sandbox --print=/help`, which calls no model), and refuses the launch with agy's own
     reason where it does not, since every command would be refused: where AppArmor restricts
     unprivileged user namespaces, as Ubuntu does by default, it needs a profile granting agy's

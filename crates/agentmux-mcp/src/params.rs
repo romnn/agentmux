@@ -180,8 +180,9 @@ pub struct PermissionParams {
     /// `codex` and `agy`.
     /// `read_only` is right for a review.
     /// Use `workspace_write` only when the delegate must write a file itself — a read-only
-    /// delegate told to write its report completes the work, fails the write, and reports the
-    /// failure instead of the findings.
+    /// delegate whose report write its sandbox blocks completes the work, fails the write, and
+    /// reports the failure instead of the findings.
+    /// On macOS a read-only `agy` delegate's commands can still write `/tmp` and `$TMPDIR`.
     /// `danger_full_access` lifts the sandbox and is refused unless this machine allows it.
     /// For an `agy` delegate, `workspace_write` runs its commands in agy's terminal sandbox.
     #[serde(default)]
