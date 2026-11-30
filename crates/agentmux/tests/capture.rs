@@ -1455,6 +1455,24 @@ fn an_unknown_agy_model_is_model_unavailable() {
     assert_that!(session, none());
 }
 
+/// An exhausted agy usage window is a rate limit, and the failure keeps agy's note of when the
+/// window resets.
+#[gtest]
+fn an_exhausted_agy_window_is_rate_limited() {
+    let Fold { turn, .. } = stream::fold(Vendor::Agy, 0, "q", fixtures::AGY_QUOTA_REACHED);
+
+    assert_that!(
+        turn.outcome,
+        matches_pattern!(Outcome::Failed {
+            kind: eq(&FailureKind::RateLimited),
+            detail: all![
+                starts_with("Individual quota reached."),
+                contains_substring("Resets in 1h40m53s.")
+            ]
+        })
+    );
+}
+
 /// Every other agy error stays unclassified, an overload included: a classified overload would
 /// have agentmux resume the consultation at a cost, on a guess at agy's wording.
 #[gtest]

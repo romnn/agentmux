@@ -727,8 +727,8 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
 
 A call agy denied ends a run that still reports success; a turn that then gave no answer is reported
 as failed, naming what was denied or what a refused tool call said. agy's failures are quoted as
-they come; only an unknown model is classified, as `model unavailable`, so an overloaded agy model is
-not resumed automatically. Its tokens are its conversation's running total, with cache reads counted
+they come; only an unknown model, as `model unavailable`, and an exhausted usage window, as
+`rate limited`, are classified, so an overloaded agy model is not resumed automatically. Its tokens are its conversation's running total, with cache reads counted
 beside the input, and it reports no price.
 
 ### pi, the pi coding agent

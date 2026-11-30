@@ -667,6 +667,11 @@ pub mod fixtures {
     /// An agy model the CLI does not know: a lone `result` with `status: "ERROR"` and no session.
     pub const AGY_UNKNOWN_MODEL: &str = include_str!("../fixtures/agy/unknown-model.jsonl");
 
+    /// An agy turn refused because its Gemini usage window was exhausted: a payload-free
+    /// `error_message` step, then a `result` with `status: "ERROR"` whose `error` says when the
+    /// window resets.
+    pub const AGY_QUOTA_REACHED: &str = include_str!("../fixtures/agy/quota-reached.jsonl");
+
     /// An agy turn under agentmux's deny rules, read as a stream-json question: its write and its
     /// command failed as `tool` steps ending `ERROR`, and it answered.
     pub const AGY_RULE_DENIED: &str = include_str!("../fixtures/agy/rule-denied.jsonl");
@@ -748,6 +753,7 @@ pub mod fixtures {
             fixture(Agy, "agy/resume", AGY_RESUME),
             fixture(Agy, "agy/background", AGY_BACKGROUND),
             fixture(Agy, "agy/unknown-model", AGY_UNKNOWN_MODEL),
+            fixture(Agy, "agy/quota-reached", AGY_QUOTA_REACHED),
             fixture(Agy, "agy/rule-denied", AGY_RULE_DENIED),
             fixture(Pi, "pi/tool-use", PI_TOOL_USE),
             fixture(Opencode, "opencode/tool-use", OPENCODE_TOOL_USE),
