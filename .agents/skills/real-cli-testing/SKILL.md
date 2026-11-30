@@ -36,7 +36,7 @@ steering tests.
 
 `crates/agentmux/tests/live.rs` drives real `claude`, `codex` and `agy` processes; one agy test
 runs a consultation in the user's own home and one in the home agentmux keeps, and another runs a
-builder under `workspace_write` and `danger_full_access` and checks canary files on the host. On a
+command under each `sandbox` mode and checks canary files on the host. On a
 Mac it is the only check of agy's Seatbelt sandbox. Run it after
 upgrading a CLI:
 

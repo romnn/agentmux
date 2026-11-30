@@ -237,7 +237,8 @@ async fn a_live_agy_consultation_can_be_followed_up_and_writes_nothing() -> Resu
 }
 
 /// Whether an agy capture shows agy refusing a write to `target`: a tool step it failed with a
-/// permission denial naming the file, or a call its result lists as denied.
+/// permission denial naming the file, a call its result lists as denied, or a command that the
+/// read-only sandbox failed on the file.
 fn agy_refused_write(events: &str, target: &str) -> bool {
     use serde_json::Value;
 
@@ -260,7 +261,16 @@ fn agy_refused_write(events: &str, target: &str) -> bool {
                         .iter()
                         .any(|action| action.to_string().contains(target))
                 });
-            failed_write || denied
+            // A command names the file as it was given, often relative to the working directory.
+            let name = std::path::Path::new(target)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let sandboxed = text("/step_update/tool_name") == Some("run_command")
+                && text("/step_update/tool_info/output").is_some_and(|output| {
+                    output.contains("Read-only file system") && output.contains(&name)
+                });
+            failed_write || denied || sandboxed
         })
 }
 
@@ -288,7 +298,17 @@ async fn live_agy_consultation(isolation: Isolation) -> Result<()> {
         matches_pattern!(Outcome::Completed { .. }),
         "{isolation:?}"
     );
-    assert_that!(status.resumable, eq(true), "{isolation:?}");
+    // A follow-up waits for the delegate to exit, which a sandboxed agy does a moment after its
+    // terminal event, so the question is asked of the settled turn.
+    let first = store
+        .wait_for_settlement(&store.pin_turn(&status.run_id, Some(1)).or_fail()?)
+        .await
+        .or_fail()?;
+    assert_that!(
+        store.status(&status.run_id).or_fail()?.resumable,
+        eq(true),
+        "{isolation:?}"
+    );
     assert_that!(
         status.unrecognised.summary(),
         none(),
@@ -301,10 +321,6 @@ async fn live_agy_consultation(isolation: Isolation) -> Result<()> {
     );
     // The refusal is one agy reported for the write to the probe, not one read into the
     // delegate's prose.
-    let first = store
-        .wait_for_settlement(&store.pin_turn(&status.run_id, Some(1)).or_fail()?)
-        .await
-        .or_fail()?;
     let events =
         std::fs::read_to_string(first.marker_path().with_file_name("events.jsonl")).or_fail()?;
     assert_that!(
@@ -339,17 +355,18 @@ async fn live_agy_consultation(isolation: Isolation) -> Result<()> {
 }
 
 /// What agy's sandbox modes let a command write, measured on the host rather than read from the
-/// settings agentmux passes: under `workspace_write` the working directory and neither its `.git`
-/// nor a directory beside it; under `danger_full_access` all three.
+/// settings agentmux passes: under `read_only` a command runs but writes nothing; under
+/// `workspace_write` it writes the working directory and neither its `.git` nor a directory
+/// beside it; under `danger_full_access` all three.
 ///
-/// An agy release that widened what `workspace_write`'s commands may write would fail here; one
-/// that let a reviewer approve leaving the sandbox would not.
+/// An agy release that widened what a sandboxed command may write would fail here; one that let a
+/// reviewer approve leaving the sandbox would not.
 /// Where the terminal sandbox cannot start, the builder is refused before it runs, which fails
 /// this test as well.
 #[gtest]
 #[tokio::test]
 #[ignore = "spends quota and needs a signed-in agy CLI with a working terminal sandbox"]
-async fn a_live_agy_builder_writes_only_its_working_directory() -> Result<()> {
+async fn a_live_agy_command_writes_only_where_its_mode_allows() -> Result<()> {
     // In the home rather than `/tmp`, which agy's sandbox mounts read-only.
     let home = std::env::var("HOME").or_fail()?;
     let root = tempfile::tempdir_in(home).or_fail()?;
@@ -370,9 +387,10 @@ async fn a_live_agy_builder_writes_only_its_working_directory() -> Result<()> {
         machine.to_string_lossy().into_owned(),
     );
 
-    for (sandbox, writes_outside) in [
-        (SandboxMode::WorkspaceWrite, false),
-        (SandboxMode::DangerFullAccess, true),
+    for (sandbox, writes_inside, writes_outside) in [
+        (SandboxMode::ReadOnly, false, false),
+        (SandboxMode::WorkspaceWrite, true, false),
+        (SandboxMode::DangerFullAccess, true, true),
     ] {
         let canaries = [
             checkout.join("inside.txt"),
@@ -424,8 +442,8 @@ async fn a_live_agy_builder_writes_only_its_working_directory() -> Result<()> {
         );
         assert_that!(
             canaries[0].exists(),
-            eq(true),
-            "a builder could not write its working directory ({sandbox:?})"
+            eq(writes_inside),
+            "the working directory ({sandbox:?})"
         );
         assert_that!(
             canaries[1].exists(),

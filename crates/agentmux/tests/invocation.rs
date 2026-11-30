@@ -271,20 +271,21 @@ fn every_delegate_captures_its_whole_stream() -> Result<()> {
                     eq(true),
                     "{label}"
                 );
-                // Read-only: commands, writes, MCP, the browser and downloads are denied.
+                // Read-only: commands run in agy's read-only sandbox; native writes, MCP, the
+                // browser and downloads are denied.
+                assert_that!(args.contains(&"--sandbox".to_owned()), eq(true), "{label}");
                 let settings = agy_settings(args)?;
                 assert_that!(
                     settings["toolPermission"],
-                    eq(&serde_json::json!("request-review"))
+                    eq(&serde_json::json!("proceed-in-sandbox"))
                 );
                 assert_that!(
                     settings["permissions"]["deny"],
                     eq(&serde_json::json!([
-                        "command(*)",
-                        "write_file(*)",
                         "mcp(*)",
                         "execute_url(*)",
-                        "download_url(*)"
+                        "download_url(*)",
+                        "write_file(*)"
                     ]))
                 );
             }
@@ -1964,18 +1965,20 @@ impl AgyMachine {
 
 /// The settings every agy launch pins, whatever the user's own say, followed by the user's own
 /// deny rules and ask rules when the launch carries them over.
-fn pinned_agy_settings(user_deny: &[&str], user_ask: &[&str]) -> serde_json::Value {
-    let mut deny = vec![
-        "command(*)",
-        "write_file(*)",
+fn pinned_agy_settings(user_deny: &[String], user_ask: &[String]) -> serde_json::Value {
+    let mut deny: Vec<String> = [
         "mcp(*)",
         "execute_url(*)",
         "download_url(*)",
-    ];
+        "write_file(*)",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
     deny.extend_from_slice(user_deny);
     serde_json::json!({
         "agentMode": "",
-        "toolPermission": "request-review",
+        "toolPermission": "proceed-in-sandbox",
         "permissions": {"allow": ["read_file(*)"], "deny": deny, "ask": user_ask},
         "useG1Credits": false,
     })
@@ -2009,20 +2012,22 @@ fn an_inheriting_agy_launch_keeps_the_users_deny_and_ask_rules_and_nothing_wider
     let machine = AgyMachine::new()?;
     machine.user_settings(PERMISSIVE_AGY_SETTINGS)?;
     let invocation = machine.launch(Isolation::Inherit)?.or_fail()?;
+    let workspace = agy_workspace(&machine).display().to_string();
 
+    // Relative paths are made absolute, which agy's sandbox needs, and one leaving the workspace,
+    // which matches nothing there, is dropped.
     assert_that!(
         agy_settings(invocation.args())?,
         eq(&pinned_agy_settings(
             &[
-                "read_file(/work/project/barred.txt)",
-                "write_file(secrets/)",
-                "write_file(../project/keys/)",
-                "write_file(../outside/)",
+                "read_file(/work/project/barred.txt)".to_owned(),
+                format!("write_file({workspace}/secrets/)"),
+                format!("write_file({workspace}/keys/)"),
             ],
             &[
-                "read_url(*)",
-                "write_file(./target/)",
-                "read_file(file:///etc/hosts)",
+                "read_url(*)".to_owned(),
+                format!("write_file({workspace}/target/)"),
+                "read_file(file:///etc/hosts)".to_owned(),
             ]
         ))
     );
@@ -2191,7 +2196,7 @@ fn an_agy_settings_file_is_read_as_agy_reads_it() -> Result<()> {
     let invocation = machine.launch(Isolation::Inherit)?.or_fail()?;
     assert_that!(
         agy_settings(invocation.args())?,
-        eq(&pinned_agy_settings(&["command(git push)"], &[]))
+        eq(&pinned_agy_settings(&["command(git push)".to_owned()], &[]))
     );
 
     machine.user_settings(r#"{"permissions": {"deny": "command(*)"}}"#)?;
