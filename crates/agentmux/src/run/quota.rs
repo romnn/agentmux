@@ -58,20 +58,16 @@ impl RunStore {
         reported
     }
 
-    /// The accounts' figures for `settled`, when it failed for a rate limit: those cached when its
-    /// failure was first read, or probed now.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RunError::NotFound`] when the consultation is gone, and [`RunError::Io`] when its
-    /// record cannot be read.
+    /// The accounts' figures for `settled`, a turn of the consultation `meta` records, when it
+    /// failed for a rate limit: those cached when its failure was first read, or probed now.
+    #[must_use]
     pub fn settled_quota(
         &self,
+        meta: &Meta,
         settled: &SettledTurn,
-    ) -> Result<Vec<crate::quota::AccountQuota>, RunError> {
-        let meta = self.meta(settled.run_id())?;
+    ) -> Vec<crate::quota::AccountQuota> {
         let turn = self.turn_dir(settled.run_id(), settled.turn_index());
-        Ok(self.quota_for_failure(&turn, &meta, settled.outcome()))
+        self.quota_for_failure(&turn, meta, settled.outcome())
     }
 
     /// Ask each configured account what it has left, for `vendor` or for every vendor.

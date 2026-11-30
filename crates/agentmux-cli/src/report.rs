@@ -473,18 +473,23 @@ fn report_waited(store: &RunStore, waited: &Waited, json: bool) -> Result<WaitSt
     for settled in &waited.settled {
         let offset = settled.section_offset();
         let page = settled.page(offset, usize::MAX)?;
-        let quota = store.settled_quota(settled)?;
+        // Nothing is probed for a wait that has already run out of time.
+        let meta = store.meta(settled.run_id())?;
+        let quota = if waited.timed_out {
+            Vec::new()
+        } else {
+            store.settled_quota(&meta, settled)
+        };
         reports.push(SettledJson {
             settled,
             label: store.turn_label(settled)?,
             // Decided before the settlement was committed, so it is there for a turn that has one.
             auto_resume: store.auto_resume(settled.run_id(), settled.turn_number())?,
             delegate_questions: store.settled_questions(settled)?,
-            quota_lines: if quota.is_empty() {
+            quota_lines: if json {
                 Vec::new()
             } else {
-                let delegate = store.turn_delegate(&store.meta(settled.run_id())?, settled)?;
-                report::quota_block(&quota, &delegate)
+                report::quota_block(&quota, &meta.delegate)
             },
             quota,
             text_offset: offset,

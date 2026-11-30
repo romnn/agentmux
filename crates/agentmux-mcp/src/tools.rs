@@ -552,10 +552,7 @@ impl AgentMux {
             .store
             .auto_resume(&id, settled.turn_number())
             .map_err(|error| run_error(&error))?;
-        let quota = self
-            .store
-            .settled_quota(&settled)
-            .map_err(|error| run_error(&error))?;
+        let quota = self.store.settled_quota(&meta, &settled);
         let context = render::SettledContext {
             meta: &meta,
             delegate: &delegate,
