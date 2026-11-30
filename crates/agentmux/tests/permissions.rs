@@ -923,6 +923,42 @@ fn an_agy_delegate_writes_only_where_the_owner_allows_it() -> Result<()> {
     Ok(())
 }
 
+/// An agy builder is refused where agy's terminal sandbox cannot start, which would refuse every
+/// command it ran, and the refusal quotes agy's own reason; a read-only consultation still runs.
+#[gtest]
+fn an_agy_builder_is_refused_where_its_sandbox_cannot_start() -> Result<()> {
+    let reason = "AppArmor restricts unprivileged user namespaces";
+    let agy = |sandbox| -> Result<Delegate> {
+        Ok(Delegate {
+            model: ModelId::parse("gemini-3.8-flash-low").or_fail()?,
+            effort: None,
+            account: AccountChoice::Default,
+            isolation: Some(Isolation::Inherit),
+            permissions: Permissions::Agy { sandbox },
+        })
+    };
+    let launcher = ScriptedLauncher::new([Script::completed(fixtures::AGY_TOOL_USE)])
+        .with_agy_sandbox_unavailable(reason);
+    let machine = Machine::new("", launcher)?;
+
+    let refused = machine
+        .store
+        .start(&machine.request(agy(SandboxMode::WorkspaceWrite)?));
+    assert_that!(
+        refused,
+        err(matches_pattern!(RunError::AgySandboxUnavailable {
+            reason: eq(reason)
+        }))
+    );
+    assert_that!(
+        machine
+            .store
+            .start(&machine.request(agy(SandboxMode::ReadOnly)?)),
+        ok(anything())
+    );
+    Ok(())
+}
+
 /// `sandbox` is an agy option as well as a Codex one, and an agy record written before agentmux
 /// kept it reads as the read-only mode that record ran under.
 #[gtest]

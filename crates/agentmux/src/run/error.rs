@@ -88,6 +88,17 @@ pub enum RunError {
         /// What that is: the machine file, or the state directory.
         what: &'static str,
     },
+    /// An agy delegate that may build was asked for where agy's terminal sandbox cannot start, so
+    /// every command it ran would be refused.
+    #[error(
+        "Cannot launch agy with sandbox=\"workspace_write\": its terminal sandbox cannot start \
+         here, so every command it ran would be refused. agy says: {reason}. Fix that, or ask for \
+         sandbox=\"read_only\", or for \"danger_full_access\" where the machine file allows it."
+    )]
+    AgySandboxUnavailable {
+        /// Why, in agy's own words, with the fix it suggests.
+        reason: String,
+    },
     /// A child could not be launched.
     #[error(transparent)]
     Launch(#[from] LaunchError),

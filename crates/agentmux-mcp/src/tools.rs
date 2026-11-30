@@ -846,7 +846,9 @@ fn run_error(error: &agentmux::run::RunError) -> ErrorData {
         // The operator blocked the model, and the message names the one to ask for instead.
         | RunError::ModelBlocked { .. }
         // The working directory was the caller's choice, and the message names what to change.
-        | RunError::WorkingDirectoryHoldsPolicy { .. } => {
+        | RunError::WorkingDirectoryHoldsPolicy { .. }
+        // The sandbox was the caller's choice, and the message names agy's fix and the other modes.
+        | RunError::AgySandboxUnavailable { .. } => {
             ErrorData::invalid_params(error.to_string(), None)
         }
         // A configuration file is read on every launch whatever the call names, so no argument

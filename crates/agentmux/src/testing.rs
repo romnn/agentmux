@@ -223,6 +223,9 @@ pub struct ScriptedLauncher {
     flushed: Mutex<BTreeSet<u32>>,
     gone_pids: Mutex<BTreeSet<u32>>,
     cli_version: Option<String>,
+    /// What [`Launcher::agy_sandbox_unavailable`] reports, set by
+    /// [`ScriptedLauncher::with_agy_sandbox_unavailable`].
+    agy_sandbox_unavailable: Option<String>,
     /// The directory, owned by the test, that each scripted CLI may save the session it announces
     /// in, or `None` for one that saves nothing.
     sessions_in: Option<PathBuf>,
@@ -245,6 +248,7 @@ impl ScriptedLauncher {
             flushed: Mutex::new(BTreeSet::new()),
             gone_pids: Mutex::new(BTreeSet::new()),
             cli_version: None,
+            agy_sandbox_unavailable: None,
             sessions_in: None,
             observations: Mutex::new(BTreeMap::new()),
         }
@@ -255,6 +259,14 @@ impl ScriptedLauncher {
     #[must_use]
     pub fn with_cli_version(mut self, version: &str) -> Self {
         self.cli_version = Some(version.to_owned());
+        self
+    }
+
+    /// The same launcher, on a machine where agy's terminal sandbox cannot start, for the
+    /// `reason` agy gives.
+    #[must_use]
+    pub fn with_agy_sandbox_unavailable(mut self, reason: &str) -> Self {
+        self.agy_sandbox_unavailable = Some(reason.to_owned());
         self
     }
 
@@ -391,6 +403,10 @@ impl Launcher for ScriptedLauncher {
                 .clone()
                 .unwrap_or_else(|| format!("{} (scripted)", invocation.program())),
         )
+    }
+
+    fn agy_sandbox_unavailable(&self, _invocation: &Invocation) -> Option<String> {
+        self.agy_sandbox_unavailable.clone()
     }
 
     fn launch(&self, spec: &LaunchSpec<'_>) -> Result<Launched, LaunchError> {

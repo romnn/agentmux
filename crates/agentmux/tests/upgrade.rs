@@ -107,6 +107,10 @@ impl Launcher for UpgradedDuringProbe {
         std::fs::write(&self.executable, "agentmux 0.0.10, upgraded").ok()?;
         self.scripted.version(invocation, cwd)
     }
+
+    fn agy_sandbox_unavailable(&self, invocation: &Invocation) -> Option<String> {
+        self.scripted.agy_sandbox_unavailable(invocation)
+    }
 }
 
 /// An upgrade that lands while a launch is being prepared is caught just before the spawn, and

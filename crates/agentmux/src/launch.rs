@@ -32,7 +32,7 @@
 //! the hook-reopen case — with no credentials and no network.
 //! It is the seam that pays; everything else stays concrete.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt as _;
@@ -240,10 +240,21 @@ pub trait Launcher: Send + Sync {
     /// program the turn runs, and bounded by [`VERSION_TIMEOUT`], because it is asked before every
     /// launch and a launch must not wait on it.
     fn version(&self, invocation: &Invocation, cwd: &Path) -> Option<String>;
+
+    /// What agy says keeps its terminal sandbox from starting, as it logs it, or `None` when the
+    /// sandbox starts or the check could not tell.
+    ///
+    /// Asked of the agy an invocation runs with `--sandbox --print=/help`, which calls no model,
+    /// in a home of its own so that none of the user's MCP servers start, and bounded by
+    /// [`AGY_SANDBOX_CHECK_TIMEOUT`].
+    fn agy_sandbox_unavailable(&self, invocation: &Invocation) -> Option<String>;
 }
 
 /// How long a CLI is given to say its version.
 pub const VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long agy is given to say whether its terminal sandbox starts; it took two seconds on Linux.
+pub const AGY_SANDBOX_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// What one non-blocking wait on a retained handle said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -367,62 +378,38 @@ fn open_append(path: &Path) -> Result<File, LaunchError> {
 
 impl Launcher for ProcessLauncher {
     fn version(&self, invocation: &Invocation, cwd: &Path) -> Option<String> {
-        use std::io::{Read as _, Seek as _};
-        use std::process::Stdio;
+        run_bounded(
+            invocation,
+            &["--version"],
+            cwd,
+            &BTreeMap::new(),
+            VERSION_TIMEOUT,
+        )
+        .filter(|version| !version.is_empty())
+    }
 
-        /// The most of what the CLI prints that is read, which a version fits many times over.
-        const MAX_VERSION_OUTPUT_BYTES: u64 = 4096;
+    fn agy_sandbox_unavailable(&self, invocation: &Invocation) -> Option<String> {
+        /// What agy logs, at the start of a session, when the sandbox cannot start.
+        const UNAVAILABLE: &str = "Terminal sandbox unavailable:";
 
-        let mut env = invocation.env().clone();
-        if invocation.billing() == Billing::Subscription {
-            scrub_billing_env(&mut env);
-        }
-        // Into a file rather than a pipe: a descendant that inherited a pipe can hold it open
-        // after the CLI itself has exited, and reading it would then outlast the deadline, where
-        // a file is read for what it holds.
-        let mut version_output_file = tempfile::tempfile().ok()?;
-        let spawn = |program: &str| {
-            std::process::Command::new(program)
-                .arg("--version")
-                .current_dir(cwd)
-                .env_clear()
-                .envs(&env)
-                .stdin(Stdio::null())
-                .stdout(Stdio::from(version_output_file.try_clone()?))
-                .stderr(Stdio::null())
-                .spawn()
-        };
-        keep_std_handles_from_children();
-        let program = invocation.program();
-        let spawned = spawn(program);
-        // An npm-installed CLI on Windows is a `.cmd` shim, which `Command` does not find by its
-        // bare name.
-        #[cfg(windows)]
-        let spawned = spawned.or_else(|_| spawn(&format!("{program}.cmd")));
-        let mut child = spawned.ok()?;
-
-        let deadline = std::time::Instant::now() + VERSION_TIMEOUT;
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) if status.success() => break,
-                Ok(None) if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                Ok(Some(_) | None) | Err(_) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-            }
-        }
-        version_output_file.rewind().ok()?;
-        let mut bytes = Vec::new();
-        version_output_file
-            .take(MAX_VERSION_OUTPUT_BYTES)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        Some(String::from_utf8_lossy(&bytes).trim().to_owned())
-            .filter(|version| !version.is_empty())
+        let scratch = tempfile::tempdir().ok()?;
+        let home = scratch.path().join("home");
+        std::fs::create_dir(&home).ok()?;
+        let log = scratch.path().join("agy.log");
+        let log_arg = log.to_string_lossy().into_owned();
+        // Its exit says nothing about the sandbox; the log does.
+        let _ = run_bounded(
+            invocation,
+            &["--sandbox", "--print=/help", "--log-file", &log_arg],
+            scratch.path(),
+            &BTreeMap::from([("HOME".to_owned(), home.to_string_lossy().into_owned())]),
+            AGY_SANDBOX_CHECK_TIMEOUT,
+        );
+        let logged = std::fs::read_to_string(&log).ok()?;
+        logged
+            .lines()
+            .find_map(|line| line.split_once(UNAVAILABLE))
+            .map(|(_, reason)| reason.trim().to_owned())
     }
 
     fn launch(&self, spec: &LaunchSpec<'_>) -> Result<Launched, LaunchError> {
@@ -840,4 +827,72 @@ mod platform {
             let _ = process.kill();
         }
     }
+}
+
+/// What `invocation`'s program prints on stdout for `args`, run in `cwd` with the delegate's
+/// environment and `env_overrides` over it, when it exits successfully within `timeout`; `None`
+/// when it cannot be run, fails, or outlasts the deadline, which kills it.
+fn run_bounded(
+    invocation: &Invocation,
+    args: &[&str],
+    cwd: &Path,
+    env_overrides: &BTreeMap<String, String>,
+    timeout: std::time::Duration,
+) -> Option<String> {
+    use std::io::{Read as _, Seek as _};
+    use std::process::Stdio;
+
+    /// The most of what the CLI prints that is read, which a version fits many times over.
+    const MAX_OUTPUT_BYTES: u64 = 4096;
+
+    let mut env = invocation.env().clone();
+    if invocation.billing() == Billing::Subscription {
+        scrub_billing_env(&mut env);
+    }
+    env.extend(env_overrides.clone());
+    // Into a file rather than a pipe: a descendant that inherited a pipe can hold it open after
+    // the CLI itself has exited, and reading it would then outlast the deadline, where a file is
+    // read for what it holds.
+    let mut output_file = tempfile::tempfile().ok()?;
+    let spawn = |program: &str| {
+        std::process::Command::new(program)
+            .args(args)
+            .current_dir(cwd)
+            .env_clear()
+            .envs(&env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(output_file.try_clone()?))
+            .stderr(Stdio::null())
+            .spawn()
+    };
+    keep_std_handles_from_children();
+    let program = invocation.program();
+    let spawned = spawn(program);
+    // An npm-installed CLI on Windows is a `.cmd` shim, which `Command` does not find by its bare
+    // name.
+    #[cfg(windows)]
+    let spawned = spawned.or_else(|_| spawn(&format!("{program}.cmd")));
+    let mut child = spawned.ok()?;
+
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Ok(Some(_) | None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    output_file.rewind().ok()?;
+    let mut bytes = Vec::new();
+    output_file
+        .take(MAX_OUTPUT_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(String::from_utf8_lossy(&bytes).trim().to_owned())
 }

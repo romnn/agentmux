@@ -61,7 +61,10 @@ and deny rules for MCP calls, browser actions and downloads:
 - `workspace_write` passes `--sandbox`, `agentMode: "accept-edits"` and
   `toolPermission: "proceed-in-sandbox"`, allows `write_file(<cwd>/)`, denies
   `write_file(<cwd>/.git/)`, and sets `allowNonWorkspaceAccess: false`.
-  Where the sandbox cannot start, agentmux detects nothing: every command is refused.
+  Where the sandbox cannot start, every command would be refused, so the run store asks agy before
+  each such turn (`Launcher::agy_sandbox_unavailable`, `agy --sandbox --print=/help` in a scratch
+  home, which calls no model) and refuses the launch with agy's reason
+  (`RunError::AgySandboxUnavailable`).
 - `danger_full_access` keeps agy's default mode and `request-review`, allows `command(*)` and the
   same file writes, passes no `--sandbox` and sets `enableTerminalSandbox: false`: commands are
   not confined.
