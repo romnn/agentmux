@@ -203,7 +203,8 @@ const AGY_ALWAYS_DENIED: [&str; 3] = ["mcp(*)", "execute_url(*)", "download_url(
 /// user's settings cannot open the rest of the disk to agy's own file tools.
 ///
 /// `--settings` replaces the user's whole `permissions` object rather than merging its lists, so
-/// the user's own `deny` and `ask` rules are carried over beside these.
+/// the user's own `deny` and `ask` rules are carried over beside these, their relative file paths
+/// made absolute in the write modes ([`absolute_rule`]).
 /// Their `allow` rules are not, since those only widen what a delegate may do.
 /// A read-only delegate reads files and fetches URLs at agy's own defaults: a read is allowed, and
 /// a fetch asks, which headless agy denies.
@@ -242,13 +243,18 @@ fn agy_settings(
             .into_iter()
             .map(str::to_owned)
             .chain([format!("write_file({cwd}/.git/)")])
-            .chain(user_deny)
+            .chain(user_deny.map(|rule| absolute_rule(&rule, cwd)))
+            .collect();
+        let ask: Vec<String> = user_rules
+            .ask
+            .iter()
+            .map(|rule| absolute_rule(rule, cwd))
             .collect();
         let mut settings = serde_json::json!({
             "agentMode": agent_mode,
             "toolPermission": tool_permission,
             "allowNonWorkspaceAccess": false,
-            "permissions": {"allow": allow, "deny": deny, "ask": user_rules.ask},
+            "permissions": {"allow": allow, "deny": deny, "ask": ask},
             "useG1Credits": false,
         });
         if let (SandboxMode::DangerFullAccess, Some(settings)) = (sandbox, settings.as_object_mut())
@@ -258,6 +264,25 @@ fn agy_settings(
         settings
     };
     Ok(settings.to_string())
+}
+
+/// `rule` with a relative `read_file` or `write_file` path made absolute below `cwd`.
+///
+/// agy's terminal sandbox refuses to build its profile from a relative path ("non-absolute file
+/// path"), which leaves every command unable to run; elsewhere agy reads one below a workspace
+/// root, and a delegate that may write has `cwd` as its only one, so the meaning is kept.
+fn absolute_rule(rule: &str, cwd: &str) -> String {
+    for action in ["read_file(", "write_file("] {
+        if let Some(path) = rule
+            .strip_prefix(action)
+            .and_then(|rest| rest.strip_suffix(')'))
+            && path != "*"
+            && !Path::new(path).is_absolute()
+        {
+            return format!("{action}{cwd}/{path})");
+        }
+    }
+    rule.to_owned()
 }
 
 /// `path` as an agy permission rule names it, without a trailing `/`.
