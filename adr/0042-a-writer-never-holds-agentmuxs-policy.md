@@ -31,7 +31,10 @@ any of them would be read.
 Paths are compared with their symlinks resolved as far as they exist, and every symlink on the way
 to the machine file or the state directory counts where the link is, which a writer could
 replace, as well as where it points.
-The check runs where a consultation starts and before every follow-up.
+The check runs where a consultation starts, before every follow-up and before an automatic
+resume.
+The working directory is recorded with its symlinks resolved, so the check and the launch of
+every turn use one place.
 
 ## Consequences
 
@@ -41,9 +44,7 @@ The check runs where a consultation starts and before every follow-up.
 - What a CLI makes writable besides is not seen: the temporary directories Codex's
   `workspace_write` adds, which hold agentmux's state only where `AGENTMUX_STATE_DIR` points
   there, and `writable_roots` in the user's Codex configuration.
-- An automatic resume relaunches as the turn it continues ran, without the check: its working
-  directory was checked for that turn.
-- A working directory that is a symlink is checked where it points at admission; one re-pointed in
-  the moments before the launch is not.
+- A consultation started before its working directory was recorded resolved runs in the
+  directory as spelled, where a link re-pointed between a turn's check and its launch is not seen.
 - `a_writer_is_refused_a_working_directory_holding_agentmuxs_policy`
   (`crates/agentmux/tests/permissions.rs`) pins the refusal.
