@@ -410,6 +410,44 @@ fn a_refused_prompt_fails_with_pis_reason() -> Result<()> {
     Ok(())
 }
 
+/// An extension's message pi took before a steer was sent leaves that steer's fate certain: one
+/// pi queued and never took before the turn settled is rejected, not unconfirmed.
+#[gtest]
+fn an_earlier_extension_message_leaves_a_later_steer_rejected() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let mailbox = Mailbox::new(dir.path().join("steer"));
+    let mut set_up = set_up_then("medium", |command| {
+        if command["type"] != "steer" {
+            return Vec::new();
+        }
+        vec![
+            json!({"type": "queue_update", "steering": [command["message"]], "followUp": []}),
+            answer(command, &json!({"disposition": "queued"})),
+            json!({"type": "agent_settled", "aborted": false}),
+        ]
+    });
+    let script: Script = Box::new(move |command| {
+        let mut replies = set_up(command);
+        if command["type"] == "prompt" {
+            replies.push(json!({
+                "type": "message_start",
+                "message": {"role": "user", "content": "note from an extension"},
+            }));
+        }
+        replies
+    });
+    let ids = [mailbox.submit("too late").or_fail()?];
+
+    let driven = run(&plan(dir.path())?, script)?;
+
+    expect_that!(driven.outcome, eq(&DriverOutcome::TurnEnded));
+    expect_that!(
+        replies(&mailbox, &ids)?,
+        elements_are![matches_pattern!(SteerReply::Rejected { .. })]
+    );
+    Ok(())
+}
+
 /// What an extension does before pi started the question's run fails the turn at once, saying
 /// why: a dialog it opens while pi starts, which pi cannot take an answer to yet, and a run it
 /// starts itself, whose end would read as the answer's and stays out of the capture.

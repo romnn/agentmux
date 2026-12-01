@@ -254,7 +254,6 @@ pub fn drive_with(
         in_flight: None,
         queued: VecDeque::new(),
         steering_len: 0,
-        unmatched_taken: false,
     };
     let ended = match driver.set_up(question) {
         Ok(prompt_id) => driver.follow(&prompt_id),
@@ -324,12 +323,17 @@ struct InFlight {
     claim: ClaimedSteer,
     /// The text pi queued it as, once a `queue_update` named it.
     delivered: Option<String>,
+    /// Whether pi took a user message nothing matched while it was outstanding.
+    maybe_taken: bool,
 }
 
 /// A steer pi queued, with the text it queued it as.
 struct Queued {
     claim: ClaimedSteer,
     delivered: String,
+    /// Whether pi took a user message nothing matched while it was outstanding, which it would
+    /// be if pi changed it in delivering it.
+    maybe_taken: bool,
 }
 
 struct TurnDriver<'a> {
@@ -360,9 +364,6 @@ struct TurnDriver<'a> {
     queued: VecDeque<Queued>,
     /// How long pi's steering queue was at its latest `queue_update`.
     steering_len: usize,
-    /// Whether pi took a user message after the question that no queued steer's text matched,
-    /// which a steer pi changed in delivering it would be.
-    unmatched_taken: bool,
 }
 
 impl TurnDriver<'_> {
@@ -524,7 +525,12 @@ impl TurnDriver<'_> {
             .pop_front_if(|oldest| oldest.delivered == taken)
             .map(|queued| queued.claim)
         else {
-            self.unmatched_taken = true;
+            for queued in &mut self.queued {
+                queued.maybe_taken = true;
+            }
+            if let Some(in_flight) = &mut self.in_flight {
+                in_flight.maybe_taken = true;
+            }
             return Ok(());
         };
         let steer = json!({"type": "agentmux.steer", "text": claim.text}).to_string();
@@ -567,6 +573,7 @@ impl TurnDriver<'_> {
             self.queued.push_back(Queued {
                 claim: in_flight.claim,
                 delivered,
+                maybe_taken: in_flight.maybe_taken,
             });
         } else {
             let reason = refusal(response);
@@ -737,6 +744,7 @@ impl TurnDriver<'_> {
                             id,
                             claim,
                             delivered: None,
+                            maybe_taken: false,
                         });
                     }
                     Err(reason) => self.write_steer_reply(&claim, &SteerReply::Rejected { reason }),
@@ -782,31 +790,35 @@ impl TurnDriver<'_> {
             (None, DriverOutcome::Failed(_)) => "the turn broke before pi was seen to take it",
             (None, _) => "the consultation was cancelled before pi was seen to take it",
         };
-        // pi may have taken a steer in a form agentmux could not match to it, which only a user
-        // message nothing matched would be.
-        let sent_reply = match (self.settled.is_some(), self.unmatched_taken) {
-            (true, false) => SteerReply::Rejected {
-                reason: why.to_owned(),
-            },
-            (_, true) => SteerReply::Unconfirmed {
-                reason: format!(
-                    "{why}, unless it was the message pi took that agentmux could not match to a \
-                     steer"
-                ),
-            },
-            (false, false) => SteerReply::Unconfirmed {
-                reason: why.to_owned(),
-            },
-        };
-        let sent: Vec<ClaimedSteer> = self
+        let sent = self
             .in_flight
             .take()
-            .map(|in_flight| in_flight.claim)
+            .map(|in_flight| (in_flight.claim, in_flight.maybe_taken))
             .into_iter()
-            .chain(self.queued.drain(..).map(|queued| queued.claim))
-            .collect();
-        for claim in sent {
-            self.write_steer_reply(&claim, &sent_reply);
+            .chain(
+                self.queued
+                    .drain(..)
+                    .map(|queued| (queued.claim, queued.maybe_taken)),
+            )
+            .collect::<Vec<_>>();
+        for (claim, maybe_taken) in sent {
+            // pi may have taken a steer in a form agentmux could not match to it, which only a
+            // user message nothing matched while it was outstanding would be.
+            let reply = match (self.settled.is_some(), maybe_taken) {
+                (true, false) => SteerReply::Rejected {
+                    reason: why.to_owned(),
+                },
+                (_, true) => SteerReply::Unconfirmed {
+                    reason: format!(
+                        "{why}, unless it was the message pi took meanwhile that agentmux could \
+                         not match to a steer"
+                    ),
+                },
+                (false, false) => SteerReply::Unconfirmed {
+                    reason: why.to_owned(),
+                },
+            };
+            self.write_steer_reply(&claim, &reply);
         }
         for claim in self.mailbox.claim_all() {
             self.write_steer_reply(
