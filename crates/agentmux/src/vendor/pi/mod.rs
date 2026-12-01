@@ -25,23 +25,33 @@ use driver::{PiPlan, PiSession};
 ///
 /// - `--mode rpc`: the driver sends the model, the effort and the question as commands, and steers
 ///   the running turn, so none of them is in the argument vector.
-/// - `--no-extensions` keeps out every extension, pi's built-in ones included, so nothing can
-///   register a tool, open a dialog or queue a message of its own.
+/// - `--no-extensions` without `extensions`, which keeps out every extension, pi's built-in ones
+///   included; with them, `--no-mcp`, since `--tools` does not limit MCP tools.
+///   An extension's dialogs and messages are the driver's to handle.
 /// - `--offline` stops the package installs and the model catalog refresh pi starts with.
 /// - `--tools read,grep,find,ls`: a consultation reads, and runs and writes nothing.
+///   It limits the tools an extension registers or switches on too.
 ///
 /// # Errors
 ///
 /// Returns [`DelegateError::PiIsolated`] for an isolated delegate: no flag of pi's skips its
 /// `settings.json` or its system prompt files.
-pub(crate) fn native_args(isolation: Isolation) -> Result<Vec<String>, DelegateError> {
+pub(crate) fn native_args(
+    isolation: Isolation,
+    extensions: bool,
+) -> Result<Vec<String>, DelegateError> {
     if !isolation.inherits() {
         return Err(DelegateError::PiIsolated);
     }
+    let extensions = if extensions {
+        "--no-mcp"
+    } else {
+        "--no-extensions"
+    };
     Ok([
         "--mode",
         "rpc",
-        "--no-extensions",
+        extensions,
         "--offline",
         "--tools",
         "read,grep,find,ls",

@@ -586,7 +586,7 @@ impl RunStore {
             Permissions::Claude(_)
             | Permissions::Codex(_)
             | Permissions::Agy { .. }
-            | Permissions::Pi
+            | Permissions::Pi { .. }
             | Permissions::Opencode => {}
         }
         Ok((delegate, config))

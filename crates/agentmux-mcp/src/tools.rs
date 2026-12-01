@@ -1038,7 +1038,9 @@ fn permissions(machine: &agentmux::config::Config, denied: &BTreeSet<Vendor>) ->
         the working directory and agy's own temporary and cache directories, and needs
         `ignore_user_config: false` to find the toolchains in this machine's home; one under
         `danger_full_access` runs every command outside any sandbox. A `pi` delegate takes none of them either, and always loads
-        this machine's pi configuration: it may only read, search and list files. An `opencode`
+        this machine's pi configuration: its tools may only read, search and list files, and
+        `enable_extensions` chooses whether it loads pi's extensions, which run as this machine's
+        own code; a dialog one opens is declined. An `opencode`
         delegate takes none of them, never loads this machine's opencode configuration, and may
         only read and search files. A value beyond a
         limit is refused, naming the limit, and never lowered to fit. A limit is a ceiling on what agentmux requests, not on what this machine's

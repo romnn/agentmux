@@ -16,6 +16,9 @@
 //! - **A failed provider call does not fail the stream.**
 //!   It is an assistant message with `stopReason: "error"` and an `errorMessage`, which pi retries
 //!   on its own, saying so in `auto_retry_start`.
+//! - **Not every user message after the question is a steer.**
+//!   An extension can queue one of its own, which the driver does not follow with an
+//!   `agentmux.steer`; it reads as an extension's injection, as does a `custom` message.
 //! - **What pi spent is reported per model call**, in each assistant `message_end`, and also by a
 //!   compaction and by a cache refresh, which the turn's spend counts too.
 
@@ -69,6 +72,15 @@ enum Event {
         result: Value,
         #[serde(default)]
         is_error: bool,
+    },
+    /// An extension asking the user something, which the driver answered declined, or telling them
+    /// something, which needs no answer.
+    ExtensionUiRequest {
+        method: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        message: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     AutoRetryStart {
@@ -206,6 +218,10 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
     let mut last_answer: Option<LastAnswer> = None;
     // The text of the assistant message under way, until pi completes it.
     let mut streaming: Option<String> = None;
+    // How many user messages pi started, the question first.
+    let mut user_messages = 0_usize;
+    // Whether the user message under way is one no steer claimed.
+    let mut unclaimed = false;
 
     for line in complete_lines(events) {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
@@ -219,23 +235,38 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
         };
         match event {
             Event::Session { id } => session = SessionRef::parse(&id).ok().or(session),
-            Event::Steer { text } => turn.messages.push(Message::steer(text)),
+            Event::Steer { text } => {
+                unclaimed = false;
+                turn.messages.push(Message::steer(text));
+            }
             Event::Warning { message } => turn.messages.push(Message::synthetic(message)),
             Event::AgentStart {} => {
                 if input == TurnInput::Pending {
                     input = TurnInput::Open;
                 }
             }
-            Event::MessageStart { message } => {
-                if message.role == "assistant" {
-                    streaming = Some(String::new());
+            Event::MessageStart { message } => match message.role.as_str() {
+                "assistant" => streaming = Some(String::new()),
+                "user" => {
+                    user_messages += 1;
+                    unclaimed = user_messages > 1;
                 }
-            }
+                _ => {}
+            },
             Event::MessageUpdate { update } => {
                 if update.kind == "text_delta"
                     && let (Some(text), Some(delta)) = (streaming.as_mut(), update.delta)
                 {
                     text.push_str(&delta);
+                }
+            }
+            Event::MessageEnd { message }
+                if message.role == "custom" || (message.role == "user" && unclaimed) =>
+            {
+                unclaimed = false;
+                let text = text_of(&message.content);
+                if !text.trim().is_empty() {
+                    turn.messages.push(Message::hook_context(text));
                 }
             }
             Event::MessageEnd { message } => {
@@ -275,6 +306,20 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                 // Nothing may follow a terminal event, so the rendered transcript only grows at
                 // its end.
                 break;
+            }
+            Event::ExtensionUiRequest {
+                method,
+                title,
+                message,
+            } => {
+                if matches!(method.as_str(), "select" | "confirm" | "input" | "editor") {
+                    let asked = [title, message].into_iter().flatten().collect::<Vec<_>>();
+                    turn.messages.push(Message::synthetic(format!(
+                        "a pi extension asked through a `{method}` dialog, which agentmux \
+                         declined, since no one is there to answer: {}",
+                        asked.join(": ")
+                    )));
+                }
             }
             Event::CompactionEnd { .. } | Event::EntryAppended { .. } | Event::Narration {} => {}
             Event::Unknown => turn.unrecognised.record(drift_label(&value, "")),

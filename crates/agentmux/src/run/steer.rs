@@ -334,6 +334,6 @@ pub(super) fn why_not_steerable(delegate: &Delegate) -> Option<UnsteerableReason
             Some(Isolation::Isolated) | None => UnsteerableReason::CodexIsolated,
         },
         Permissions::Agy { .. } => UnsteerableReason::AgyQueuesInput,
-        Permissions::Pi | Permissions::Opencode => return None,
+        Permissions::Pi { .. } | Permissions::Opencode => return None,
     })
 }

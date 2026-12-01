@@ -19,6 +19,7 @@ use agentmux::run::{Retention, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher};
 use agentmux::vendor::claude::ClaudePermissions;
 use agentmux::vendor::codex::CodexPermissions;
+use agentmux::vendor::pi::driver::PiPlan;
 use googletest::prelude::*;
 
 fn model(id: &str) -> Result<ModelId> {
@@ -83,7 +84,7 @@ fn every_delegate() -> Result<Vec<Delegate>> {
             effort: Some(effort("low")?),
             account: AccountChoice::Default,
             isolation: Some(Isolation::Inherit),
-            permissions: Permissions::Pi,
+            permissions: Permissions::Pi { extensions: None },
         },
         Delegate {
             model: model("ollama/qwen3.6:27b-64k")?,
@@ -1390,7 +1391,7 @@ fn delegate_on_account(vendor: Vendor, alias: &str) -> Result<Delegate> {
             effort: None,
             account,
             isolation: None,
-            permissions: Permissions::Pi,
+            permissions: Permissions::Pi { extensions: None },
         },
         Vendor::Opencode => Delegate {
             model: model("ollama/qwen3.6:27b-64k")?,
@@ -2263,7 +2264,7 @@ fn a_pi_turn_carries_no_credential_into_its_launch() -> Result<()> {
             effort: None,
             account: AccountChoice::Default,
             isolation: None,
-            permissions: Permissions::Pi,
+            permissions: Permissions::Pi { extensions: None },
         },
         question: "q".to_owned(),
         cwd: state.path().to_path_buf(),
@@ -2291,6 +2292,88 @@ fn a_pi_turn_carries_no_credential_into_its_launch() -> Result<()> {
     let written = format!("{:?} {plan} {:?}", launch.args, launch.env);
     expect_that!(written, not(contains_substring("sentinel")));
     expect_that!(launch.env.get("PI_CODING_AGENT_DIR"), some(eq(&pi_agent)));
+    Ok(())
+}
+
+/// A pi consultation loads pi's extensions unless it asks not to, or the machine file says
+/// otherwise: with them, pi keeps its MCP servers out; without them, every extension.
+/// Under `allow_extensions = false` a consultation that names nothing runs without them, and one
+/// that asks for them is refused.
+#[gtest]
+fn a_pi_consultation_loads_extensions_as_the_machine_allows() -> Result<()> {
+    let state = tempfile::tempdir().or_fail()?;
+    let config = state.path().join("agentmux.toml");
+    let host_env = BTreeMap::from([
+        (
+            "HOME".to_owned(),
+            state.path().join("home").display().to_string(),
+        ),
+        (
+            agentmux::config::CONFIG_PATH_ENV.to_owned(),
+            config.display().to_string(),
+        ),
+    ]);
+    let request = |extensions: Option<bool>| -> Result<StartRequest> {
+        Ok(StartRequest {
+            delegate: Delegate {
+                model: model("ollama/qwen3.6:27b-64k")?,
+                effort: None,
+                account: AccountChoice::Default,
+                isolation: None,
+                permissions: Permissions::Pi { extensions },
+            },
+            question: "q".to_owned(),
+            cwd: state.path().to_path_buf(),
+            retention: Retention::Ttl,
+            env: BTreeMap::new(),
+            billing: None,
+            force_codex_exec: false,
+            label: None,
+        })
+    };
+    // The arguments pi was launched with for `extensions`, under a machine file of `limits`.
+    let launched = |limits: &str, extensions: Option<bool>| -> Result<Vec<String>> {
+        std::fs::write(&config, limits).or_fail()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).or_fail()?;
+        }
+        let launcher = Arc::new(ScriptedLauncher::new([Script::running("")]));
+        let store = RunStore::open(
+            state.path().join("state"),
+            launcher.clone(),
+            host_env.clone(),
+        )?
+        .with_driver("/opt/agentmux");
+        store.start(&request(extensions)?)?;
+        let launch = launcher.launches().into_iter().next().or_fail()?;
+        let plan = PiPlan::read(Path::new(launch.args.get(1).or_fail()?)).or_fail()?;
+        Ok(plan.args)
+    };
+
+    expect_that!(
+        launched("", None)?,
+        all![
+            contains(eq("--no-mcp")),
+            not(contains(eq("--no-extensions")))
+        ]
+    );
+    expect_that!(
+        launched("", Some(false))?,
+        all![
+            contains(eq("--no-extensions")),
+            not(contains(eq("--no-mcp")))
+        ]
+    );
+    let forbidden = "[pi.limits]\nallow_extensions = false\n";
+    expect_that!(launched(forbidden, None)?, contains(eq("--no-extensions")));
+    expect_that!(
+        launched(forbidden, Some(true)),
+        err(displays_as(contains_substring(
+            "pi.limits.allow_extensions=false"
+        )))
+    );
     Ok(())
 }
 

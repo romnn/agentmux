@@ -602,6 +602,8 @@ pub struct PermissionOptions {
     pub allowed_tools: Option<Vec<ClaudeTool>>,
     /// The Claude calls denied.
     pub disallowed_tools: Option<Vec<ClaudeTool>>,
+    /// Whether a pi delegate loads pi's extensions.
+    pub enable_extensions: Option<bool>,
 }
 
 impl PermissionOptions {
@@ -620,6 +622,11 @@ impl PermissionOptions {
             ("tools", self.tools.is_some(), claude),
             ("allowed_tools", self.allowed_tools.is_some(), claude),
             ("disallowed_tools", self.disallowed_tools.is_some(), claude),
+            (
+                "enable_extensions",
+                self.enable_extensions.is_some(),
+                &[Vendor::Pi][..],
+            ),
         ]
         .into_iter()
         .find_map(|(option, set, owners)| (set && !owners.contains(&vendor)).then_some(option))
@@ -646,7 +653,9 @@ impl PermissionOptions {
             Vendor::Agy => Permissions::Agy {
                 sandbox: self.sandbox.unwrap_or_default(),
             },
-            Vendor::Pi => Permissions::Pi,
+            Vendor::Pi => Permissions::Pi {
+                extensions: self.enable_extensions,
+            },
             Vendor::Opencode => Permissions::Opencode,
         })
     }
@@ -817,7 +826,12 @@ pub enum Permissions {
         sandbox: SandboxMode,
     },
     /// The pi coding agent, `pi`, which reaches the providers its own configuration names.
-    Pi,
+    Pi {
+        /// Whether it loads pi's extensions, the user's and pi's built-in ones; unset in a record
+        /// from before it was kept, which ran without them, and until a start fills it in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extensions: Option<bool>,
+    },
     /// The `opencode` CLI, which reaches the providers it finds without the user's
     /// configuration, such as a local Ollama, and those the machine's agentmux.toml defines.
     Opencode,
@@ -1098,7 +1112,9 @@ impl Delegate {
             Permissions::Agy { sandbox } => Permissions::Agy {
                 sandbox: options.sandbox.unwrap_or(sandbox),
             },
-            Permissions::Pi => Permissions::Pi,
+            Permissions::Pi { extensions } => Permissions::Pi {
+                extensions: options.enable_extensions.or(extensions),
+            },
             Permissions::Opencode => Permissions::Opencode,
         };
         Ok(self)
@@ -1135,7 +1151,7 @@ impl Delegate {
                 permissions.permission_mode(),
                 ClaudePermissionMode::Plan | ClaudePermissionMode::BypassPermissions
             ),
-            Permissions::Pi | Permissions::Opencode => false,
+            Permissions::Pi { .. } | Permissions::Opencode => false,
         }
     }
 
@@ -1163,9 +1179,10 @@ impl Delegate {
                 Permissions::Claude(config.claude.fill(&permissions))
             }
             Permissions::Codex(permissions) => Permissions::Codex(config.codex.fill(permissions)),
-            permissions @ (Permissions::Agy { .. } | Permissions::Pi | Permissions::Opencode) => {
-                permissions
-            }
+            Permissions::Pi { extensions } => Permissions::Pi {
+                extensions: Some(config.pi.fill(extensions)),
+            },
+            permissions @ (Permissions::Agy { .. } | Permissions::Opencode) => permissions,
         };
         self
     }
@@ -1199,7 +1216,12 @@ impl Delegate {
             Permissions::Agy { sandbox } => {
                 config.agy.hold(*sandbox, config.source.as_deref())?;
             }
-            Permissions::Pi | Permissions::Opencode => {}
+            Permissions::Pi { extensions } => {
+                config
+                    .pi
+                    .hold(extensions.unwrap_or(false), config.source.as_deref())?;
+            }
+            Permissions::Opencode => {}
         }
         Ok(held)
     }
@@ -1219,7 +1241,9 @@ impl Delegate {
             Permissions::Codex(permissions) => format!(" sandbox={}", permissions.describe()),
             // agy's mode stays out: this line is in the transcript's header, which an earlier
             // patch release must render byte for byte alike.
-            Permissions::Agy { .. } | Permissions::Pi | Permissions::Opencode => String::new(),
+            Permissions::Agy { .. } | Permissions::Pi { .. } | Permissions::Opencode => {
+                String::new()
+            }
         };
         format!(
             "{} {model} effort={}{permissions} account={}{}",
@@ -1712,7 +1736,9 @@ impl Delegate {
             Permissions::Agy { sandbox } => agy::native_args(
                 model, effort, plan, isolation, *sandbox, &mut env, store_root,
             )?,
-            Permissions::Pi => pi::native_args(isolation)?,
+            Permissions::Pi { extensions } => {
+                pi::native_args(isolation, extensions.unwrap_or(false))?
+            }
             Permissions::Opencode => opencode::native_args(isolation, billing, &mut env)?,
         };
         Ok(Invocation::of_delegate(self.vendor(), args, env, billing))
@@ -1739,7 +1765,7 @@ impl Delegate {
                 codex::prepare(self, *permissions, invocation, request)
             }
             Permissions::Agy { .. } => Ok(agy::prepare(invocation)),
-            Permissions::Pi => pi::prepare(self, invocation, request),
+            Permissions::Pi { .. } => pi::prepare(self, invocation, request),
             Permissions::Opencode => opencode::prepare(self, invocation, request),
         }
     }

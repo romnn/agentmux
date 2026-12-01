@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Breaking: a pi delegate loads your pi extensions,** so a guard you run as one sees its tool
+  calls; `enable_extensions = false` in `[pi.defaults]`, `--enable-extensions=false` or the MCP
+  `enable_extensions` parameter keeps them out, and `[pi.limits] allow_extensions` bounds it.
+
 ## v0.4.0
 
 - **An isolated agy delegate on macOS runs on your own agy login, instead of failing until agy is

@@ -11,7 +11,10 @@
 //!   prompt (the question)                ->
 //!                                        <-  agent_start: steering opens
 //!   steer (from the mailbox, one by one) ->
-//!                                        <-  message_start (user): the oldest steer was taken
+//!                                        <-  queue_update: the steer as pi will deliver it
+//!                                        <-  message_start (user): a steer was taken, when its text
+//!                                            is the oldest steer's
+//!                                        <-  extension_ui_request (a dialog): answered declined
 //!   abort (when `cancelling`)            ->
 //!                                        <-  agent_settled: the turn is over
 //!   close stdin, wait for exit, stop what it left running
@@ -20,10 +23,12 @@
 //! Every event pi writes goes into the capture as it arrives, except its answers to the driver's
 //! commands; [`super::fold`] reads it.
 //!
-//! The driver is the only source of pi's queued messages: `--no-extensions` keeps out every
-//! extension that could add one.
-//! So every user message pi starts after the question is the steer that has waited longest, and
-//! is recorded and answered as accepted then.
+//! A user message pi starts after the question is the steer that has waited longest when its text
+//! is that steer's as pi queued it, which the `queue_update` before pi's answer to the steer
+//! names: pi expands a prompt template in it, and an extension may rewrite it.
+//! It is recorded and answered as accepted then.
+//! Any other user message is an extension's, which the fold shows as such.
+//! An extension's dialog is answered declined at once, since no one is there to answer it.
 //! A steer pi has not taken when the turn settles never will be, and is rejected; pi would only
 //! hold it for a later prompt that never comes.
 //!
@@ -241,11 +246,14 @@ pub fn drive_with(
         next_id: 0,
         cancellation_observed_at: None,
         session_id: None,
+        answered: false,
+        question_sent: false,
         run_started: false,
         question_echoed: false,
         settled: None,
         in_flight: None,
         queued: VecDeque::new(),
+        steering: Vec::new(),
     };
     let ended = match driver.set_up(question) {
         Ok(prompt_id) => driver.follow(&prompt_id),
@@ -313,6 +321,14 @@ enum Settled {
 struct InFlight {
     id: String,
     claim: ClaimedSteer,
+    /// The text pi queued it as, once a `queue_update` named it.
+    delivered: Option<String>,
+}
+
+/// A steer pi queued, with the text it queued it as.
+struct Queued {
+    claim: ClaimedSteer,
+    delivered: String,
 }
 
 struct TurnDriver<'a> {
@@ -328,6 +344,10 @@ struct TurnDriver<'a> {
     cancellation_observed_at: Option<Instant>,
     /// The session pi runs, as `get_state` named it.
     session_id: Option<String>,
+    /// Whether pi has answered a command, which it reads only once it has started.
+    answered: bool,
+    /// Whether the question was sent, before which no run pi starts is the turn's.
+    question_sent: bool,
     /// Whether pi started the turn's run, which is when it takes a steer.
     run_started: bool,
     /// Whether pi has started the question's own user message.
@@ -336,7 +356,9 @@ struct TurnDriver<'a> {
     settled: Option<Settled>,
     in_flight: Option<InFlight>,
     /// Steers pi queued and has not taken yet, oldest first.
-    queued: VecDeque<ClaimedSteer>,
+    queued: VecDeque<Queued>,
+    /// pi's steering queue, as its latest `queue_update` listed it.
+    steering: Vec<String>,
 }
 
 impl TurnDriver<'_> {
@@ -384,6 +406,7 @@ impl TurnDriver<'_> {
                 // A line that is no JSON is recorded as it came, for the fold to count.
                 let value = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null);
                 if text(&value, "type") == "response" {
+                    self.answered = true;
                     return Ok(Some(value));
                 }
                 self.handle_event(&line, &value)?;
@@ -405,6 +428,17 @@ impl TurnDriver<'_> {
         let kind = text(value, "type");
         let role = value.pointer("/message/role").and_then(Value::as_str);
         match kind {
+            // Only an extension starts a run before the question, and its end would read as the
+            // answer's.
+            "agent_start" | "agent_settled" if !self.question_sent => {
+                self.record(line)?;
+                return Err(
+                    "a pi extension started a run of its own before agentmux asked the \
+                            question, so the turn cannot tell its answer apart; ask again, or \
+                            start the consultation with enable_extensions=false"
+                        .to_owned(),
+                );
+            }
             "agent_start" => self.run_started = true,
             // A run the cancellation aborted ends as the store records it; one that ended on its
             // own ends as pi says.
@@ -426,21 +460,87 @@ impl TurnDriver<'_> {
             ("message_start", Some("user")) if !self.question_echoed => {
                 self.question_echoed = true;
             }
-            ("message_start", Some("user")) => self.deliver_oldest_steer()?,
+            ("message_start", Some("user")) => {
+                self.deliver_steer(&message_text(value))?;
+            }
+            ("queue_update", _) => self.note_queue(value),
+            ("extension_ui_request", _)
+                if matches!(
+                    text(value, "method"),
+                    "select" | "confirm" | "input" | "editor"
+                ) =>
+            {
+                // pi reads its input only once it has started, so a dialog opened before then
+                // would wait for an answer forever.
+                if !self.answered {
+                    return Err(format!(
+                        "a pi extension opened a `{}` dialog while pi was starting, before pi \
+                         reads any answer, so the turn cannot go on: {}. Start the consultation \
+                         with enable_extensions=false, or change the extension",
+                        text(value, "method"),
+                        text(value, "title")
+                    ));
+                }
+                let answer = json!({
+                    "type": "extension_ui_response",
+                    "id": text(value, "id"),
+                    "cancelled": true,
+                });
+                self.outbox
+                    .send(answer.to_string())
+                    .map_err(|_| "pi closed its input".to_owned())?;
+            }
             _ => {}
         }
         Ok(())
     }
 
-    /// Record the steer that has waited longest as taken, then tell its sender.
-    fn deliver_oldest_steer(&mut self) -> Result<(), String> {
-        let claim = match self.queued.pop_front() {
-            Some(claim) => claim,
+    /// Remember pi's steering queue, and the text the steer in flight was queued as when the
+    /// queue grew.
+    fn note_queue(&mut self, value: &Value) {
+        let steering: Vec<String> = value
+            .get("steering")
+            .and_then(Value::as_array)
+            .map(|queue| {
+                queue
+                    .iter()
+                    .filter_map(|text| text.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(in_flight) = &mut self.in_flight
+            && steering.len() > self.steering.len()
+        {
+            in_flight.delivered = steering.last().cloned();
+        }
+        self.steering = steering;
+    }
+
+    /// Record the steer that has waited longest as taken, if pi's user message, `taken`, is its
+    /// text as pi queued it, then tell its sender.
+    fn deliver_steer(&mut self, taken: &str) -> Result<(), String> {
+        let claim = if self
+            .queued
+            .front()
+            .is_some_and(|oldest| oldest.delivered == taken)
+        {
+            self.queued.pop_front().map(|queued| queued.claim)
+        } else if self.queued.is_empty() {
             // pi can take a steer before it has answered the command that sent it.
-            None => match self.in_flight.take() {
-                Some(InFlight { claim, .. }) => claim,
-                None => return Ok(()),
-            },
+            self.in_flight
+                .take_if(|in_flight| {
+                    in_flight
+                        .delivered
+                        .as_deref()
+                        .unwrap_or(&in_flight.claim.text)
+                        == taken
+                })
+                .map(|in_flight| in_flight.claim)
+        } else {
+            None
+        };
+        let Some(claim) = claim else {
+            return Ok(());
         };
         let steer = json!({"type": "agentmux.steer", "text": claim.text}).to_string();
         if let Err(reason) = self.record(&steer) {
@@ -464,8 +564,25 @@ impl TurnDriver<'_> {
         else {
             return;
         };
-        if response.get("success") == Some(&Value::Bool(true)) {
-            self.queued.push_back(in_flight.claim);
+        if response
+            .pointer("/data/disposition")
+            .and_then(Value::as_str)
+            == Some("handled")
+        {
+            self.write_steer_reply(
+                &in_flight.claim,
+                &SteerReply::Rejected {
+                    reason: "a pi extension took it, and the model never saw it".to_owned(),
+                },
+            );
+        } else if response.get("success") == Some(&Value::Bool(true)) {
+            let delivered = in_flight
+                .delivered
+                .unwrap_or_else(|| in_flight.claim.text.clone());
+            self.queued.push_back(Queued {
+                claim: in_flight.claim,
+                delivered,
+            });
         } else {
             let reason = refusal(response);
             self.write_steer_reply(&in_flight.claim, &SteerReply::Rejected { reason });
@@ -574,6 +691,7 @@ impl TurnDriver<'_> {
         if self.notice_cancellation() {
             return Err(SetupExit::Cancelled);
         }
+        self.question_sent = true;
         self.send(json!({"type": "prompt", "message": question}))
             .map_err(SetupExit::Failed)
     }
@@ -631,7 +749,13 @@ impl TurnDriver<'_> {
                 && let Some(claim) = self.mailbox.claim_next()
             {
                 match self.send(json!({"type": "steer", "message": claim.text})) {
-                    Ok(id) => self.in_flight = Some(InFlight { id, claim }),
+                    Ok(id) => {
+                        self.in_flight = Some(InFlight {
+                            id,
+                            claim,
+                            delivered: None,
+                        });
+                    }
                     Err(reason) => self.write_steer_reply(&claim, &SteerReply::Rejected { reason }),
                 }
             }
@@ -686,7 +810,7 @@ impl TurnDriver<'_> {
             .take()
             .map(|in_flight| in_flight.claim)
             .into_iter()
-            .chain(self.queued.drain(..))
+            .chain(self.queued.drain(..).map(|queued| queued.claim))
             .collect();
         for claim in sent {
             self.write_steer_reply(&claim, &sent_reply);
@@ -711,6 +835,20 @@ impl TurnDriver<'_> {
 /// The string at `key` of `value`, or nothing.
 fn text<'v>(value: &'v Value, key: &str) -> &'v str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// The text of the message `event` starts: its content, a string or a list of parts whose text
+/// parts are joined.
+fn message_text(event: &Value) -> String {
+    match event.pointer("/message/content") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter(|part| text(part, "type") == "text")
+            .map(|part| text(part, "text"))
+            .collect(),
+        _ => String::new(),
+    }
 }
 
 /// Fail the turn unless pi's answer to the question says it started a run.

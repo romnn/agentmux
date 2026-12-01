@@ -330,6 +330,19 @@ pub struct PermissionArgs {
     /// Tool calls to deny, comma-separated, such as `Bash(git push *)`, for `--delegate claude`.
     #[arg(long, value_delimiter = ',', value_name = "RULES")]
     pub disallowed_tools: Option<Vec<String>>,
+
+    /// Whether pi loads its extensions, the user's and pi's built-in ones, for `--delegate pi`.
+    /// `--enable-extensions` alone means `true`.
+    /// Omitted, the machine's default, which is to load them unless it says otherwise.
+    /// They run as the user's own code, whatever tools the delegate is offered.
+    #[arg(
+        long,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        value_name = "BOOL"
+    )]
+    pub enable_extensions: Option<bool>,
 }
 
 impl PermissionArgs {
@@ -363,6 +376,7 @@ impl PermissionArgs {
             tools: tools(&self.tools)?,
             allowed_tools: tools(&self.allowed_tools)?,
             disallowed_tools: tools(&self.disallowed_tools)?,
+            enable_extensions: self.enable_extensions,
         })
     }
 }

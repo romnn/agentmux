@@ -326,6 +326,15 @@ fn defaults_their_own_limits_refuse_are_refused_at_load() -> Result<()> {
             "#},
             "accounts.codex.personal.inherit_settings",
         ),
+        (
+            indoc::indoc! {"
+                [pi.defaults]
+                enable_extensions = true
+                [pi.limits]
+                allow_extensions = false
+            "},
+            "pi.defaults",
+        ),
     ];
     for (text, setting) in cases {
         let home = tempfile::tempdir().or_fail()?;

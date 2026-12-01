@@ -1693,6 +1693,47 @@ fn a_settled_pi_turn_fails_with_its_last_answers_error() {
     );
 }
 
+/// A pi extension's messages are in the turn as injections, not as the caller's steers: a user
+/// message no steer claimed, and a custom one; a dialog the driver declined is a note.
+#[gtest]
+fn a_pi_extensions_messages_and_dialogs_are_in_the_turn() {
+    let stream = indoc::indoc! {r#"
+        {"type":"agent_start"}
+        {"type":"message_start","message":{"role":"user","content":"q"}}
+        {"type":"message_end","message":{"role":"user","content":"q"}}
+        {"type":"extension_ui_request","id":"d1","method":"confirm","title":"Guard","message":"Allow `read`?"}
+        {"type":"extension_ui_request","id":"n1","method":"notify","message":"blocked"}
+        {"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Keep it short."}]}}
+        {"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Keep it short."}]}}
+        {"type":"message_start","message":{"role":"user","content":"Also B."}}
+        {"type":"agentmux.steer","text":"Also B."}
+        {"type":"message_end","message":{"role":"user","content":"Also B."}}
+        {"type":"message_start","message":{"role":"custom","content":"policy reminder"}}
+        {"type":"message_end","message":{"role":"custom","content":"policy reminder"}}
+        {"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"B"}],"stopReason":"stop"}}
+        {"type":"agent_settled","aborted":false}
+    "#};
+    let Fold { turn, .. } = stream::fold(Vendor::Pi, 0, "q", stream);
+
+    assert_that!(
+        turn.messages
+            .iter()
+            .map(|message| format!("{:?}: {}", message.source, message.text))
+            .collect::<Vec<_>>(),
+        elements_are![
+            all![
+                starts_with("Synthetic: a pi extension asked through a `confirm` dialog"),
+                ends_with("Guard: Allow `read`?")
+            ],
+            eq("HookContext: Keep it short."),
+            eq("Steer: Also B."),
+            eq("HookContext: policy reminder"),
+            eq("Delegate: B")
+        ]
+    );
+    assert_that!(turn.unrecognised.is_empty(), eq(true));
+}
+
 /// What a pi turn spent is every usage pi reported, each once: a completed answer's, a
 /// compaction's and a cache refresh's, never a streaming update's running figure; a steer the
 /// driver recorded is the caller's, where pi took it.
