@@ -30,6 +30,8 @@
   to another account, or both will run.
 - **A Codex turn refused with "You've hit your usage limit" fails as `rate limited`,** and over the
   app-server it shows the window Codex reported.
+- **An isolated agy turn that found no login names the command that signs agy in to its home,**
+  `HOME='<state dir>/agy-home' agy`, which on macOS holds no login until then.
 
 ## v0.3.0
 
