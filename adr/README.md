@@ -100,6 +100,8 @@ A new decision gets a record with the next number.
   home, where agy finds its login on every platform.
 - [0048](0048-isolated-agy-runs-on-the-users-own-login.md): An isolated agy delegate runs on the
   user's own login, which its home takes before each turn.
+- [0050](0050-agy-turns-take-no-steer.md): An agy turn takes no steer, because agy runs a line
+  written mid-turn as a turn of its own.
 
 ## Run lifecycle and transcripts
 
