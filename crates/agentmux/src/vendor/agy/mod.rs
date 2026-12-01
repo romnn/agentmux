@@ -436,32 +436,6 @@ fn agy_user_rules(env: &BTreeMap<String, String>) -> Result<AgyPermissionRules, 
         .map_err(|err| unreadable(err.to_string()))
 }
 
-/// The home every isolated agy delegate of the run store at `store_root` runs in.
-pub(crate) fn home_in_store(store_root: &Path) -> PathBuf {
-    store_root.join(HOME_IN_STORE)
-}
-
-/// What to add to the failure of an isolated agy turn that found no login in `home`, the home
-/// agentmux keeps for it, or `None` when `detail` is not that failure.
-///
-/// On Linux agy's login is in the keyring and reaches any home; on macOS it is a file in the home,
-/// so `agy-home` holds none until agy is signed in there, and agy, printing without a terminal,
-/// fails at once with `authentication failed or timed out`. Signing in to one's own home instead
-/// changes nothing, so the command names this one.
-pub(crate) fn sign_in_hint(detail: &str, home: &Path) -> Option<String> {
-    let text = detail.to_ascii_lowercase();
-    (text.contains("authentication failed") || text.contains("authentication required")).then(
-        || {
-            let home = home.display();
-            format!(
-                " — agy has no login in the home agentmux keeps for isolated agy consultations; \
-                 sign in there once, with the same Google account as your shell: \
-                 HOME='{home}' agy"
-            )
-        },
-    )
-}
-
 /// Point `env` at the home an agy delegate under `isolation` runs in, and name that home when it
 /// is the one the run store at `store_root` keeps for an isolated delegate.
 ///
@@ -480,7 +454,9 @@ pub(crate) fn point_at_home(
     if isolation.inherits() {
         return Ok(None);
     }
-    let home = home_in_store(store_root.ok_or(DelegateError::AgyHomeUnknown)?);
+    let home = store_root
+        .ok_or(DelegateError::AgyHomeUnknown)?
+        .join(HOME_IN_STORE);
     for name in ["HOME", "USERPROFILE"] {
         env.insert(
             crate::config::canonical_env_name(name),

@@ -580,41 +580,6 @@ fn an_agy_failure_told_only_on_stderr_is_classified_as_agy_classifies_it() -> Re
     Ok(())
 }
 
-/// An isolated agy turn that found no login in the home agentmux keeps for it says how to sign in
-/// there, naming that home, while one in the user's own home keeps agy's words alone.
-#[gtest]
-fn an_isolated_agy_turn_without_a_login_says_where_to_sign_in() -> Result<()> {
-    let refused = indoc::indoc! {r#"
-        {"event":"result","result":{"conversation_id":"","status":"ERROR","response":"","error":"authentication failed or timed out"}}
-    "#};
-    for isolation in [Isolation::Isolated, Isolation::Inherit] {
-        let harness = harness([Script::completed(refused)])?;
-        let agy = Delegate {
-            model: ModelId::parse("gemini-3.8-flash-low").or_fail()?,
-            effort: None,
-            account: AccountChoice::Default,
-            isolation: Some(isolation),
-            permissions: Permissions::Agy {
-                sandbox: agentmux::delegate::SandboxMode::ReadOnly,
-            },
-        };
-        let started = harness.store.start(&request(agy, "review this"))?;
-        let Outcome::Failed { detail, .. } = started.outcome else {
-            return fail!("the turn must fail: {:?}", started.outcome);
-        };
-
-        let home = harness.store.root().join("agy-home");
-        let sign_in = format!("HOME='{}' agy", home.display());
-        assert_that!(detail, starts_with("authentication failed or timed out"));
-        if isolation == Isolation::Isolated {
-            assert_that!(detail, ends_with(sign_in.as_str()));
-        } else {
-            assert_that!(detail, not(contains_substring("agy-home")));
-        }
-    }
-    Ok(())
-}
-
 /// An agy turn whose CLI exited in the middle of a reply keeps what it said, after agentmux's note
 /// of how it ended.
 #[gtest]

@@ -251,6 +251,23 @@ pub(crate) fn resets_in(error: &str) -> Option<Duration> {
     rest.is_empty().then_some(Duration::from_secs(seconds))
 }
 
+/// agy's error for a run it could not authenticate, `detail`, with what fixes it, or `detail` as it
+/// is for any other.
+///
+/// Printing without a terminal, agy cannot ask for a sign-in, and says only
+/// `authentication failed or timed out`. An isolated consultation runs on the login of the user's
+/// own home, copied into the home agentmux keeps for it, so one sign-in there fixes both.
+fn with_sign_in(detail: String) -> String {
+    if detail.contains("authentication failed or timed out") {
+        format!(
+            "{detail} — agy is not signed in: run `agy` once in a terminal to sign in; isolated \
+             consultations use that login too"
+        )
+    } else {
+        detail
+    }
+}
+
 /// The text of the `agent_response` step under way, collected until the step is done.
 struct PendingText {
     step_index: u64,
@@ -449,9 +466,10 @@ fn outcome_of(result: &ResultEvent, turn: &mut Turn, failed_calls: &[String]) ->
             .as_deref()
             .filter(|error| !error.trim().is_empty())
             .map_or_else(|| format!("agy reported {}", result.status), str::to_owned);
+        let kind = classify(&detail);
         return Outcome::Failed {
-            kind: classify(&detail),
-            detail,
+            kind,
+            detail: with_sign_in(detail),
         };
     }
     let answered = result

@@ -578,9 +578,8 @@ impl LockedRun<'_> {
         let delegate_gone = self.delegate_gone(files, record.as_ref(), &turn.outcome);
         turn.left_running = left_running(files, record.as_ref(), &turn.outcome, delegate_gone)?;
 
-        let pending_rate_limit_lookup = finish_for_vendor(
-            meta,
-            self.store.root(),
+        let pending_rate_limit_lookup = usage_window_or_lookup(
+            vendor,
             files,
             &mut turn,
             turn_session.as_ref(),
@@ -721,33 +720,20 @@ impl LockedRun<'_> {
     }
 }
 
-/// Add what a turn's vendor tells only outside its stream, once the outcome is known: the usage
-/// window, or where to search for one, as a Codex turn's session rollout or the reopening an agy
-/// turn's error names, and for an isolated agy turn that found no login in `agy-home`, under the
-/// store at `store_root`, how to sign in there.
-fn finish_for_vendor(
-    meta: &Meta,
-    store_root: &Path,
+/// Give a turn the usage window its vendor reported outside its stream, or say where to search for
+/// one: a Codex turn's session rollout, or the reopening an agy turn's error names.
+fn usage_window_or_lookup(
+    vendor: Vendor,
     files: &TurnFiles,
     turn: &mut Turn,
     session: Option<&SessionRef>,
     codex_home: Option<&Path>,
     delegate_gone: bool,
 ) -> Option<RateLimitLookup> {
-    match meta.delegate.vendor() {
+    match vendor {
         Vendor::Codex => rate_limit_lookup(files, turn, session, codex_home, delegate_gone),
         Vendor::Agy => {
             turn.usage_window = agy_exhausted_window(&files.dir, &turn.outcome);
-            let isolated = meta
-                .delegate
-                .isolation
-                .is_some_and(|isolation| !isolation.inherits());
-            if isolated && let Outcome::Failed { detail, .. } = &mut turn.outcome {
-                let home = crate::vendor::agy::home_in_store(store_root);
-                if let Some(hint) = crate::vendor::agy::sign_in_hint(detail, &home) {
-                    detail.push_str(&hint);
-                }
-            }
             None
         }
         Vendor::Claude | Vendor::Pi | Vendor::Opencode => None,

@@ -1520,6 +1520,26 @@ fn an_exhausted_agy_window_is_rate_limited() {
     );
 }
 
+/// An agy that could not authenticate says how to sign in, beside its own words.
+#[gtest]
+fn an_agy_without_a_login_says_how_to_sign_in() {
+    let stream = indoc::indoc! {r#"
+        {"event":"result","result":{"conversation_id":"","status":"ERROR","response":"","error":"authentication failed or timed out"}}
+    "#};
+    let Fold { turn, .. } = stream::fold(Vendor::Agy, 0, "q", stream);
+
+    assert_that!(
+        turn.outcome,
+        matches_pattern!(Outcome::Failed {
+            detail: all![
+                starts_with("authentication failed or timed out"),
+                contains_substring("run `agy` once in a terminal to sign in")
+            ],
+            ..
+        })
+    );
+}
+
 /// Every other agy error stays unclassified, an overload included: a classified overload would
 /// have agentmux resume the consultation at a cost, on a guess at agy's wording.
 #[gtest]
