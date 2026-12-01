@@ -30,6 +30,8 @@
   to another account, or both will run.
 - **A Codex turn refused with "You've hit your usage limit" fails as `rate limited`,** and over the
   app-server it shows the window Codex reported.
+- **An agy turn that could not authenticate says to sign agy in by running `agy` once,** which
+  isolated consultations then use too.
 
 ## v0.3.0
 
