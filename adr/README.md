@@ -58,6 +58,8 @@ A new decision gets a record with the next number.
   allowlist.
 - [0024](0024-blocked-models.md): A blocked model is refused at `start`, naming what to ask for
   instead.
+- [0052](0052-three-configuration-modes-and-model-cost-control.md): A delegate runs in one of three
+  configuration modes, and what it may cost is decided by its model.
 
 ## Quota observations
 

@@ -49,7 +49,10 @@ mod permissions;
 mod trust;
 
 pub use model_rules::{BlockedModel, ModelRules, RefusedModel, ResolvedModel};
-pub use opencode::{NamedProvider, OpencodeConfig, OpencodeModel, OpencodeProvider};
+pub use opencode::{
+    NamedProvider, OpencodeConfig, OpencodeDefaults, OpencodeLimits, OpencodeModel,
+    OpencodeProvider,
+};
 pub use permissions::{
     AgyDefaults, AgyLimits, AgyPolicy, BUILT_IN_MAX_SANDBOX, ClaudeDefaults, ClaudeLimits,
     ClaudePolicy, CodexDefaults, CodexLimits, CodexPolicy, LimitSource,
@@ -113,7 +116,8 @@ pub enum ConfigError {
     /// limits, or an opencode provider, rather than select an account.
     #[error(
         "{path} defines accounts, model rewrites, default efforts, blocked models, a retention, \
-         [codex], [claude], [agy] or [pi] permission defaults or limits, [opencode] providers, or a \
+         [codex], [claude], [agy], [pi] or [opencode] permission defaults or limits, [opencode] \
+         providers, or a \
          [launch] environment, and a project agentmux.toml may only select an account with \
          [defaults.<vendor>]. Move the \
          definitions to your machine configuration: a file that travels with a repository must \
@@ -1195,28 +1199,45 @@ impl Config {
             }
         }
         self.validate_agy_accounts(path)?;
-        // pi runs with the user's own login and configuration, and opencode always with a home
-        // of the consultation's own, which no account can choose.
-        for (vendor, reason) in [
-            (
-                Vendor::Pi,
-                "is a pi account, but pi always runs with the user's own login and \
-                 configuration, which no account can choose",
-            ),
-            (
-                Vendor::Opencode,
-                "is an opencode account, but opencode always runs in a home of the \
-                 consultation's own, which no account can choose",
-            ),
-        ] {
-            if let Some(alias) = self.accounts(vendor).keys().next() {
-                return Err(ConfigError::InvalidName {
-                    path: path.to_path_buf(),
-                    what: "the account",
-                    value: format!("{vendor}.{alias}"),
-                    reason,
-                });
-            }
+        // pi runs with the user's own login and configuration, which no account can choose.
+        if let Some(alias) = self.accounts(Vendor::Pi).keys().next() {
+            return Err(ConfigError::InvalidName {
+                path: path.to_path_buf(),
+                what: "the account",
+                value: format!("{}.{alias}", Vendor::Pi),
+                reason: "is a pi account, but pi always runs with the user's own login and \
+                         configuration, which no account can choose",
+            });
+        }
+        // An opencode account names only the configuration an inheriting consultation reads: the
+        // providers it reaches, and their keys, are `[opencode.providers]`'s.
+        for (alias, account) in self.accounts(Vendor::Opencode) {
+            let directory_only = Account {
+                config_dir: account.config_dir.clone(),
+                description: account.description.clone(),
+                inherit_settings: account.inherit_settings,
+                ..Account::default()
+            };
+            let reason = if *account != directory_only {
+                "sets more than a `config_dir`, a `description` and `inherit_settings`, but an \
+                 opencode consultation reaches the providers `[opencode.providers]` defines, with \
+                 their own keys"
+            } else if account
+                .config_dir
+                .as_deref()
+                .is_some_and(|dir| !(dir.is_absolute() || dir.starts_with("~")))
+            {
+                "has a relative `config_dir`, which opencode would resolve against the \
+                 consultation's working directory, so a checkout could supply it"
+            } else {
+                continue;
+            };
+            return Err(ConfigError::InvalidName {
+                path: path.to_path_buf(),
+                what: "the account",
+                value: format!("{}.{alias}", Vendor::Opencode),
+                reason,
+            });
         }
         for &vendor in Vendor::VARIANTS {
             self.model_rules(vendor).validate(path)?;
@@ -1322,9 +1343,12 @@ impl Config {
             ),
             // pi always loads the user's configuration, which nothing in the file can change.
             Vendor::Pi => (None, None),
-            // opencode always runs isolated; asking it to load the user's configuration is
-            // refused with its own reason.
-            Vendor::Opencode => (Some(true), None),
+            // opencode runs isolated unless the file says otherwise: loading the user's
+            // configuration is the exception for it, as its database stays the consultation's own.
+            Vendor::Opencode => (
+                self.opencode.defaults.ignore_user_config.or(Some(true)),
+                self.opencode.limits.allow_user_config,
+            ),
         };
         PermissionPolicy::new(
             vendor,
@@ -1351,12 +1375,7 @@ impl Config {
             Vendor::Pi => format!("tools=read,grep,find,ls {}", self.pi.describe()),
             Vendor::Opencode => "tools=read,grep,glob".to_owned(),
         };
-        let isolation = match vendor {
-            // opencode's policy is only its default: the launch refuses the user's configuration
-            // on its own, which no file can allow.
-            Vendor::Opencode => "ignore_user_config=true allow_user_config=false".to_owned(),
-            _ => self.permissions(vendor).describe(),
-        };
+        let isolation = self.permissions(vendor).describe();
         format!("{isolation} {vendor_rules}")
     }
 

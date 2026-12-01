@@ -1041,8 +1041,8 @@ fn permissions(machine: &agentmux::config::Config, denied: &BTreeSet<Vendor>) ->
         this machine's pi configuration: its tools may only read, search and list files, and
         `enable_extensions` chooses whether it loads pi's extensions, which run as this machine's
         own code; a dialog one opens is declined. An `opencode`
-        delegate takes none of them, never loads this machine's opencode configuration, and may
-        only read and search files. A value beyond a
+        delegate takes none of them, loads this machine's opencode configuration, its plugins
+        included, only with `ignore_user_config: false`, and may only read and search files. A value beyond a
         limit is refused, naming the limit, and never lowered to fit. A limit is a ceiling on what agentmux requests, not on what this machine's
         own Codex `.rules` allow, which can run a matching command outside the sandbox. `follow_up` takes the same fields to change them for the next turn, and
         keeps what the newest turn ran with for any it omits; the limits are rechecked on every

@@ -115,8 +115,9 @@ pub enum DelegateError {
 
     /// An account names a configuration directory that is not there.
     #[error(
-        "the {vendor} account `{alias}` points at {path}, which does not exist. Either that \
-         account has not been logged in on this machine, or the path is wrong."
+        "the {vendor} account `{alias}` points at {path}, which is no existing absolute \
+         directory. Either that account has not been logged in on this machine, or the path is \
+         wrong."
     )]
     AccountDirMissing {
         /// Which CLI the account belongs to.
@@ -198,17 +199,6 @@ pub enum DelegateError {
     )]
     PiUndriven,
 
-    /// An opencode delegate was asked to load the user's configuration, which agentmux never
-    /// lets it do.
-    #[error(
-        "opencode cannot run with ignore_user_config=false: opencode 2.4.1 keeps the user's \
-         logins in the same database as its sessions, and a consultation sharing it could bill \
-         any of them and be resumed by the user's own opencode service, so an opencode \
-         consultation always runs in a home of its own. Ask with ignore_user_config=true, or \
-         leave it unset."
-    )]
-    OpencodeInherits,
-
     /// An opencode delegate was launched by a run store without the driver every opencode turn
     /// runs under.
     #[error(
@@ -287,6 +277,10 @@ fn resolve_isolation(
         }
         if let Some(inherit) = policy.account.inherit_settings {
             return Isolation::ignoring_user_config(!inherit);
+        }
+        // The directory an opencode account names is only ever read by a turn that inherits.
+        if vendor == Vendor::Opencode && policy.account.config_dir.is_some() {
+            return Isolation::Inherit;
         }
     }
     config.permissions(vendor).default_isolation()
@@ -1597,10 +1591,8 @@ impl Delegate {
     /// [`DelegateError::Argument`] or [`DelegateError::Environment`] for a request environment
     /// entry the configuration does not allow, [`DelegateError::AgySettingsUnreadable`] for an
     /// agy delegate whose own settings file cannot be read, [`DelegateError::AgyHomeUnknown`]
-    /// for an isolated agy delegate, which only its run store can launch,
-    /// [`DelegateError::PiIsolated`] for an isolated pi delegate, and
-    /// [`DelegateError::OpencodeInherits`] for an opencode delegate that would load the user's
-    /// configuration.
+    /// for an isolated agy delegate, which only its run store can launch, and
+    /// [`DelegateError::PiIsolated`] for an isolated pi delegate.
     pub fn invocation(
         &self,
         plan: &TurnPlan<'_>,
@@ -1612,6 +1604,7 @@ impl Delegate {
             env,
             billing,
             isolation,
+            ..
         } = self.admitted(plan.extra_env, plan.billing, None, host_env, config)?;
         delegate.native(plan, isolation, env, billing, None)
     }
@@ -1692,11 +1685,21 @@ impl Delegate {
             env.remove(name);
             env.insert(opencode::driver::KEY_ENV.to_owned(), key.clone());
         }
+        let opencode_config_dir = match (&policy, self.vendor()) {
+            (Some(policy), Vendor::Opencode) => policy
+                .account
+                .config_dir
+                .as_deref()
+                .map(|dir| account_dir(Vendor::Opencode, policy.alias, dir, host_env))
+                .transpose()?,
+            _ => None,
+        };
         Ok(Admitted {
             isolation: delegate.resolved_isolation(config),
             delegate,
             env,
             billing,
+            opencode_config_dir,
         })
     }
 
@@ -1711,10 +1714,8 @@ impl Delegate {
     /// Returns agy's errors: [`DelegateError::AgyHomeUnknown`] for an isolated delegate without a
     /// store, [`DelegateError::Environment`] when its home cannot be made or the user's login
     /// cannot be carried into it, and [`DelegateError::AgySettingsUnreadable`] when its own
-    /// settings file cannot be read;
-    /// [`DelegateError::PiIsolated`] for an isolated pi delegate; and
-    /// [`DelegateError::OpencodeInherits`] for an opencode delegate that would load the user's
-    /// configuration.
+    /// settings file cannot be read; and [`DelegateError::PiIsolated`] for an isolated pi
+    /// delegate.
     pub(crate) fn native(
         &self,
         plan: &TurnPlan<'_>,
@@ -1743,7 +1744,7 @@ impl Delegate {
             Permissions::Pi { extensions } => {
                 pi::native_args(isolation, extensions.unwrap_or(false))?
             }
-            Permissions::Opencode => opencode::native_args(isolation, billing, &mut env)?,
+            Permissions::Opencode => opencode::native_args(billing, &mut env),
         };
         Ok(Invocation::of_delegate(self.vendor(), args, env, billing))
     }
@@ -1785,6 +1786,9 @@ pub(crate) struct Admitted {
     pub(crate) billing: Billing,
     /// The isolation it runs under.
     pub(crate) isolation: Isolation,
+    /// The configuration directory its opencode account names, which an inheriting opencode turn
+    /// reads in place of the user's own.
+    pub(crate) opencode_config_dir: Option<PathBuf>,
 }
 
 /// What a run store tells a delegate's vendor about one turn, so the vendor can decide how its
@@ -1811,6 +1815,9 @@ pub(crate) struct LaunchRequest<'a> {
     /// The provider an opencode consultation's first turn pinned, when its model selects one;
     /// only opencode reads it.
     pub(crate) opencode_provider: Option<&'a NamedProvider>,
+    /// The configuration directory an inheriting opencode turn's account names, which it reads in
+    /// place of the user's own.
+    pub(crate) opencode_config_dir: Option<&'a Path>,
     /// Which of the temporary directories a Codex `workspace_write` delegate would also write
     /// must stay unwritable, decided from the child's own environment.
     pub(crate) codex_temp: codex::CodexTempRoots,
@@ -1834,7 +1841,7 @@ pub(crate) enum DriverPlan {
     /// `pi-rpc`'s.
     Pi(pi::driver::PiPlan),
     /// `opencode-serve`'s.
-    Opencode(opencode::driver::OpencodePlan),
+    Opencode(Box<opencode::driver::OpencodePlan>),
 }
 
 impl Delegate {
@@ -2234,6 +2241,37 @@ fn provider_billing(
     }
 }
 
+/// The configuration directory an account names, `dir` with a leading `~` expanded against the
+/// host's home.
+///
+/// Checked here rather than left to the CLI: each happily creates a fresh configuration
+/// directory, and Claude and Codex then report "Not logged in", which sends the caller looking at
+/// their credentials instead of at the path that was wrong.
+/// It must be absolute too, as a `~/` under a relative home is not: the CLI runs in the
+/// consultation's working directory, where a relative path names another directory.
+///
+/// # Errors
+///
+/// Returns [`DelegateError::AccountDirMissing`] when it is not an absolute directory.
+fn account_dir(
+    vendor: Vendor,
+    alias: &AccountAlias,
+    dir: &Path,
+    host_env: &BTreeMap<String, String>,
+) -> Result<PathBuf, DelegateError> {
+    let home = crate::config::home_dir(host_env);
+    let resolved = crate::config::expand_tilde(dir, home.as_deref());
+    if resolved.is_absolute() && resolved.is_dir() {
+        Ok(resolved)
+    } else {
+        Err(DelegateError::AccountDirMissing {
+            vendor,
+            alias: alias.clone(),
+            path: resolved,
+        })
+    }
+}
+
 /// Map one account's fields onto the variables its CLI reads.
 fn apply_credentials(
     env: &mut BTreeMap<String, String>,
@@ -2246,20 +2284,8 @@ fn apply_credentials(
     let Some(vars) = credential_vars(vendor) else {
         return Ok(());
     };
-    let home = crate::config::home_dir(host_env);
-
     if let Some(dir) = &account.config_dir {
-        let resolved = crate::config::expand_tilde(dir, home.as_deref());
-        // Checked here rather than left to the CLI: both vendors happily create a fresh config
-        // directory and then report "Not logged in", which sends the caller looking at their
-        // credentials instead of at the path that was wrong.
-        if !resolved.is_dir() {
-            return Err(DelegateError::AccountDirMissing {
-                vendor,
-                alias: alias.clone(),
-                path: resolved,
-            });
-        }
+        let resolved = account_dir(vendor, alias, dir, host_env)?;
         env.insert(
             vars.config_dir.to_owned(),
             resolved.to_string_lossy().into_owned(),

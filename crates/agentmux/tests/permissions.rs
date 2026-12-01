@@ -201,10 +201,10 @@ fn without_a_file_the_built_in_defaults_and_limits_apply() {
             allowed_permission_modes=manual,acceptEdits,plan,dontAsk,auto"
         )
     );
-    // opencode is listed as it is admitted: never with the user's configuration.
+    // opencode skips the user's configuration unless asked to load it.
     assert_that!(
         config.describe_permissions(Vendor::Opencode),
-        eq("ignore_user_config=true allow_user_config=false tools=read,grep,glob")
+        eq("ignore_user_config=true allow_user_config=true tools=read,grep,glob")
     );
 }
 
@@ -502,6 +502,81 @@ fn agy_isolation_is_configured_as_the_other_vendors_is() -> Result<()> {
         .held_to_limits(&config)
         .map(|_| ()),
         err(displays_as(contains_substring("allow_user_config")))
+    );
+    Ok(())
+}
+
+/// An opencode delegate skips the user's configuration unless the caller or `[opencode.defaults]`
+/// asks for it, and `[opencode.limits]` refuses loading it.
+#[gtest]
+fn an_opencode_delegate_loads_the_users_configuration_only_when_asked() -> Result<()> {
+    let opencode = |isolation| -> Result<Delegate> {
+        Ok(Delegate {
+            model: ModelId::parse("ollama/qwen3.6:27b-64k").or_fail()?,
+            effort: None,
+            account: AccountChoice::Default,
+            isolation,
+            permissions: Permissions::Opencode,
+        })
+    };
+    assert_that!(
+        opencode(None)?.resolved_isolation(&machine("")?),
+        eq(Isolation::Isolated)
+    );
+    let inheriting = machine(indoc::indoc! {"
+        [opencode.defaults]
+        ignore_user_config = false
+    "})?;
+    assert_that!(
+        opencode(None)?.resolved_isolation(&inheriting),
+        eq(Isolation::Inherit)
+    );
+    let forbidden = machine(indoc::indoc! {"
+        [opencode.limits]
+        allow_user_config = false
+    "})?;
+    assert_that!(
+        opencode(Some(Isolation::Inherit))?
+            .held_to_limits(&forbidden)
+            .map(|_| ()),
+        err(displays_as(contains_substring(
+            "opencode.limits.allow_user_config=false"
+        )))
+    );
+
+    // An opencode account names a configuration directory and nothing else: its providers, and
+    // their keys, are the machine file's.
+    let home = tempfile::tempdir().or_fail()?;
+    agentmux::testing::write_config_file(
+        home.path().join("agentmux.toml"),
+        indoc::indoc! {r#"
+            [accounts.opencode.keyed]
+            config_dir = "/tmp"
+            api_key_env = "OPENAI_API_KEY"
+        "#},
+    )
+    .or_fail()?;
+    let env = BTreeMap::from([(
+        "HOME".to_owned(),
+        home.path().to_string_lossy().into_owned(),
+    )]);
+    assert_that!(
+        Config::load(&env, home.path()),
+        err(displays_as(contains_substring(
+            "sets more than a `config_dir`"
+        )))
+    );
+    agentmux::testing::write_config_file(
+        home.path().join("agentmux.toml"),
+        indoc::indoc! {r#"
+            [accounts.opencode.guarded]
+            config_dir = "opencode-guarded"
+        "#},
+    )
+    .or_fail()?;
+    assert_that!(
+        Config::load(&env, home.path()),
+        err(displays_as(contains_substring("relative `config_dir`")))
     );
     Ok(())
 }

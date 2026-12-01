@@ -167,7 +167,9 @@ pub struct PermissionParams {
     /// both modes, so do not point it at a checkout you do not trust.
     /// A follow-up cannot change it for an `agy` consultation.
     /// A `pi` consultation refuses `true`: pi always loads the user's configuration.
-    /// An `opencode` consultation refuses `false`: opencode always runs in a home of its own.
+    /// An `opencode` consultation skips it unless this machine says otherwise; with `false` it
+    /// reads the user's opencode configuration, its plugins included, while its database stays
+    /// the consultation's own.
     #[serde(default)]
     #[schemars(with = "bool")]
     pub ignore_user_config: Option<bool>,

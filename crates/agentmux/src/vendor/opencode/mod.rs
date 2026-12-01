@@ -9,11 +9,12 @@ pub mod driver;
 pub mod fold;
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use crate::accounting::{ReadSpend, Scope, Tokens};
 use crate::delegate::{
-    Billing, Delegate, DelegateError, DriverPlan, Invocation, Isolation, LaunchRequest,
-    PreparedLaunch, SessionRef, Vendor,
+    Billing, Delegate, DelegateError, DriverPlan, Invocation, LaunchRequest, PreparedLaunch,
+    SessionRef, Vendor,
 };
 use crate::run::LaunchMode;
 use crate::transcript::Usage;
@@ -29,37 +30,52 @@ use driver::{OpencodePlan, OpencodeSession};
 /// `serve --stdio` announces a loopback port of the system's choosing on stdout and lives as long
 /// as its stdin is open.
 ///
-/// # Errors
-///
-/// Returns [`DelegateError::OpencodeInherits`] for a delegate that would load the user's
-/// configuration: opencode's database holds the user's logins beside its sessions.
-pub(crate) fn native_args(
-    isolation: Isolation,
-    billing: Billing,
-    env: &mut BTreeMap<String, String>,
-) -> Result<Vec<String>, DelegateError> {
-    if isolation.inherits() {
-        return Err(DelegateError::OpencodeInherits);
-    }
+/// The isolation decides only which configuration directory the driver points opencode at
+/// ([`prepare`]): its database, state and cache are the consultation's own either way, since the
+/// database holds the user's logins beside their sessions.
+pub(crate) fn native_args(billing: Billing, env: &mut BTreeMap<String, String>) -> Vec<String> {
     env.retain(|name, _| {
         let upper = name.to_ascii_uppercase();
         let vertex_project = billing == Billing::Subscription && upper == "GOOGLE_CLOUD_PROJECT";
         !(upper.starts_with("OPENCODE_") || vertex_project)
     });
-    Ok(
-        ["serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"]
-            .map(str::to_owned)
-            .into(),
-    )
+    ["serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"]
+        .map(str::to_owned)
+        .into()
+}
+
+/// The user's opencode configuration directory, as opencode resolves it from `env`:
+/// `$XDG_CONFIG_HOME/opencode`, or `.config/opencode` in the home, which opencode finds as
+/// `os.homedir()` does: `USERPROFILE` first on Windows, `HOME` elsewhere.
+fn user_config_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    let profile = env
+        .get("USERPROFILE")
+        .filter(|dir| cfg!(windows) && !dir.is_empty())
+        .map(PathBuf::from);
+    let config = env
+        .get("XDG_CONFIG_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            Some(
+                profile
+                    .or_else(|| crate::config::home_dir(env))?
+                    .join(".config"),
+            )
+        })?;
+    Some(config.join("opencode"))
 }
 
 /// How a run store launches `invocation`, opencode's own command for one turn of `delegate`:
 /// always through the driver, with the home in `opencode/` of the consultation's directory, the
-/// session a first turn names, and the provider the consultation is pinned to.
+/// session a first turn names, the provider the consultation is pinned to, and the user's
+/// configuration directory when the turn loads it.
 ///
 /// # Errors
 ///
-/// Returns [`DelegateError::OpencodeUndriven`] for a store without a driver.
+/// Returns [`DelegateError::OpencodeUndriven`] for a store without a driver, and
+/// [`DelegateError::Environment`] for a turn that loads the user's configuration from an
+/// environment that names no home.
 pub(crate) fn prepare(
     delegate: &Delegate,
     mut invocation: Invocation,
@@ -76,6 +92,18 @@ pub(crate) fn prepare(
             continues: false,
         },
     };
+    // An inheriting turn reads its account's directory, else the user's own.
+    let user_config = match (request.isolation.inherits(), request.opencode_config_dir) {
+        (false, _) => None,
+        (true, Some(dir)) => Some(dir.to_path_buf()),
+        (true, None) => Some(user_config_dir(invocation.env()).ok_or_else(|| {
+            DelegateError::Environment(
+                "opencode cannot find the user's configuration: neither XDG_CONFIG_HOME nor a \
+                 home is set"
+                    .to_owned(),
+            )
+        })?),
+    };
     let plan = OpencodePlan {
         program: Vendor::Opencode.program().to_owned(),
         args: invocation.args().to_vec(),
@@ -83,6 +111,7 @@ pub(crate) fn prepare(
         effort: delegate.effort.clone(),
         session,
         home: request.run_dir.join("opencode"),
+        user_config,
         cwd: request.cwd.to_path_buf(),
         turn_dir: request.turn.root.clone(),
         provider: request.opencode_provider.cloned(),
@@ -95,7 +124,7 @@ pub(crate) fn prepare(
     Ok(PreparedLaunch {
         invocation,
         mode: LaunchMode::Driven,
-        driver_plan: Some(DriverPlan::Opencode(plan)),
+        driver_plan: Some(DriverPlan::Opencode(Box::new(plan))),
     })
 }
 

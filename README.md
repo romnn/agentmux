@@ -638,6 +638,11 @@ sandbox, as in your own sessions. `ignore_user_config: true` does not drop the r
 
 ### Loading the user's configuration, or not
 
+Every delegate runs isolated, on your live configuration, or on a dedicated directory an account's
+`config_dir` names, and Claude, Codex and agy carry a billing promise that pi and opencode cannot;
+[ADR 0052](adr/0052-three-configuration-modes-and-model-cost-control.md) defines the modes, who
+pays, and `[blocked.<vendor>]` as the control over paid models, in one place.
+
 `ignore_user_config` decides whether a delegate loads the user's own CLI configuration: settings,
 hooks and MCP servers. Every vendor loads it unless the machine file or the call says otherwise,
 because a delegate that runs as your own CLI runs with the providers, tools and rules you set up
@@ -805,12 +810,34 @@ as `ollama/qwen3.6:27b-64k` for a local Ollama model, which it finds without con
 runs the way it does, and what it still loads, is in
 [ADR 0038](adr/0038-opencode-driven-over-serve-in-a-home-of-its-own.md):
 
-- **It never loads your configuration or your logins.** opencode keeps its logins in the same
-  database as its sessions, so every consultation runs in a home of its own, `opencode/` of its
-  directory, with opencode's project configuration and Claude Code files off, and
-  `ignore_user_config: false` is refused. A provider it reaches needs no login: a local Ollama,
-  LM Studio or vLLM, one configured system-wide in `/etc/opencode`, or one your machine file
-  defines, below.
+- **It never loads your logins.** opencode keeps them in the same database as its sessions, so
+  every consultation keeps its database, state and cache in a home of its own, `opencode/` of its
+  directory, with opencode's project configuration and Claude Code files off. A provider it
+  reaches needs no login: a local Ollama, LM Studio or vLLM, one configured system-wide in
+  `/etc/opencode`, or one your machine file defines, below.
+- **It loads a configuration only when asked**, with `ignore_user_config: false` or
+  `[opencode.defaults] ignore_user_config = false`, within `[opencode.limits] allow_user_config`.
+  It then reads the `config_dir` of its account, an `[accounts.opencode.<alias>]` table that may
+  set only that, a `description` and `inherit_settings`, or else your own `~/.config/opencode`, or
+  `$XDG_CONFIG_HOME/opencode` when the machine forwards that variable. A directory of its own,
+  holding only the guard plugins you want, keeps the rest of your configuration out:
+
+  ```toml
+  [accounts.opencode.guarded]
+  config_dir = "~/.config/opencode-agentmux"   # absolute or `~/`; naming the account loads it
+
+  [defaults.opencode]
+  account = "guarded"   # or `account: "guarded"` on one consultation
+  ```
+
+  opencode reads all of that directory: its providers and their keys, agents, `AGENTS.md`, MCP
+  servers, remote instructions and plugins, so a guard you run as a plugin sees the delegate's
+  tool calls; it has no switch that loads a configuration without its plugins. A consultation that
+  loads a configuration can therefore reach any provider it defines, a paid one on OpenRouter
+  included, and agentmux makes no billing promise for it: every launch names its model, and a
+  model you do not want reached goes in `[blocked.opencode]`. The session's read-only rules win
+  over the configuration's, its narrower read denials included, a plugin runs as your own code,
+  and one that fails to install leaves the turn running without it.
 - **It only reads.** Its session allows only `read`, `grep` and `glob`, and takes none of the
   `sandbox`, `network_access`, `permission_mode` or tool-list options.
 - **There are no opencode accounts**, and `quota` reports opencode as unavailable.

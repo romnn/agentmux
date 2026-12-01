@@ -15,9 +15,32 @@ use crate::delegate::{Billing, Delegate, DelegateError, Effort, Vendor};
 /// `[opencode]` in a machine file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpencodeConfig {
+    /// Whether a consultation loads the user's opencode configuration when its caller names
+    /// nothing.
+    #[serde(default)]
+    pub defaults: OpencodeDefaults,
+    /// Whether a caller may ask for the user's opencode configuration.
+    #[serde(default)]
+    pub limits: OpencodeLimits,
     /// The providers by id, the `provider` of a model named `provider/id`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub providers: BTreeMap<String, OpencodeProvider>,
+}
+
+/// `[opencode.defaults]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpencodeDefaults {
+    /// Whether to skip the user's opencode configuration; `true` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignore_user_config: Option<bool>,
+}
+
+/// `[opencode.limits]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpencodeLimits {
+    /// Whether a delegate may load the user's opencode configuration; `true` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_user_config: Option<bool>,
 }
 
 /// `[opencode.providers.<id>]`: one OpenAI-compatible endpoint.
