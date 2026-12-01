@@ -524,7 +524,8 @@ async fn a_claimed_steer_that_is_never_answered_is_unconfirmed() -> Result<()> {
     Ok(())
 }
 
-/// A turn being cancelled takes no steer, and its status stops offering one.
+/// A turn being cancelled takes no steer, its status stops offering one, and the refusal points at
+/// `continue_fresh`, since a cancelled consultation cannot be followed up.
 #[gtest]
 #[tokio::test]
 async fn a_turn_being_cancelled_takes_no_steer() -> Result<()> {
@@ -537,12 +538,16 @@ async fn a_turn_being_cancelled_takes_no_steer() -> Result<()> {
     assert_that!(harness.store.status(&started.run_id)?.steerable, eq(false));
     assert_that!(
         harness.store.steer(&started.run_id, "x").await,
-        err(matches_pattern!(RunError::Steer(matches_pattern!(
-            SteerError::NotRunning {
+        err(all![
+            matches_pattern!(RunError::Steer(matches_pattern!(SteerError::NotRunning {
                 state: eq(&NotRunningReason::Cancelling),
                 ..
-            }
-        ))))
+            }))),
+            displays_as(all![
+                contains_substring("`continue_fresh`"),
+                not(contains_substring("`follow_up`"))
+            ])
+        ])
     );
     assert_that!(
         std::fs::read_dir(harness.plan(0)?.mailbox_dir())

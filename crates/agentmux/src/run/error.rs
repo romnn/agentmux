@@ -361,8 +361,8 @@ pub enum SteerError {
 
     /// No turn is running.
     #[error(
-        "consultation {run_id} is not running ({state}), so there is no turn to steer. Ask the \
-         next thing with `follow_up`, which continues the delegate's own session."
+        "consultation {run_id} is not running ({state}), so there is no turn to steer. {}",
+        .state.next_step()
     )]
     NotRunning {
         /// Which consultation.
@@ -442,6 +442,21 @@ pub enum NotRunningReason {
     Finishing,
     /// The turn is over.
     Ended(TurnState),
+}
+
+impl NotRunningReason {
+    /// What the caller does instead of steering: a cancelled turn cannot be followed up.
+    fn next_step(self) -> &'static str {
+        match self {
+            Self::Cancelling | Self::Ended(TurnState::Cancelled) => {
+                "A cancelled consultation cannot be followed up: go on with `continue_fresh`, which \
+                 starts a new session that reads this consultation's transcript."
+            }
+            Self::NotLaunched | Self::Finishing | Self::Ended(_) => {
+                "Ask the next thing with `follow_up`, which continues the delegate's own session."
+            }
+        }
+    }
 }
 
 impl std::fmt::Display for NotRunningReason {
