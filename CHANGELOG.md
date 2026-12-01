@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.4.0
+
 - **An isolated agy delegate on macOS runs on your own agy login, instead of failing until agy is
   signed in a second time inside agentmux's state directory.** `ignore_user_config: true` copies
   only the login into agy's isolated home before each turn.
