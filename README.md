@@ -638,6 +638,11 @@ sandbox, as in your own sessions. `ignore_user_config: true` does not drop the r
 
 ### Loading the user's configuration, or not
 
+Every delegate runs isolated, on your live configuration, or on a dedicated directory an account's
+`config_dir` names, and Claude, Codex and agy carry a billing promise that pi and opencode cannot;
+[ADR 0052](adr/0052-three-configuration-modes-and-model-cost-control.md) defines the modes, who
+pays, and `[blocked.<vendor>]` as the control over paid models, in one place.
+
 `ignore_user_config` decides whether a delegate loads the user's own CLI configuration: settings,
 hooks and MCP servers. Every vendor loads it unless the machine file or the call says otherwise,
 because a delegate that runs as your own CLI runs with the providers, tools and rules you set up
@@ -814,19 +819,20 @@ runs the way it does, and what it still loads, is in
 
   ```toml
   [accounts.opencode.guarded]
-  config_dir = "~/.config/opencode-agentmux"
+  config_dir = "~/.config/opencode-agentmux"   # absolute or `~/`; naming the account loads it
 
   [defaults.opencode]
   account = "guarded"   # or `account: "guarded"` on one consultation
   ```
 
-  opencode reads all of that directory: its agents, `AGENTS.md`, MCP servers, remote instructions
-  and plugins, so a guard you run as a plugin sees the delegate's tool calls; it has no switch that
-  loads a configuration without its plugins. A turn whose configuration gives its provider a key,
-  headers or an endpoint off this machine is refused, unless the machine file's own provider is
-  keyed. The session's read-only rules win over the configuration's, its narrower read denials
-  included, a plugin runs as your own code, and one that fails to install leaves the turn running
-  without it.
+  opencode reads all of that directory: its providers and their keys, agents, `AGENTS.md`, MCP
+  servers, remote instructions and plugins, so a guard you run as a plugin sees the delegate's
+  tool calls; it has no switch that loads a configuration without its plugins. A consultation that
+  loads a configuration can therefore reach any provider it defines, a paid one on OpenRouter
+  included, and agentmux makes no billing promise for it: every launch names its model, and a
+  model you do not want reached goes in `[blocked.opencode]`. The session's read-only rules win
+  over the configuration's, its narrower read denials included, a plugin runs as your own code,
+  and one that fails to install leaves the turn running without it.
 - **It only reads.** Its session allows only `read`, `grep` and `glob`, and takes none of the
   `sandbox`, `network_access`, `permission_mode` or tool-list options.
 - **There are no opencode accounts**, and `quota` reports opencode as unavailable.

@@ -1218,16 +1218,26 @@ impl Config {
                 inherit_settings: account.inherit_settings,
                 ..Account::default()
             };
-            if *account != directory_only {
-                return Err(ConfigError::InvalidName {
-                    path: path.to_path_buf(),
-                    what: "the account",
-                    value: format!("{}.{alias}", Vendor::Opencode),
-                    reason: "sets more than a `config_dir`, a `description` and \
-                             `inherit_settings`, but an opencode consultation reaches the \
-                             providers `[opencode.providers]` defines, with their own keys",
-                });
-            }
+            let reason = if *account != directory_only {
+                "sets more than a `config_dir`, a `description` and `inherit_settings`, but an \
+                 opencode consultation reaches the providers `[opencode.providers]` defines, with \
+                 their own keys"
+            } else if account
+                .config_dir
+                .as_deref()
+                .is_some_and(|dir| !(dir.is_absolute() || dir.starts_with("~")))
+            {
+                "has a relative `config_dir`, which opencode would resolve against the \
+                 consultation's working directory, so a checkout could supply it"
+            } else {
+                continue;
+            };
+            return Err(ConfigError::InvalidName {
+                path: path.to_path_buf(),
+                what: "the account",
+                value: format!("{}.{alias}", Vendor::Opencode),
+                reason,
+            });
         }
         for &vendor in Vendor::VARIANTS {
             self.model_rules(vendor).validate(path)?;

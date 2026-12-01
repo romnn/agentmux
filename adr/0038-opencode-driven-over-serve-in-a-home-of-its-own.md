@@ -61,7 +61,7 @@ Its supervisor plan carries no automatic resume, because opencode retries a fail
 itself.
 
 That this refusal is absolute is superseded by
-[0052](0052-opencode-loads-the-users-configuration-when-asked.md): a delegate asked to reads the user's
+[0052](0052-three-configuration-modes-and-model-cost-control.md): a delegate asked to reads the user's
 configuration directory, while its home, database and the rest below stay its own.
 
 **opencode always runs isolated, in a home of the consultation's own.**

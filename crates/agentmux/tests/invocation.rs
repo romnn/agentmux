@@ -2459,7 +2459,8 @@ fn an_opencode_turn_runs_driven_without_an_opencode_name_of_its_own() -> Result<
     let store = store.with_driver("/opt/agentmux");
     let guarded_account = AccountChoice::Named(AccountAlias::parse("guarded").or_fail()?);
     store.start(&request(Some(Isolation::Inherit), AccountChoice::Default))?;
-    store.start(&request(Some(Isolation::Inherit), guarded_account))?;
+    // Naming the account is enough: its directory is only read by a turn that inherits.
+    store.start(&request(None, guarded_account))?;
     store.start(&request(None, AccountChoice::Default))?;
     let launches = launcher.launches();
     let plans = launches

@@ -566,6 +566,18 @@ fn an_opencode_delegate_loads_the_users_configuration_only_when_asked() -> Resul
             "sets more than a `config_dir`"
         )))
     );
+    agentmux::testing::write_config_file(
+        home.path().join("agentmux.toml"),
+        indoc::indoc! {r#"
+            [accounts.opencode.guarded]
+            config_dir = "opencode-guarded"
+        "#},
+    )
+    .or_fail()?;
+    assert_that!(
+        Config::load(&env, home.path()),
+        err(displays_as(contains_substring("relative `config_dir`")))
+    );
     Ok(())
 }
 

@@ -58,6 +58,8 @@ A new decision gets a record with the next number.
   allowlist.
 - [0024](0024-blocked-models.md): A blocked model is refused at `start`, naming what to ask for
   instead.
+- [0052](0052-three-configuration-modes-and-model-cost-control.md): A delegate runs in one of three
+  configuration modes, and what it may cost is decided by its model.
 
 ## Quota observations
 
@@ -90,8 +92,6 @@ A new decision gets a record with the next number.
   the providers the machine file defines, one at a time.
 - [0047](0047-keyed-opencode-stderr-kept-redacted.md): A keyed opencode launch keeps opencode's
   stderr, with the key replaced.
-- [0052](0052-opencode-loads-the-users-configuration-when-asked.md): An opencode delegate reads the
-  user's configuration when asked, and keeps its database to itself.
 - [0041](0041-agy-writes-through-its-terminal-sandbox.md): An agy delegate writes only through its
   terminal sandbox, where the owner allows it.
 - [0043](0043-agy-reads-the-whole-disk.md): An agy delegate reads the whole disk, and a turn that

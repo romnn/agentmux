@@ -277,6 +277,10 @@ fn resolve_isolation(
         if let Some(inherit) = policy.account.inherit_settings {
             return Isolation::ignoring_user_config(!inherit);
         }
+        // The directory an opencode account names is only ever read by a turn that inherits.
+        if vendor == Vendor::Opencode && policy.account.config_dir.is_some() {
+            return Isolation::Inherit;
+        }
     }
     config.permissions(vendor).default_isolation()
 }
