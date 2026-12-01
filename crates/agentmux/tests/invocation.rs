@@ -1965,8 +1965,8 @@ impl AgyMachine {
 }
 
 /// The settings every agy launch pins, whatever the user's own say, followed by the user's own
-/// deny rules and ask rules when the launch carries them over.
-fn pinned_agy_settings(user_deny: &[String], user_ask: &[String]) -> serde_json::Value {
+/// rules when the launch carries them over, all of them as deny rules.
+fn pinned_agy_settings(user_rules: &[String]) -> serde_json::Value {
     let mut deny: Vec<String> = [
         "mcp(*)",
         "execute_url(*)",
@@ -1976,11 +1976,11 @@ fn pinned_agy_settings(user_deny: &[String], user_ask: &[String]) -> serde_json:
     .into_iter()
     .map(str::to_owned)
     .collect();
-    deny.extend_from_slice(user_deny);
+    deny.extend_from_slice(user_rules);
     serde_json::json!({
         "agentMode": "",
         "toolPermission": "proceed-in-sandbox",
-        "permissions": {"allow": ["read_file(*)"], "deny": deny, "ask": user_ask},
+        "permissions": {"allow": ["read_file(*)"], "deny": deny, "ask": []},
         "useG1Credits": false,
     })
 }
@@ -2008,6 +2008,8 @@ const PERMISSIVE_AGY_SETTINGS: &str = r#"{
 /// `--settings` replaces agy's whole `permissions` object, so a rule the launch did not carry
 /// over would be lost: measured, a user's deny rule on a file stopped holding under an overlay
 /// that named only agentmux's own.
+/// An ask rule is carried as a deny rule: measured with agy 1.5.21, a headless call an ask rule
+/// held ended the turn, while the same call refused by a deny rule failed and the turn went on.
 #[gtest]
 fn an_inheriting_agy_launch_keeps_the_users_deny_and_ask_rules_and_nothing_wider() -> Result<()> {
     let machine = AgyMachine::new()?;
@@ -2016,21 +2018,17 @@ fn an_inheriting_agy_launch_keeps_the_users_deny_and_ask_rules_and_nothing_wider
     let workspace = agy_workspace(&machine).display().to_string();
 
     // Relative paths are made absolute, which agy's sandbox needs, and one leaving the workspace,
-    // which matches nothing there, is dropped.
+    // which matches nothing there, is dropped; the ask rules follow the deny rules as deny rules.
     assert_that!(
         agy_settings(invocation.args())?,
-        eq(&pinned_agy_settings(
-            &[
-                "read_file(/work/project/barred.txt)".to_owned(),
-                format!("write_file({workspace}/secrets/)"),
-                format!("write_file({workspace}/keys/)"),
-            ],
-            &[
-                "read_url(*)".to_owned(),
-                format!("write_file({workspace}/target/)"),
-                "read_file(file:///etc/hosts)".to_owned(),
-            ]
-        ))
+        eq(&pinned_agy_settings(&[
+            "read_file(/work/project/barred.txt)".to_owned(),
+            format!("write_file({workspace}/secrets/)"),
+            format!("write_file({workspace}/keys/)"),
+            "read_url(*)".to_owned(),
+            format!("write_file({workspace}/target/)"),
+            "read_file(file:///etc/hosts)".to_owned(),
+        ]))
     );
     // It runs in the user's own home.
     assert_that!(
@@ -2113,12 +2111,12 @@ fn an_agy_delegate_that_may_build_writes_only_its_working_directory() -> Result<
                     // workspace matches nothing there, so it is dropped.
                     format!("write_file({workspace}/secrets/)"),
                     format!("write_file({workspace}/keys/)"),
-                ],
-                "ask": [
+                    // The user's ask rules, which nobody could answer
                     "read_url(*)",
                     format!("write_file({workspace}/target/)"),
                     "read_file(file:///etc/hosts)",
                 ],
+                "ask": [],
             },
             "useG1Credits": false,
         }))
@@ -2197,7 +2195,7 @@ fn an_agy_settings_file_is_read_as_agy_reads_it() -> Result<()> {
     let invocation = machine.launch(Isolation::Inherit)?.or_fail()?;
     assert_that!(
         agy_settings(invocation.args())?,
-        eq(&pinned_agy_settings(&["command(git push)".to_owned()], &[]))
+        eq(&pinned_agy_settings(&["command(git push)".to_owned()]))
     );
 
     machine.user_settings(r#"{"permissions": {"deny": "command(*)"}}"#)?;

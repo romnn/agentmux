@@ -260,10 +260,13 @@ const READ_ANYWHERE: &str = "read_file(*)";
 /// the user's own `deny` and `ask` rules are carried over beside these, their relative file paths
 /// made absolute ([`absolute_rule`]), which the sandbox needs; a read-only delegate whose working
 /// directory a rule cannot name keeps them as written.
-/// Their `allow` rules are not, since those only widen what a delegate may do.
+/// Their `ask` rules are carried as `deny` rules: headless agy cannot ask, so it ends the turn on
+/// a call an `ask` rule holds, while a call a `deny` rule refuses comes back to the model as a
+/// failed tool call and the turn goes on.
+/// Their `allow` rules are not carried, since those only widen what a delegate may do.
 /// Every mode allows reading any file (`read_file(*)`), as a Codex delegate reads the whole disk:
-/// headless agy ends its turn on a call it denies, so a read refused outside the working directory
-/// would end the consultation's work there. A fetch asks, at agy's own default, which headless agy
+/// headless agy ends its turn on a call it would have to ask about, so a read outside the working
+/// directory, which agy asks about by default, would end the consultation's work there. A fetch asks, at agy's own default, which headless agy
 /// denies.
 fn agy_settings(
     sandbox: SandboxMode,
@@ -312,12 +315,12 @@ fn agy_settings(
         .map(str::to_owned)
         .chain([denied])
         .chain(user_rules.deny.iter().filter_map(resolve))
+        .chain(user_rules.ask.iter().filter_map(resolve))
         .collect();
-    let ask: Vec<String> = user_rules.ask.iter().filter_map(resolve).collect();
     let mut settings = serde_json::json!({
         "agentMode": agent_mode,
         "toolPermission": tool_permission,
-        "permissions": {"allow": allow, "deny": deny, "ask": ask},
+        "permissions": {"allow": allow, "deny": deny, "ask": []},
         "useG1Credits": false,
     });
     if let Some(settings) = settings.as_object_mut()

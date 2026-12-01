@@ -707,7 +707,7 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   rules for MCP calls, browser actions and downloads, which win over any rule allowing them, and
   `useG1Credits: false`, so a model whose quota is used up stops rather than spending AI credits.
   Every mode allows reading any file on the disk, as a Codex delegate can, because headless agy
-  ends its turn on any call it denies. `read_only`, the default, runs commands in agy's terminal
+  ends its turn on any call it would have to ask about. `read_only`, the default, runs commands in agy's terminal
   sandbox, so a reviewer can run `git diff` or `rg`, and a command whose write the sandbox blocks
   fails without ending the turn; the sandbox does not cut the network. On Linux it mounts every directory
   read-only. On macOS it is Seatbelt, which still lets a command write `/tmp` and your temporary
@@ -739,7 +739,9 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
 
   `--settings` replaces your whole `permissions` table, so a delegate in your own home carries over
   the `deny` and `ask` rules of your `~/.gemini/antigravity-cli/settings.json`, and not its `allow`
-  rules; a file there that cannot be parsed refuses the launch. agy takes none of the
+  rules; a file there that cannot be parsed refuses the launch. Your `ask` rules are carried as
+  `deny` rules, since a consultation has nobody to ask: agy ends the turn on a call it would have
+  to ask about, while a call a `deny` rule refuses fails and the delegate goes on without it. agy takes none of the
   `network_access`, `permission_mode` or tool-list options.
 - **One login, so at most one account.** agy keeps its login in the operating system's keyring
   on Linux and in its home on macOS, and reads no directory or credential an account could
