@@ -34,6 +34,8 @@
   isolated consultations then use too.
 - **`steer` on an agy turn says why it cannot reach the turn, and what to do instead:** wait and
   `follow_up`, or `cancel` and `continue_fresh`.
+- **`steer` on a cancelled consultation points at `continue_fresh`,** not at `follow_up`, which
+  refuses one.
 
 ## v0.3.0
 
