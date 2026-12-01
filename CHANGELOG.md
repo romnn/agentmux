@@ -5,9 +5,10 @@
 - **Breaking: a pi delegate loads your pi extensions,** so a guard you run as one sees its tool
   calls; `enable_extensions = false` in `[pi.defaults]`, `--enable-extensions=false` or the MCP
   `enable_extensions` parameter keeps them out, and `[pi.limits] allow_extensions` bounds it.
-- **An opencode delegate can load your opencode configuration and plugins,** with
-  `ignore_user_config: false` or `[opencode.defaults]`, bounded by `[opencode.limits]
-  allow_user_config`, while its database stays its own.
+- **An opencode delegate can load a configuration and its plugins,** your own or an
+  `[accounts.opencode.<alias>] config_dir`, with `ignore_user_config: false` or
+  `[opencode.defaults]`, bounded by `[opencode.limits] allow_user_config`, while its database stays
+  its own.
 
 ## v0.4.0
 

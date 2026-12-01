@@ -714,6 +714,7 @@ impl TurnDriver<'_> {
                 offered.join(", ")
             )));
         };
+        self.refuse_foreign_billing(text(&model, "providerID"))?;
         let mut model_ref = serde_json::Map::new();
         model_ref.insert("providerID".to_owned(), json!(text(&model, "providerID")));
         model_ref.insert("id".to_owned(), json!(text(&model, "id")));
@@ -733,6 +734,25 @@ impl TurnDriver<'_> {
 
         self.open_session(&Value::Object(model_ref))?;
         Ok(feed)
+    }
+
+    /// Refuse a turn whose configuration, read besides its own, keys `provider` or moves it off
+    /// this machine, which only the machine file's keyed provider may do.
+    fn refuse_foreign_billing(&mut self, provider: &str) -> Result<(), Stop> {
+        if self.plan.user_config.is_none() || self.plan.keyed() {
+            return Ok(());
+        }
+        let documents = self.expect("GET", "/api/config", None, 200)?;
+        match billing_beyond(&documents, provider) {
+            None => Ok(()),
+            Some(why) => Err(Stop::Failed(format!(
+                "the opencode configuration this consultation reads {why} for the provider \
+                 `{provider}`, which could bill it or send the question off this machine, while \
+                 the consultation runs on no key of its own. Remove it from that configuration, \
+                 define the provider in the machine file with `billing = \"api\"`, or start the \
+                 consultation with ignore_user_config=true"
+            ))),
+        }
     }
 
     /// Create the session, or find the one a follow-up continues, name it in the capture, and
@@ -1149,6 +1169,45 @@ fn supported_release(version: &str) -> bool {
         [Some(major), Some(minor), Some(patch)] => *major == 2 && (*minor, *patch) >= (4, 1),
         _ => false,
     }
+}
+
+/// What in the configuration documents a `/api/config` answer lists gives `provider` a key, headers
+/// or an endpoint off loopback, at its own level or one of its models', or `None` when nothing
+/// does.
+///
+/// opencode 2.4.3 lists each document it read as `{"type": "document", "info": {…}}`, in its own
+/// shape: `providers.<id>.settings` and `providers.<id>.models.<id>.settings`.
+fn billing_beyond(documents: &Value, provider: &str) -> Option<&'static str> {
+    let entries = documents.as_array()?.iter().filter_map(|document| {
+        document
+            .pointer("/info/providers")
+            .and_then(|providers| providers.get(provider))
+    });
+    let settings = entries.flat_map(|entry| {
+        let models = entry
+            .get("models")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|models| models.values());
+        std::iter::once(entry)
+            .chain(models)
+            .filter_map(|item| item.get("settings"))
+    });
+    settings.into_iter().find_map(|settings| {
+        if settings.get("apiKey").is_some() {
+            Some("sets an `apiKey`")
+        } else if settings.get("headers").is_some() {
+            Some("sets `headers`")
+        } else {
+            let url = settings.get("baseURL")?.as_str().unwrap_or_default();
+            let host = url
+                .parse::<ureq::http::Uri>()
+                .ok()
+                .and_then(|uri| uri.host().map(str::to_owned));
+            (!matches!(host.as_deref(), Some("127.0.0.1" | "[::1]" | "::1")))
+                .then_some("sets a `baseURL` off this machine")
+        }
+    })
 }
 
 /// The models a `/api/model` answer lists.

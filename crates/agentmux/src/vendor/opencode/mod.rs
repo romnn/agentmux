@@ -45,13 +45,24 @@ pub(crate) fn native_args(billing: Billing, env: &mut BTreeMap<String, String>) 
 }
 
 /// The user's opencode configuration directory, as opencode resolves it from `env`:
-/// `$XDG_CONFIG_HOME/opencode`, or `~/.config/opencode`.
+/// `$XDG_CONFIG_HOME/opencode`, or `.config/opencode` in the home, which opencode finds as
+/// `os.homedir()` does: `USERPROFILE` first on Windows, `HOME` elsewhere.
 fn user_config_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    let profile = env
+        .get("USERPROFILE")
+        .filter(|dir| cfg!(windows) && !dir.is_empty())
+        .map(PathBuf::from);
     let config = env
         .get("XDG_CONFIG_HOME")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
-        .or_else(|| Some(crate::config::home_dir(env)?.join(".config")))?;
+        .or_else(|| {
+            Some(
+                profile
+                    .or_else(|| crate::config::home_dir(env))?
+                    .join(".config"),
+            )
+        })?;
     Some(config.join("opencode"))
 }
 
@@ -81,16 +92,17 @@ pub(crate) fn prepare(
             continues: false,
         },
     };
-    let user_config = if request.isolation.inherits() {
-        Some(user_config_dir(invocation.env()).ok_or_else(|| {
+    // An inheriting turn reads its account's directory, else the user's own.
+    let user_config = match (request.isolation.inherits(), request.opencode_config_dir) {
+        (false, _) => None,
+        (true, Some(dir)) => Some(dir.to_path_buf()),
+        (true, None) => Some(user_config_dir(invocation.env()).ok_or_else(|| {
             DelegateError::Environment(
                 "opencode cannot find the user's configuration: neither XDG_CONFIG_HOME nor a \
                  home is set"
                     .to_owned(),
             )
-        })?)
-    } else {
-        None
+        })?),
     };
     let plan = OpencodePlan {
         program: Vendor::Opencode.program().to_owned(),

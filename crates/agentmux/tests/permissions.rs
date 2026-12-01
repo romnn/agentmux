@@ -543,6 +543,29 @@ fn an_opencode_delegate_loads_the_users_configuration_only_when_asked() -> Resul
             "opencode.limits.allow_user_config=false"
         )))
     );
+
+    // An opencode account names a configuration directory and nothing else: its providers, and
+    // their keys, are the machine file's.
+    let home = tempfile::tempdir().or_fail()?;
+    agentmux::testing::write_config_file(
+        home.path().join("agentmux.toml"),
+        indoc::indoc! {r#"
+            [accounts.opencode.keyed]
+            config_dir = "/tmp"
+            api_key_env = "OPENAI_API_KEY"
+        "#},
+    )
+    .or_fail()?;
+    let env = BTreeMap::from([(
+        "HOME".to_owned(),
+        home.path().to_string_lossy().into_owned(),
+    )]);
+    assert_that!(
+        Config::load(&env, home.path()),
+        err(displays_as(contains_substring(
+            "sets more than a `config_dir`"
+        )))
+    );
     Ok(())
 }
 

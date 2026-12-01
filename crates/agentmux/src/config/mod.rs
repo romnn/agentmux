@@ -1199,26 +1199,33 @@ impl Config {
             }
         }
         self.validate_agy_accounts(path)?;
-        // pi runs with the user's own login and configuration, and opencode always with a home
-        // of the consultation's own, which no account can choose.
-        for (vendor, reason) in [
-            (
-                Vendor::Pi,
-                "is a pi account, but pi always runs with the user's own login and \
-                 configuration, which no account can choose",
-            ),
-            (
-                Vendor::Opencode,
-                "is an opencode account, but opencode always runs in a home of the \
-                 consultation's own, which no account can choose",
-            ),
-        ] {
-            if let Some(alias) = self.accounts(vendor).keys().next() {
+        // pi runs with the user's own login and configuration, which no account can choose.
+        if let Some(alias) = self.accounts(Vendor::Pi).keys().next() {
+            return Err(ConfigError::InvalidName {
+                path: path.to_path_buf(),
+                what: "the account",
+                value: format!("{}.{alias}", Vendor::Pi),
+                reason: "is a pi account, but pi always runs with the user's own login and \
+                         configuration, which no account can choose",
+            });
+        }
+        // An opencode account names only the configuration an inheriting consultation reads: the
+        // providers it reaches, and their keys, are `[opencode.providers]`'s.
+        for (alias, account) in self.accounts(Vendor::Opencode) {
+            let directory_only = Account {
+                config_dir: account.config_dir.clone(),
+                description: account.description.clone(),
+                inherit_settings: account.inherit_settings,
+                ..Account::default()
+            };
+            if *account != directory_only {
                 return Err(ConfigError::InvalidName {
                     path: path.to_path_buf(),
                     what: "the account",
-                    value: format!("{vendor}.{alias}"),
-                    reason,
+                    value: format!("{}.{alias}", Vendor::Opencode),
+                    reason: "sets more than a `config_dir`, a `description` and \
+                             `inherit_settings`, but an opencode consultation reaches the \
+                             providers `[opencode.providers]` defines, with their own keys",
                 });
             }
         }

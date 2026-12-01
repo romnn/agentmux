@@ -1599,6 +1599,7 @@ impl Delegate {
             env,
             billing,
             isolation,
+            ..
         } = self.admitted(plan.extra_env, plan.billing, None, host_env, config)?;
         delegate.native(plan, isolation, env, billing, None)
     }
@@ -1679,11 +1680,21 @@ impl Delegate {
             env.remove(name);
             env.insert(opencode::driver::KEY_ENV.to_owned(), key.clone());
         }
+        let opencode_config_dir = match (&policy, self.vendor()) {
+            (Some(policy), Vendor::Opencode) => policy
+                .account
+                .config_dir
+                .as_deref()
+                .map(|dir| account_dir(Vendor::Opencode, policy.alias, dir, host_env))
+                .transpose()?,
+            _ => None,
+        };
         Ok(Admitted {
             isolation: delegate.resolved_isolation(config),
             delegate,
             env,
             billing,
+            opencode_config_dir,
         })
     }
 
@@ -1770,6 +1781,9 @@ pub(crate) struct Admitted {
     pub(crate) billing: Billing,
     /// The isolation it runs under.
     pub(crate) isolation: Isolation,
+    /// The configuration directory its opencode account names, which an inheriting opencode turn
+    /// reads in place of the user's own.
+    pub(crate) opencode_config_dir: Option<PathBuf>,
 }
 
 /// What a run store tells a delegate's vendor about one turn, so the vendor can decide how its
@@ -1796,6 +1810,9 @@ pub(crate) struct LaunchRequest<'a> {
     /// The provider an opencode consultation's first turn pinned, when its model selects one;
     /// only opencode reads it.
     pub(crate) opencode_provider: Option<&'a NamedProvider>,
+    /// The configuration directory an inheriting opencode turn's account names, which it reads in
+    /// place of the user's own.
+    pub(crate) opencode_config_dir: Option<&'a Path>,
     /// Which of the temporary directories a Codex `workspace_write` delegate would also write
     /// must stay unwritable, decided from the child's own environment.
     pub(crate) codex_temp: codex::CodexTempRoots,
@@ -2219,6 +2236,35 @@ fn provider_billing(
     }
 }
 
+/// The configuration directory an account names, `dir` with a leading `~` expanded against the
+/// host's home.
+///
+/// Checked here rather than left to the CLI: each happily creates a fresh configuration
+/// directory, and Claude and Codex then report "Not logged in", which sends the caller looking at
+/// their credentials instead of at the path that was wrong.
+///
+/// # Errors
+///
+/// Returns [`DelegateError::AccountDirMissing`] when it is not a directory.
+fn account_dir(
+    vendor: Vendor,
+    alias: &AccountAlias,
+    dir: &Path,
+    host_env: &BTreeMap<String, String>,
+) -> Result<PathBuf, DelegateError> {
+    let home = crate::config::home_dir(host_env);
+    let resolved = crate::config::expand_tilde(dir, home.as_deref());
+    if resolved.is_dir() {
+        Ok(resolved)
+    } else {
+        Err(DelegateError::AccountDirMissing {
+            vendor,
+            alias: alias.clone(),
+            path: resolved,
+        })
+    }
+}
+
 /// Map one account's fields onto the variables its CLI reads.
 fn apply_credentials(
     env: &mut BTreeMap<String, String>,
@@ -2231,20 +2277,8 @@ fn apply_credentials(
     let Some(vars) = credential_vars(vendor) else {
         return Ok(());
     };
-    let home = crate::config::home_dir(host_env);
-
     if let Some(dir) = &account.config_dir {
-        let resolved = crate::config::expand_tilde(dir, home.as_deref());
-        // Checked here rather than left to the CLI: both vendors happily create a fresh config
-        // directory and then report "Not logged in", which sends the caller looking at their
-        // credentials instead of at the path that was wrong.
-        if !resolved.is_dir() {
-            return Err(DelegateError::AccountDirMissing {
-                vendor,
-                alias: alias.clone(),
-                path: resolved,
-            });
-        }
+        let resolved = account_dir(vendor, alias, dir, host_env)?;
         env.insert(
             vars.config_dir.to_owned(),
             resolved.to_string_lossy().into_owned(),

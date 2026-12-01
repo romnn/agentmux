@@ -149,6 +149,8 @@ impl Resolution<'_> {
                 billing,
                 // A record from before isolation was pinned could only have run isolated.
                 isolation: delegate.isolation.unwrap_or(Isolation::Isolated),
+                // Only opencode reads one, and an opencode turn is never resumed automatically.
+                opencode_config_dir: None,
             },
         })
     }
@@ -1024,6 +1026,21 @@ impl RunStore {
     /// admitted under, because its supervisor has no configuration to hold it to.
     /// Every vendor's CLI is built, marked, told this store and asked its version here alike, and
     /// its vendor then decides how it runs.
+    /// The temporary roots a Codex delegate that writes its working directory may write, decided
+    /// from `env`, the environment the child gets, which `[launch.env]`, an account or the
+    /// request may have changed from this process's; none for any other delegate.
+    fn codex_temp_for(
+        &self,
+        delegate: &Delegate,
+        env: &BTreeMap<String, String>,
+    ) -> crate::vendor::codex::CodexTempRoots {
+        if delegate.vendor() == Vendor::Codex && delegate.writes_working_directory() {
+            self.codex_temp_roots(env)
+        } else {
+            crate::vendor::codex::CodexTempRoots::default()
+        }
+    }
+
     pub(super) fn launch_into(
         &self,
         turn: &TurnDir,
@@ -1061,6 +1078,7 @@ impl RunStore {
             env,
             billing,
             isolation,
+            opencode_config_dir,
         } = resolution.resolve(delegate, meta, &self.host_env)?;
 
         let mut invocation = admitted.native(&plan, isolation, env, billing, Some(&self.root))?;
@@ -1082,14 +1100,7 @@ impl RunStore {
         // would otherwise launch the new build with the plan this one writes; the caller gives
         // the claimed turn back.
         self.refuse_replaced_executables()?;
-        // Decided from the environment the child gets, which `[launch.env]`, an account or the
-        // request may have changed from this process's.
-        let codex_temp =
-            if admitted.vendor() == Vendor::Codex && admitted.writes_working_directory() {
-                self.codex_temp_roots(invocation.env())
-            } else {
-                crate::vendor::codex::CodexTempRoots::default()
-            };
+        let codex_temp = self.codex_temp_for(&admitted, invocation.env());
         let PreparedLaunch {
             invocation,
             mode: launch_mode,
@@ -1107,6 +1118,7 @@ impl RunStore {
                 driver: self.driver.as_ref().map(super::Executable::path),
                 codex_exec: meta.force_codex_exec || self.codex_exec,
                 opencode_provider: meta.opencode_provider.as_ref(),
+                opencode_config_dir: opencode_config_dir.as_deref(),
                 codex_temp,
             },
         )?;

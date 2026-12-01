@@ -2379,7 +2379,8 @@ fn a_pi_consultation_loads_extensions_as_the_machine_allows() -> Result<()> {
 }
 
 /// An opencode turn always runs driven, and a store without a driver refuses it; it is isolated
-/// unless it asks for the user's configuration, whose directory its plan then names.
+/// unless it asks for the user's configuration, whose directory its plan then names: its account's
+/// `config_dir`, else the user's own.
 /// Its launch carries no credential, no Vertex project, and no `OPENCODE_*` name of any layer's,
 /// not even one the machine forwards: the driver sets every one opencode runs with.
 /// opencode is never asked its version, which would run it in the user's own home.
@@ -2394,11 +2395,16 @@ fn an_opencode_turn_runs_driven_without_an_opencode_name_of_its_own() -> Result<
         "GOOGLE_CLOUD_PROJECT",
     ];
     let config = state.path().join("agentmux.toml");
+    let guarded = state.path().join("opencode-guarded");
+    std::fs::create_dir(&guarded).or_fail()?;
     std::fs::write(
         &config,
         indoc::formatdoc! {"
             [launch]
             env_passthrough = {forwarded:?}
+
+            [accounts.opencode.guarded]
+            config_dir = {guarded:?}
         "},
     )
     .or_fail()?;
@@ -2419,11 +2425,11 @@ fn an_opencode_turn_runs_driven_without_an_opencode_name_of_its_own() -> Result<
         ),
     ]);
     let qwen = model("ollama/qwen3.6:27b-64k")?;
-    let request = |isolation| StartRequest {
+    let request = |isolation, account| StartRequest {
         delegate: Delegate {
             model: qwen.clone(),
             effort: None,
-            account: AccountChoice::Default,
+            account,
             isolation,
             permissions: Permissions::Opencode,
         },
@@ -2438,6 +2444,7 @@ fn an_opencode_turn_runs_driven_without_an_opencode_name_of_its_own() -> Result<
     let launcher = Arc::new(ScriptedLauncher::new([
         Script::running(""),
         Script::running(""),
+        Script::running(""),
     ]));
     let store = RunStore::open(
         state.path().join("state"),
@@ -2445,15 +2452,17 @@ fn an_opencode_turn_runs_driven_without_an_opencode_name_of_its_own() -> Result<
         host_env.clone(),
     )?;
     assert_that!(
-        store.start(&request(None)),
+        store.start(&request(None, AccountChoice::Default)),
         err(displays_as(contains_substring("has no driver")))
     );
 
     let store = store.with_driver("/opt/agentmux");
-    store.start(&request(Some(Isolation::Inherit)))?;
-    store.start(&request(None))?;
-    let plans = launcher
-        .launches()
+    let guarded_account = AccountChoice::Named(AccountAlias::parse("guarded").or_fail()?);
+    store.start(&request(Some(Isolation::Inherit), AccountChoice::Default))?;
+    store.start(&request(Some(Isolation::Inherit), guarded_account))?;
+    store.start(&request(None, AccountChoice::Default))?;
+    let launches = launcher.launches();
+    let plans = launches
         .iter()
         .map(|launch| OpencodePlan::read(Path::new(launch.args.get(1).or_fail()?)).or_fail())
         .collect::<Result<Vec<_>>>()?;
@@ -2462,17 +2471,22 @@ fn an_opencode_turn_runs_driven_without_an_opencode_name_of_its_own() -> Result<
             .iter()
             .map(|plan| plan.user_config.clone())
             .collect::<Vec<_>>(),
-        elements_are![some(eq(Path::new("/home/dev/.config/opencode"))), none()]
+        elements_are![
+            some(eq(Path::new("/home/dev/.config/opencode"))),
+            some(eq(&guarded)),
+            none()
+        ]
     );
-    let launch = launcher.launches().into_iter().nth(1).or_fail()?;
-    let plan_path = Path::new(launch.args.get(1).or_fail()?);
-    let plan = std::fs::read_to_string(plan_path).or_fail()?;
-    let written = format!("{:?} {plan} {:?}", launch.args, launch.env);
-    expect_that!(written, not(contains_substring("sentinel")));
-    expect_that!(
-        launch.env.keys().collect::<Vec<_>>(),
-        not(contains(starts_with("OPENCODE_")))
-    );
+    for launch in &launches {
+        let plan = std::fs::read_to_string(launch.args.get(1).or_fail()?).or_fail()?;
+        let written = format!("{:?} {plan} {:?}", launch.args, launch.env);
+        expect_that!(written, not(contains_substring("sentinel")));
+        expect_that!(
+            launch.env.keys().collect::<Vec<_>>(),
+            not(contains(starts_with("OPENCODE_")))
+        );
+    }
+    let plan_path = Path::new(launches.get(2).or_fail()?.args.get(1).or_fail()?);
     // The scripted launcher would have named a version, had the store asked for one.
     let record = std::fs::read_to_string(plan_path.with_file_name("invocation.json")).or_fail()?;
     let record: serde_json::Value = serde_json::from_str(&record).or_fail()?;
