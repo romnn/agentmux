@@ -19,6 +19,7 @@ use agentmux::run::{Retention, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher};
 use agentmux::vendor::claude::ClaudePermissions;
 use agentmux::vendor::codex::CodexPermissions;
+use agentmux::vendor::opencode::driver::OpencodePlan;
 use agentmux::vendor::pi::driver::PiPlan;
 use googletest::prelude::*;
 
@@ -2377,13 +2378,13 @@ fn a_pi_consultation_loads_extensions_as_the_machine_allows() -> Result<()> {
     Ok(())
 }
 
-/// An opencode turn always runs isolated and driven: loading the user's configuration and a store
-/// without a driver are both refused.
+/// An opencode turn always runs driven, and a store without a driver refuses it; it is isolated
+/// unless it asks for the user's configuration, whose directory its plan then names.
 /// Its launch carries no credential, no Vertex project, and no `OPENCODE_*` name of any layer's,
 /// not even one the machine forwards: the driver sets every one opencode runs with.
 /// opencode is never asked its version, which would run it in the user's own home.
 #[gtest]
-fn an_opencode_turn_runs_isolated_without_an_opencode_name_of_its_own() -> Result<()> {
+fn an_opencode_turn_runs_driven_without_an_opencode_name_of_its_own() -> Result<()> {
     let state = tempfile::tempdir().or_fail()?;
     let forwarded = [
         "OPENCODE_CONFIG_CONTENT",
@@ -2434,7 +2435,10 @@ fn an_opencode_turn_runs_isolated_without_an_opencode_name_of_its_own() -> Resul
         force_codex_exec: false,
         label: None,
     };
-    let launcher = Arc::new(ScriptedLauncher::new([Script::running("")]));
+    let launcher = Arc::new(ScriptedLauncher::new([
+        Script::running(""),
+        Script::running(""),
+    ]));
     let store = RunStore::open(
         state.path().join("state"),
         launcher.clone(),
@@ -2446,12 +2450,21 @@ fn an_opencode_turn_runs_isolated_without_an_opencode_name_of_its_own() -> Resul
     );
 
     let store = store.with_driver("/opt/agentmux");
-    assert_that!(
-        store.start(&request(Some(Isolation::Inherit))),
-        err(displays_as(contains_substring("ignore_user_config=false")))
-    );
+    store.start(&request(Some(Isolation::Inherit)))?;
     store.start(&request(None))?;
-    let launch = launcher.launches().into_iter().next().or_fail()?;
+    let plans = launcher
+        .launches()
+        .iter()
+        .map(|launch| OpencodePlan::read(Path::new(launch.args.get(1).or_fail()?)).or_fail())
+        .collect::<Result<Vec<_>>>()?;
+    expect_that!(
+        plans
+            .iter()
+            .map(|plan| plan.user_config.clone())
+            .collect::<Vec<_>>(),
+        elements_are![some(eq(Path::new("/home/dev/.config/opencode"))), none()]
+    );
+    let launch = launcher.launches().into_iter().nth(1).or_fail()?;
     let plan_path = Path::new(launch.args.get(1).or_fail()?);
     let plan = std::fs::read_to_string(plan_path).or_fail()?;
     let written = format!("{:?} {plan} {:?}", launch.args, launch.env);

@@ -198,17 +198,6 @@ pub enum DelegateError {
     )]
     PiUndriven,
 
-    /// An opencode delegate was asked to load the user's configuration, which agentmux never
-    /// lets it do.
-    #[error(
-        "opencode cannot run with ignore_user_config=false: opencode 2.4.1 keeps the user's \
-         logins in the same database as its sessions, and a consultation sharing it could bill \
-         any of them and be resumed by the user's own opencode service, so an opencode \
-         consultation always runs in a home of its own. Ask with ignore_user_config=true, or \
-         leave it unset."
-    )]
-    OpencodeInherits,
-
     /// An opencode delegate was launched by a run store without the driver every opencode turn
     /// runs under.
     #[error(
@@ -1597,10 +1586,8 @@ impl Delegate {
     /// [`DelegateError::Argument`] or [`DelegateError::Environment`] for a request environment
     /// entry the configuration does not allow, [`DelegateError::AgySettingsUnreadable`] for an
     /// agy delegate whose own settings file cannot be read, [`DelegateError::AgyHomeUnknown`]
-    /// for an isolated agy delegate, which only its run store can launch,
-    /// [`DelegateError::PiIsolated`] for an isolated pi delegate, and
-    /// [`DelegateError::OpencodeInherits`] for an opencode delegate that would load the user's
-    /// configuration.
+    /// for an isolated agy delegate, which only its run store can launch, and
+    /// [`DelegateError::PiIsolated`] for an isolated pi delegate.
     pub fn invocation(
         &self,
         plan: &TurnPlan<'_>,
@@ -1711,10 +1698,8 @@ impl Delegate {
     /// Returns agy's errors: [`DelegateError::AgyHomeUnknown`] for an isolated delegate without a
     /// store, [`DelegateError::Environment`] when its home cannot be made or the user's login
     /// cannot be carried into it, and [`DelegateError::AgySettingsUnreadable`] when its own
-    /// settings file cannot be read;
-    /// [`DelegateError::PiIsolated`] for an isolated pi delegate; and
-    /// [`DelegateError::OpencodeInherits`] for an opencode delegate that would load the user's
-    /// configuration.
+    /// settings file cannot be read; and [`DelegateError::PiIsolated`] for an isolated pi
+    /// delegate.
     pub(crate) fn native(
         &self,
         plan: &TurnPlan<'_>,
@@ -1743,7 +1728,7 @@ impl Delegate {
             Permissions::Pi { extensions } => {
                 pi::native_args(isolation, extensions.unwrap_or(false))?
             }
-            Permissions::Opencode => opencode::native_args(isolation, billing, &mut env)?,
+            Permissions::Opencode => opencode::native_args(billing, &mut env),
         };
         Ok(Invocation::of_delegate(self.vendor(), args, env, billing))
     }

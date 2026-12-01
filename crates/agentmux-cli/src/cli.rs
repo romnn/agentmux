@@ -278,7 +278,8 @@ pub struct PermissionArgs {
     /// both modes, so do not point it at a checkout you do not trust.
     /// A follow-up cannot change it for an agy consultation.
     /// `--delegate pi` refuses `true`: pi always loads the user's configuration.
-    /// `--delegate opencode` refuses `false`: opencode always runs in a home of its own.
+    /// `--delegate opencode` with `false` reads the user's opencode configuration, its plugins
+    /// included, while its database stays the consultation's own.
     #[arg(
         long,
         num_args = 0..=1,

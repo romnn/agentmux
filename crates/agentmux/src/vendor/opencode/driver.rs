@@ -97,6 +97,10 @@ pub struct OpencodePlan {
     pub session: OpencodeSession,
     /// The consultation's own opencode home, which holds its configuration, database and cache.
     pub home: PathBuf,
+    /// The user's opencode configuration directory, which opencode reads in place of the home's
+    /// when the consultation loads the user's configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_config: Option<PathBuf>,
     /// The directory the delegate reads the project from.
     pub cwd: PathBuf,
     /// The turn's directory, which holds every file the driver reads or writes besides its
@@ -144,7 +148,8 @@ impl OpencodePlan {
 
     /// What opencode runs with over the launch's environment: the consultation's own home, the
     /// switches that keep the project's configuration and the user's Claude Code files out,
-    /// `password`, and the plan's provider with `key`, a keyed provider's key.
+    /// `password`, the plan's provider with `key`, a keyed provider's key, and the user's
+    /// configuration directory when the consultation loads it.
     fn server_env(&self, password: &str, key: Option<&str>) -> BTreeMap<String, String> {
         let below = |name: &str| self.home.join(name).to_string_lossy().into_owned();
         let provider = self.provider.as_ref().map(config_content);
@@ -168,6 +173,11 @@ impl OpencodePlan {
         ]
         .into_iter()
         .chain(provider.map(|content| ("OPENCODE_CONFIG_CONTENT", content)))
+        .chain(
+            self.user_config
+                .as_ref()
+                .map(|dir| ("OPENCODE_CONFIG_DIR", dir.to_string_lossy().into_owned())),
+        )
         .chain(key)
         .map(|(name, value)| (name.to_owned(), value))
         .collect()
@@ -1193,6 +1203,7 @@ mod tests {
                 continues: false,
             },
             home: "home".into(),
+            user_config: None,
             cwd: ".".into(),
             turn_dir: "turn".into(),
             provider: Some(NamedProvider {

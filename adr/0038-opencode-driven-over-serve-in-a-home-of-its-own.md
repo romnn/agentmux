@@ -60,6 +60,10 @@ release check below stands in for it.
 Its supervisor plan carries no automatic resume, because opencode retries a failed provider call
 itself.
 
+That this refusal is absolute is superseded by
+[0052](0052-opencode-loads-the-users-configuration-when-asked.md): a delegate asked to reads the user's
+configuration directory, while its home, database and the rest below stay its own.
+
 **opencode always runs isolated, in a home of the consultation's own.**
 `ignore_user_config: false` is refused with `DelegateError::OpencodeInherits`, under
 [0036](0036-isolation-imposed-by-the-launch-agentmux-builds.md): sharing the user's database would

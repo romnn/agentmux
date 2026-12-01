@@ -800,12 +800,18 @@ as `ollama/qwen3.6:27b-64k` for a local Ollama model, which it finds without con
 runs the way it does, and what it still loads, is in
 [ADR 0038](adr/0038-opencode-driven-over-serve-in-a-home-of-its-own.md):
 
-- **It never loads your configuration or your logins.** opencode keeps its logins in the same
-  database as its sessions, so every consultation runs in a home of its own, `opencode/` of its
-  directory, with opencode's project configuration and Claude Code files off, and
-  `ignore_user_config: false` is refused. A provider it reaches needs no login: a local Ollama,
-  LM Studio or vLLM, one configured system-wide in `/etc/opencode`, or one your machine file
-  defines, below.
+- **It never loads your logins.** opencode keeps them in the same database as its sessions, so
+  every consultation keeps its database, state and cache in a home of its own, `opencode/` of its
+  directory, with opencode's project configuration and Claude Code files off. A provider it
+  reaches needs no login: a local Ollama, LM Studio or vLLM, one configured system-wide in
+  `/etc/opencode`, or one your machine file defines, below.
+- **It loads your configuration only when asked**, with `ignore_user_config: false` or
+  `[opencode.defaults] ignore_user_config = false`, within `[opencode.limits] allow_user_config`.
+  It then reads `~/.config/opencode`, or `$XDG_CONFIG_HOME/opencode` when the machine forwards
+  that variable: your agents, `AGENTS.md`, MCP servers and plugins, so a guard you run as a plugin
+  sees the delegate's tool calls. opencode has no switch that loads the configuration without its
+  plugins. Your permission rules cannot widen the session's own, and a plugin runs as your own
+  code.
 - **It only reads.** Its session allows only `read`, `grep` and `glob`, and takes none of the
   `sandbox`, `network_access`, `permission_mode` or tool-list options.
 - **There are no opencode accounts**, and `quota` reports opencode as unavailable.

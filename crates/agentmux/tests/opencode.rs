@@ -92,6 +92,7 @@ fn plan(dir: &Path) -> Result<OpencodePlan> {
             continues: false,
         },
         home: dir.join("home"),
+        user_config: None,
         cwd: dir.to_path_buf(),
         turn_dir: dir.to_path_buf(),
         provider: None,
