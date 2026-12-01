@@ -698,7 +698,13 @@ async fn a_turn_that_cannot_be_steered_says_why() -> Result<()> {
                     ..
                 }
             ))),
-            displays_as(contains_substring("`continue_fresh`"))
+            displays_as(all![
+                contains_substring("only as a new turn once that one has finished"),
+                contains_substring(
+                    "Wait for it and ask with `follow_up`, or `cancel` it and go on with \
+                     `continue_fresh`"
+                )
+            ])
         ])
     );
 
