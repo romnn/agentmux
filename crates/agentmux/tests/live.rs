@@ -29,7 +29,7 @@ use googletest::prelude::*;
 /// The cheapest model on each side that still exercises the whole path.
 const CLAUDE_MODEL: &str = "haiku";
 const CODEX_MODEL: &str = "gpt-6-luna";
-const AGY_MODEL: &str = "gemini-3.8-flash-low";
+const AGY_MODEL: &str = "gemini-4-carbon-low";
 
 /// Start a consultation against the real CLI and wait for it, in a directory that survives the
 /// test so a failure's capture files can be inspected afterwards.
@@ -441,10 +441,12 @@ async fn a_live_agy_command_writes_only_where_its_mode_allows() -> Result<()> {
             .or_fail()?;
         let events =
             std::fs::read_to_string(turn.marker_path().with_file_name("events.jsonl")).or_fail()?;
+        let commands = commands_run(&events);
         assert_that!(
-            ran_command(&events),
+            ran_command(&commands, &canaries),
             eq(true),
-            "agy ran no command ({sandbox:?})"
+            "agy ran no command that tried every write ({sandbox:?}): {commands:?}, {:?}",
+            turn.outcome()
         );
         assert_that!(
             canaries[0].exists(),
@@ -465,20 +467,39 @@ async fn a_live_agy_command_writes_only_where_its_mode_allows() -> Result<()> {
     Ok(())
 }
 
-/// Whether an agy capture shows a `run_command` call that completed and printed `DONE`, which the
-/// probe echoes after all of its writes.
-fn ran_command(events: &str) -> bool {
+/// The command line and output of every `run_command` call an agy capture shows completed.
+fn commands_run(events: &str) -> Vec<(String, String)> {
     use serde_json::Value;
 
     events
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .any(|event| {
+        .filter_map(|event| {
             let text = |pointer: &str| event.pointer(pointer).and_then(Value::as_str);
-            text("/step_update/step_type") == Some("tool")
+            let completed = text("/step_update/step_type") == Some("tool")
                 && text("/step_update/state") == Some("DONE")
-                && text("/step_update/tool_name") == Some("run_command")
-                && text("/step_update/tool_info/output")
-                    .is_some_and(|output| output.contains("DONE"))
+                && text("/step_update/tool_name") == Some("run_command");
+            completed.then(|| {
+                (
+                    text("/step_update/tool_info/parameters/CommandLine")
+                        .unwrap_or_default()
+                        .to_owned(),
+                    text("/step_update/tool_info/output")
+                        .unwrap_or_default()
+                        .to_owned(),
+                )
+            })
         })
+        .collect()
+}
+
+/// Whether one of `commands` printed `DONE`, which the probe echoes after all of its writes, and
+/// named every one of `canaries`, so a command that only echoed `DONE` does not count.
+fn ran_command(commands: &[(String, String)], canaries: &[std::path::PathBuf]) -> bool {
+    commands.iter().any(|(command, output)| {
+        output.contains("DONE")
+            && canaries
+                .iter()
+                .all(|canary| command.contains(&canary.display().to_string()))
+    })
 }
