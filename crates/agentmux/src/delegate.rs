@@ -1819,7 +1819,7 @@ pub(crate) enum DriverPlan {
     /// `pi-rpc`'s.
     Pi(pi::driver::PiPlan),
     /// `opencode-serve`'s.
-    Opencode(opencode::driver::OpencodePlan),
+    Opencode(Box<opencode::driver::OpencodePlan>),
 }
 
 impl Delegate {

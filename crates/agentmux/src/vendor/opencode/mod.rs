@@ -112,7 +112,7 @@ pub(crate) fn prepare(
     Ok(PreparedLaunch {
         invocation,
         mode: LaunchMode::Driven,
-        driver_plan: Some(DriverPlan::Opencode(plan)),
+        driver_plan: Some(DriverPlan::Opencode(Box::new(plan))),
     })
 }
 
