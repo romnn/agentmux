@@ -1,4 +1,4 @@
-# 48. A rate-limited turn is resumed by its own supervisor once its usage window reopens
+# 49. A rate-limited turn is resumed by its own supervisor once its usage window reopens
 
 **Status:** accepted · **Date:** 2026-11-30
 

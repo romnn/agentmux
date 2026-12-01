@@ -410,7 +410,7 @@ impl LockedRun<'_> {
             FailureKind::Overloaded => None,
             // Only where the vendor reports the reopening with the refusal itself: Claude's
             // `rate_limit_event` and agy's error. Codex's rate-limit reports roll in apart from
-            // its refusals, sparse and rounded, so none of them can be tied to one (ADR 0048).
+            // its refusals, sparse and rounded, so none of them can be tied to one (ADR 0049).
             FailureKind::RateLimited
                 if matches!(meta.delegate.vendor(), Vendor::Claude | Vendor::Agy) =>
             {
