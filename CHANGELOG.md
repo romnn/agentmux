@@ -32,6 +32,8 @@
   app-server it shows the window Codex reported.
 - **An agy turn that could not authenticate says to sign agy in by running `agy` once,** which
   isolated consultations then use too.
+- **`steer` on an agy turn says why it cannot reach the turn, and what to do instead:** wait and
+  `follow_up`, or `cancel` and `continue_fresh`.
 
 ## v0.3.0
 

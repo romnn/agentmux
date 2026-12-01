@@ -647,6 +647,7 @@ async fn a_turn_that_cannot_be_steered_says_why() -> Result<()> {
     let harness = harness([
         Script::running(RUNNING_CAPTURE),
         Script::running(String::new()),
+        Script::running(String::new()),
         Script::completed(fixtures::CODEX_HAPPY),
     ])?;
 
@@ -674,6 +675,31 @@ async fn a_turn_that_cannot_be_steered_says_why() -> Result<()> {
     assert_that!(
         harness.store.steer(&claude.run_id, "x").await,
         err(displays_as(contains_substring("claude --print")))
+    );
+
+    // agy runs a line written mid-turn only as a turn of its own, so the refusal says what to do
+    // instead.
+    let agy = harness.store.start(&Harness::request(Delegate {
+        model: ModelId::parse("gemini-4-carbon-low").or_fail()?,
+        effort: None,
+        account: AccountChoice::Default,
+        isolation: None,
+        permissions: Permissions::Agy {
+            sandbox: SandboxMode::ReadOnly,
+        },
+    }))?;
+    assert_that!(agy.steerable, eq(false));
+    assert_that!(
+        harness.store.steer(&agy.run_id, "x").await,
+        err(all![
+            matches_pattern!(RunError::Steer(matches_pattern!(
+                SteerError::NotSteerable {
+                    reason: eq(&UnsteerableReason::AgyQueuesInput),
+                    ..
+                }
+            ))),
+            displays_as(contains_substring("`continue_fresh`"))
+        ])
     );
 
     // A finished consultation points at the follow-up instead.

@@ -468,8 +468,8 @@ pub enum UnsteerableReason {
     CodexExec,
     /// An isolated Codex delegate, which only `codex exec` can run.
     CodexIsolated,
-    /// An agy delegate, which reads its question once.
-    AgyPrint,
+    /// An agy delegate, which runs a line written to it mid-turn only as a turn of its own.
+    AgyQueuesInput,
 }
 
 impl std::fmt::Display for UnsteerableReason {
@@ -498,9 +498,10 @@ impl std::fmt::Display for UnsteerableReason {
                  which is the default unless this machine's agentmux.toml says otherwise, and \
                  which a follow-up may also ask for"
             }
-            Self::AgyPrint => {
-                "its turn was launched as `agy --print`, which reads its question once and offers \
-                 no channel into a turn that has started"
+            Self::AgyQueuesInput => {
+                "agy runs a message written to it while a turn runs only as a new turn once that \
+                 one has finished, so nothing reaches the running turn. Wait for it and ask with \
+                 `follow_up`, or `cancel` it and go on with `continue_fresh`"
             }
         })
     }

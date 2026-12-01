@@ -739,8 +739,10 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   name. An `[accounts.agy.<alias>]` table
   may only label that login with a `description` and choose `inherit_settings`, there may be one,
   and it must be the `[defaults.agy]` account.
-- **A turn cannot be steered**, because `agy --print` reads its question once: a stream-json record
-  on stdin, so the question never appears in the argument vector.
+- **A turn cannot be steered**: agy reads its question as a stream-json record on stdin, so it never
+  appears in the argument vector, but runs a record written there mid-turn only as a new turn once
+  the running one has finished
+  ([ADR 0050](adr/0050-agy-turns-take-no-steer.md)).
 
 A call agy denied ends a run that still reports success; a turn that then gave no answer is reported
 as failed, naming what was denied or what a refused tool call said. agy's failures are quoted as
