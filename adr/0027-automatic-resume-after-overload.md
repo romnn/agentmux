@@ -28,7 +28,7 @@ the same text mentions. `stream::classify`, which also reads a CLI's stderr when
 without a terminal event, never reads an overload: stderr is full of other things that are
 overloaded or at capacity.
 That overload is the only failure resumed is superseded by
-[0048](0048-automatic-resume-when-the-usage-window-reopens.md): a rate-limited turn whose usage
+[0049](0049-automatic-resume-when-the-usage-window-reopens.md): a rate-limited turn whose usage
 window names a reopening still to come is resumed too, on the same attempts.
 
 **The turn's supervisor resumes the consultation, with "continue", in the same session.** The model

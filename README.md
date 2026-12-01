@@ -444,7 +444,7 @@ turn to wait for next can be waited for once that time has passed. The transcrip
 automatic turn's `continue` that agentmux sent it, why, and with which attempt, and its
 `invocation.json` records the same as `auto_resume`. `cancel` stops a pending resume and leaves the turn failed. Why it
 works this way is in [ADR 0027](adr/0027-automatic-resume-after-overload.md), and the resume after a
-rate limit in [ADR 0048](adr/0048-automatic-resume-when-the-usage-window-reopens.md).
+rate limit in [ADR 0049](adr/0049-automatic-resume-when-the-usage-window-reopens.md).
 
 ### Sessions a content filter keeps refusing
 
