@@ -104,6 +104,8 @@ A new decision gets a record with the next number.
   written mid-turn as a turn of its own.
 - [0051](0051-pi-loads-the-users-extensions.md): A pi delegate loads the user's extensions unless the
   owner or the caller says not to.
+- [0053](0053-agy-ask-rules-carried-as-deny-rules.md): Under full access, a user's agy ask rules
+  for writes and commands are carried as deny rules, because only a deny lets the turn go on.
 
 ## Run lifecycle and transcripts
 

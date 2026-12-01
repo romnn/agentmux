@@ -6,7 +6,9 @@
 
 [0035](0035-agy-isolation-through-a-home-of-its-own.md) kept a `read_only` agy delegate read-only
 by denying every command. Headless agy ends its turn on the first call it denies
-([0043](0043-agy-reads-the-whole-disk.md)), so a reviewer that ran `git diff` or `rg` lost its
+([0043](0043-agy-reads-the-whole-disk.md); measured on agy 1.5.21, this holds for a call agy would
+have to ask about, not for one a deny rule refuses,
+[0053](0053-agy-ask-rules-carried-as-deny-rules.md)), so a reviewer that ran `git diff` or `rg` lost its
 turn without an answer ([#86](https://github.com/romnn/agentmux/issues/86)). A Codex `read_only`
 delegate runs such commands in a read-only sandbox.
 [0041](0041-agy-writes-through-its-terminal-sandbox.md) had measured that agy's terminal sandbox,

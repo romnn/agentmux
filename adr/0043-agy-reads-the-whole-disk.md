@@ -33,5 +33,6 @@ still has to hold the session, so a turn that never reached the model is still n
   This supersedes 0035's and 0041's read limits. Their write rules stand.
 - A launch no longer passes `--add-dir`, and only the working directory has to be nameable in a
   rule (`DelegateError::AgyPathUnnameable`).
-- A denied call still ends agy's turn, which agentmux cannot change. The follow-up now continues
-  the conversation that holds the turn's work.
+- A call agy would have to ask about still ends its turn, which agentmux cannot change; a call a
+  deny rule refuses does not ([0053](0053-agy-ask-rules-carried-as-deny-rules.md)). The follow-up
+  now continues the conversation that holds the turn's work.

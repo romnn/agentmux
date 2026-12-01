@@ -2126,6 +2126,55 @@ fn an_agy_delegate_that_may_build_writes_only_its_working_directory() -> Result<
     Ok(())
 }
 
+/// An agy delegate given full access is refused, rather than asked about, a native write or a
+/// command one of the user's ask rules holds, and keeps their other ask rules as asks.
+///
+/// Measured with agy 1.5.21: headless, a call an ask rule held ended the turn, while the same
+/// write or command refused by a deny rule failed and the turn went on.
+/// A `read_file` deny would also refuse agy's own writes to the path, so it stays an ask; in the
+/// sandboxed modes every ask stays one, since the sandbox mounts a denied path read-only.
+#[gtest]
+fn an_agy_delegate_with_full_access_is_refused_what_the_user_asks_about() -> Result<()> {
+    let machine = AgyMachine::new()?;
+    let ask = [
+        "write_file(target/)",
+        "command(git push)",
+        "read_file(notes/)",
+        "read_url(*)",
+    ];
+    machine.user_settings(&serde_json::json!({"permissions": {"ask": ask}}).to_string())?;
+    let workspace = agy_workspace(&machine).display().to_string();
+    let invocation = machine
+        .launch_with(
+            Isolation::Inherit,
+            SandboxMode::DangerFullAccess,
+            None,
+            &agy_workspace(&machine),
+        )?
+        .or_fail()?;
+
+    let settings = agy_settings(invocation.args())?;
+    assert_that!(
+        settings["permissions"]["deny"],
+        eq(&serde_json::json!([
+            "mcp(*)",
+            "execute_url(*)",
+            "download_url(*)",
+            format!("write_file({workspace}/.git/)"),
+            format!("write_file({workspace}/target/)"),
+            "command(git push)",
+        ]))
+    );
+    assert_that!(
+        settings["permissions"]["ask"],
+        eq(&serde_json::json!([
+            format!("read_file({workspace}/notes/)"),
+            "read_url(*)"
+        ]))
+    );
+    Ok(())
+}
+
 /// An agy delegate given full access runs every command outside any sandbox, even one the user's
 /// own settings switch on, and agy's own file tools are not held to the working directory.
 #[gtest]

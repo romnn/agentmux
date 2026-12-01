@@ -224,6 +224,10 @@ const AGY_ALWAYS_DENIED: [&str; 3] = ["mcp(*)", "execute_url(*)", "download_url(
 /// The rule that lets a delegate read any file, in every mode; see [`agy_settings`].
 const READ_ANYWHERE: &str = "read_file(*)";
 
+/// The actions whose `ask` rules a delegate with full access is given as `deny` rules, which
+/// refuse just what the `ask` rule asked about there; see [`agy_settings`].
+const REFUSED_RATHER_THAN_ASKED: [&str; 2] = ["write_file(", "command("];
+
 /// The settings every agy launch overrides under `sandbox`, as the one JSON object `--settings`
 /// takes.
 ///
@@ -261,10 +265,18 @@ const READ_ANYWHERE: &str = "read_file(*)";
 /// made absolute ([`absolute_rule`]), which the sandbox needs; a read-only delegate whose working
 /// directory a rule cannot name keeps them as written.
 /// Their `allow` rules are not, since those only widen what a delegate may do.
+/// Under [`SandboxMode::DangerFullAccess`], their `ask` rules for native writes and commands
+/// ([`REFUSED_RATHER_THAN_ASKED`]) are carried as `deny` rules: headless agy cannot ask, so it
+/// ends the turn on a call an `ask` rule holds, while a call a `deny` rule refuses comes back to
+/// the model as a failed tool call and the turn goes on.
+/// Elsewhere `ask` rules stay `ask` rules, because there a `deny` rule can refuse more than its
+/// `ask` rule asked about: agy's terminal sandbox mounts a path a `deny` file rule names read-only, which
+/// would keep a sandboxed `cargo build` from writing `target/`, and a `read_file` deny also
+/// refuses agy's own writes to the path.
 /// Every mode allows reading any file (`read_file(*)`), as a Codex delegate reads the whole disk:
-/// headless agy ends its turn on a call it denies, so a read refused outside the working directory
-/// would end the consultation's work there. A fetch asks, at agy's own default, which headless agy
-/// denies.
+/// headless agy ends its turn on a call it would have to ask about, so a read outside the working
+/// directory, which agy asks about by default, would end the consultation's work there.
+/// A fetch asks, at agy's own default, which headless agy denies.
 fn agy_settings(
     sandbox: SandboxMode,
     plan: &TurnPlan<'_>,
@@ -307,13 +319,20 @@ fn agy_settings(
         Some(cwd) => absolute_rule(rule, cwd),
         None => Some(rule.clone()),
     };
+    let (refused, ask): (Vec<String>, Vec<String>) =
+        user_rules.ask.iter().filter_map(resolve).partition(|rule| {
+            sandbox == SandboxMode::DangerFullAccess
+                && REFUSED_RATHER_THAN_ASKED
+                    .iter()
+                    .any(|action| rule.starts_with(action))
+        });
     let deny: Vec<String> = AGY_ALWAYS_DENIED
         .into_iter()
         .map(str::to_owned)
         .chain([denied])
         .chain(user_rules.deny.iter().filter_map(resolve))
+        .chain(refused)
         .collect();
-    let ask: Vec<String> = user_rules.ask.iter().filter_map(resolve).collect();
     let mut settings = serde_json::json!({
         "agentMode": agent_mode,
         "toolPermission": tool_permission,

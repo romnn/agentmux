@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Under `danger_full_access`, an agy write or command that one of your `ask` rules holds is
+  refused without ending the turn,** since a consultation has nobody to ask: those rules reach
+  agy's `--settings` as `deny` rules.
 - **Breaking: a pi delegate loads your pi extensions,** so a guard you run as one sees its tool
   calls; `enable_extensions = false` in `[pi.defaults]`, `--enable-extensions=false` or the MCP
   `enable_extensions` parameter keeps them out, and `[pi.limits] allow_extensions` bounds it.
