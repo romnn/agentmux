@@ -26,8 +26,12 @@
 //!   agy reports every failure as `result.error` prose, and only those two have been observed;
 //!   anything else stays unclassified rather than guessed at, an overload included, which
 //!   agentmux would act on by itself.
+//! - **An exhausted window says when it reopens only in prose.**
+//!   Its error ends `Resets in 1h40m53s.`, a duration from when agy wrote it, which
+//!   [`resets_in`] reads.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -217,6 +221,34 @@ pub(crate) fn classify(error: &str) -> FailureKind {
     } else {
         FailureKind::Unclassified
     }
+}
+
+/// How long after agy reported an exhausted window it reopens, from the `Resets in 1h40m53s.`
+/// that ends its `Individual quota reached` error, or `None` when the error ends otherwise.
+///
+/// The hours and minutes are left out when they are zero, as observed; anything else is not read
+/// as a duration, so a reworded error is never mistaken for one.
+pub(crate) fn resets_in(error: &str) -> Option<Duration> {
+    let (_, after) = error.rsplit_once("Resets in ")?;
+    let after = after.trim_end();
+    let mut rest = after.strip_suffix('.').unwrap_or(after);
+    let mut seconds = 0_u64;
+    for (unit, unit_seconds, required) in [('h', 3600, false), ('m', 60, false), ('s', 1, true)] {
+        let digits_len = rest
+            .find(|character: char| !character.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let (digits, after_digits) = rest.split_at_checked(digits_len)?;
+        match after_digits.strip_prefix(unit) {
+            Some(after_unit) if !digits.is_empty() => {
+                let count = digits.parse::<u64>().ok()?;
+                seconds = seconds.checked_add(count.checked_mul(unit_seconds)?)?;
+                rest = after_unit;
+            }
+            _ if required => return None,
+            _ => {}
+        }
+    }
+    rest.is_empty().then_some(Duration::from_secs(seconds))
 }
 
 /// The text of the `agent_response` step under way, collected until the step is done.
@@ -447,5 +479,42 @@ fn outcome_of(result: &ResultEvent, turn: &mut Turn, failed_calls: &[String]) ->
     Outcome::Completed {
         usage,
         cost_usd: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use googletest::prelude::*;
+
+    use super::resets_in;
+
+    /// The reopening agy names is read with or without its hours and minutes, and an error that
+    /// ends any other way names none.
+    #[gtest]
+    fn the_reopening_is_read_from_the_end_of_the_error() {
+        let quota = "Individual quota reached. Please upgrade your subscription to increase your \
+                     limits.";
+        let cases = [
+            // As recorded in `fixtures/agy/quota-reached.jsonl`
+            (format!("{quota} Resets in 1h40m53s."), Some(6_053)),
+            (format!("{quota} Resets in 12m5s."), Some(725)),
+            (format!("{quota} Resets in 7s"), Some(7)),
+            // A duration that is not the observed shape is not guessed at
+            (format!("{quota} Resets in 5m."), None),
+            (format!("{quota} Resets in 1h40m53s and counting."), None),
+            (format!("{quota} Resets in m5s."), None),
+            (format!("{quota} Resets in 5s1h."), None),
+            (format!("{quota} Resets in soon."), None),
+            (quota.to_owned(), None),
+        ];
+        for (error, expected) in cases {
+            expect_that!(
+                resets_in(&error),
+                eq(expected.map(Duration::from_secs)),
+                "{error}"
+            );
+        }
     }
 }

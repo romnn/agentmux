@@ -4,9 +4,9 @@
 //
 // - degrade: unsupported-construct at /definitions/v2/ReasoningEffort: `minLength` narrows which values are valid in a way no Rust type expresses; the generated type accepts more than the document allows
 // - degrade: unsupported-construct at /definitions/v2/AdditionalFileSystemPermissions/properties/globScanMaxDepth: `minimum` narrows which values are valid in a way no Rust type expresses; the generated type accepts more than the document allows
-// - warn: unsatisfiable-derive at /definitions/v2/FileSystemSandboxEntry: the configuration asks every type to derive `Default`; this one cannot, so it was left off (136 occurrences) (and 5 more locations)
+// - warn: unsatisfiable-derive at /definitions/v2/PlanType: the configuration asks every type to derive `Default`; this one cannot, so it was left off (136 occurrences) (and 5 more locations)
+// - degrade: presence-collapse at /definitions/v2/RateLimitSnapshot/properties/credits: the property may be absent and may be null, and the document says those are different; both become `None`. The type is reached from a root the caller receives, so a caller cannot tell an explicit null from an absent member (198 occurrences) (and 5 more locations)
 // - degrade: presence-collapse at /definitions/v2/AdditionalFileSystemPermissions/properties/entries: the property may be absent and may be null, and the document says those are different; both become `None`. The type is reached from a root the caller sends and one it receives, so a caller cannot send an explicit null, which is how a request says `clear this` rather than `leave it alone` (11 occurrences) (and 5 more locations)
-// - degrade: presence-collapse at /definitions/v2/AgentMessageDisplay/oneOf/0/properties/annotation: the property may be absent and may be null, and the document says those are different; both become `None`. The type is reached from a root the caller receives, so a caller cannot tell an explicit null from an absent member (198 occurrences) (and 5 more locations)
 // - degrade: presence-collapse at /definitions/ClientInfo/properties/title: the property may be absent and may be null, and the document says those are different; both become `None`. The type is reached from a root the caller sends, so a caller cannot send an explicit null, which is how a request says `clear this` rather than `leave it alone` (51 occurrences) (and 5 more locations)
 // - degrade: presence-collapse at /definitions/v2/GetAccountRateLimitsResponse/properties/rateLimitUpsell: the property may be absent, and its type also holds `null`; an explicit `null` is written out but read back as `None`, the same as absent. The type is reached from a root the caller receives, so a caller cannot tell an explicit null from an absent member (7 occurrences) (and 5 more locations)
 // - degrade: presence-collapse at /definitions/McpServerElicitationRequestResponse/properties/_meta: the property may be absent, and its type also holds `null`; an explicit `null` is written out but read back as `None`, the same as absent. The type is reached from a root the caller sends, so a request read through the generated type cannot tell an explicit null from an absent member (3 occurrences) (see also /definitions/McpServerElicitationRequestResponse/properties/content, /definitions/v2/TurnStartParams/properties/outputSchema)
@@ -21,6 +21,593 @@ pub mod types {
     ///
     /// IMPORTANT: When deserializing an `AbsolutePathBuf`, a base path must be set using [AbsolutePathBufGuard::new]. If no base path is set, the deserialization will fail unless the path being deserialized is already absolute.
     pub type AbsolutePathBuf = String;
+    /// AccountRateLimitsUpdatedNotification
+    ///
+    /// Sparse rolling rate-limit update.
+    ///
+    /// Clients should merge available values into the most recent `account/rateLimits/read` response or refetch that snapshot. Nullable account metadata may be unavailable in a rolling update and does not clear a previously observed value.
+    #[derive(Clone, Debug, PartialEq, Default)]
+    pub struct AccountRateLimitsUpdatedNotification {
+        pub rate_limits: RateLimitSnapshot,
+    }
+    impl<'de> super::support::Assemble<'de> for AccountRateLimitsUpdatedNotification {
+        const NAME: &'static str = "AccountRateLimitsUpdatedNotification";
+        const FIELDS: &'static [&'static str] = &["rateLimits"];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                rate_limits: buffer.take("rateLimits")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for AccountRateLimitsUpdatedNotification {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for AccountRateLimitsUpdatedNotification {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let count = 1usize;
+            let mut state = serializer
+                .serialize_struct("AccountRateLimitsUpdatedNotification", count)?;
+            state.serialize_field("rateLimits", &self.rate_limits)?;
+            state.end()
+        }
+    }
+    /// Generated from `/definitions/v2/RateLimitSnapshot`.
+    #[derive(Clone, Debug, PartialEq, Default)]
+    pub struct RateLimitSnapshot {
+        pub credits: Option<CreditsSnapshot>,
+        pub individual_limit: Option<SpendControlLimitSnapshot>,
+        pub limit_id: Option<String>,
+        pub limit_name: Option<String>,
+        /// Normal model whose display name and reasoning options describe this quota alias.
+        pub normal_model_slug: Option<String>,
+        pub plan_type: Option<PlanType>,
+        pub primary: Option<RateLimitWindow>,
+        pub rate_limit_reached_type: Option<RateLimitReachedType>,
+        pub secondary: Option<RateLimitWindow>,
+        /// Backend-reported spend-control state. `None` is unavailable, not a sparse-update recovery.
+        pub spend_control_reached: Option<bool>,
+    }
+    impl<'de> super::support::Assemble<'de> for RateLimitSnapshot {
+        const NAME: &'static str = "RateLimitSnapshot";
+        const FIELDS: &'static [&'static str] = &[
+            "credits",
+            "individualLimit",
+            "limitId",
+            "limitName",
+            "normalModelSlug",
+            "planType",
+            "primary",
+            "rateLimitReachedType",
+            "secondary",
+            "spendControlReached",
+        ];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                credits: buffer.take("credits")?,
+                individual_limit: buffer.take("individualLimit")?,
+                limit_id: buffer.take("limitId")?,
+                limit_name: buffer.take("limitName")?,
+                normal_model_slug: buffer.take("normalModelSlug")?,
+                plan_type: buffer.take("planType")?,
+                primary: buffer.take("primary")?,
+                rate_limit_reached_type: buffer.take("rateLimitReachedType")?,
+                secondary: buffer.take("secondary")?,
+                spend_control_reached: buffer.take("spendControlReached")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for RateLimitSnapshot {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for RateLimitSnapshot {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let mut count = 0usize;
+            if self.credits.is_some() {
+                count += 1;
+            }
+            if self.individual_limit.is_some() {
+                count += 1;
+            }
+            if self.limit_id.is_some() {
+                count += 1;
+            }
+            if self.limit_name.is_some() {
+                count += 1;
+            }
+            if self.normal_model_slug.is_some() {
+                count += 1;
+            }
+            if self.plan_type.is_some() {
+                count += 1;
+            }
+            if self.primary.is_some() {
+                count += 1;
+            }
+            if self.rate_limit_reached_type.is_some() {
+                count += 1;
+            }
+            if self.secondary.is_some() {
+                count += 1;
+            }
+            if self.spend_control_reached.is_some() {
+                count += 1;
+            }
+            let mut state = serializer.serialize_struct("RateLimitSnapshot", count)?;
+            if self.credits.is_some() {
+                state.serialize_field("credits", &self.credits)?;
+            } else {
+                state.skip_field("credits")?;
+            }
+            if self.individual_limit.is_some() {
+                state.serialize_field("individualLimit", &self.individual_limit)?;
+            } else {
+                state.skip_field("individualLimit")?;
+            }
+            if self.limit_id.is_some() {
+                state.serialize_field("limitId", &self.limit_id)?;
+            } else {
+                state.skip_field("limitId")?;
+            }
+            if self.limit_name.is_some() {
+                state.serialize_field("limitName", &self.limit_name)?;
+            } else {
+                state.skip_field("limitName")?;
+            }
+            if self.normal_model_slug.is_some() {
+                state.serialize_field("normalModelSlug", &self.normal_model_slug)?;
+            } else {
+                state.skip_field("normalModelSlug")?;
+            }
+            if self.plan_type.is_some() {
+                state.serialize_field("planType", &self.plan_type)?;
+            } else {
+                state.skip_field("planType")?;
+            }
+            if self.primary.is_some() {
+                state.serialize_field("primary", &self.primary)?;
+            } else {
+                state.skip_field("primary")?;
+            }
+            if self.rate_limit_reached_type.is_some() {
+                state
+                    .serialize_field(
+                        "rateLimitReachedType",
+                        &self.rate_limit_reached_type,
+                    )?;
+            } else {
+                state.skip_field("rateLimitReachedType")?;
+            }
+            if self.secondary.is_some() {
+                state.serialize_field("secondary", &self.secondary)?;
+            } else {
+                state.skip_field("secondary")?;
+            }
+            if self.spend_control_reached.is_some() {
+                state
+                    .serialize_field(
+                        "spendControlReached",
+                        &self.spend_control_reached,
+                    )?;
+            } else {
+                state.skip_field("spendControlReached")?;
+            }
+            state.end()
+        }
+    }
+    /// Generated from `/definitions/v2/CreditsSnapshot`.
+    #[derive(Clone, Debug, PartialEq, Default)]
+    pub struct CreditsSnapshot {
+        pub balance: Option<String>,
+        pub has_credits: bool,
+        pub unlimited: bool,
+    }
+    impl<'de> super::support::Assemble<'de> for CreditsSnapshot {
+        const NAME: &'static str = "CreditsSnapshot";
+        const FIELDS: &'static [&'static str] = &["balance", "hasCredits", "unlimited"];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                balance: buffer.take("balance")?,
+                has_credits: buffer.take("hasCredits")?,
+                unlimited: buffer.take("unlimited")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for CreditsSnapshot {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for CreditsSnapshot {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let mut count = 2usize;
+            if self.balance.is_some() {
+                count += 1;
+            }
+            let mut state = serializer.serialize_struct("CreditsSnapshot", count)?;
+            if self.balance.is_some() {
+                state.serialize_field("balance", &self.balance)?;
+            } else {
+                state.skip_field("balance")?;
+            }
+            state.serialize_field("hasCredits", &self.has_credits)?;
+            state.serialize_field("unlimited", &self.unlimited)?;
+            state.end()
+        }
+    }
+    /// Generated from `/definitions/v2/SpendControlLimitSnapshot`.
+    #[derive(Clone, Debug, PartialEq, Default)]
+    pub struct SpendControlLimitSnapshot {
+        pub limit: String,
+        pub remaining_percent: i32,
+        pub resets_at: i64,
+        pub used: String,
+    }
+    impl<'de> super::support::Assemble<'de> for SpendControlLimitSnapshot {
+        const NAME: &'static str = "SpendControlLimitSnapshot";
+        const FIELDS: &'static [&'static str] = &[
+            "limit",
+            "remainingPercent",
+            "resetsAt",
+            "used",
+        ];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                limit: buffer.take("limit")?,
+                remaining_percent: buffer.take("remainingPercent")?,
+                resets_at: buffer.take("resetsAt")?,
+                used: buffer.take("used")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for SpendControlLimitSnapshot {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for SpendControlLimitSnapshot {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let count = 4usize;
+            let mut state = serializer
+                .serialize_struct("SpendControlLimitSnapshot", count)?;
+            state.serialize_field("limit", &self.limit)?;
+            state.serialize_field("remainingPercent", &self.remaining_percent)?;
+            state.serialize_field("resetsAt", &self.resets_at)?;
+            state.serialize_field("used", &self.used)?;
+            state.end()
+        }
+    }
+    /// Generated from `/definitions/v2/PlanType`.
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum PlanType {
+        Free,
+        Go,
+        Plus,
+        Pro,
+        Prolite,
+        Promax,
+        Team,
+        SelfServeBusinessProlite,
+        SelfServeBusinessUsageBased,
+        Business,
+        Ent26,
+        EnterpriseCbpAutomation,
+        EnterpriseCbpUsageBased,
+        Enterprise,
+        Edu,
+        EduPlus,
+        EduPro,
+        Sci,
+        SciPlus,
+        Unknown_,
+        /// A value the description does not list, kept exactly as it arrived.
+        ///
+        /// Written back unchanged, so a value round-trips whether or not the
+        /// description knows it, and a request can carry one the description has
+        /// not caught up with.
+        Unknown(String),
+    }
+    impl PlanType {
+        /// The string this value puts on the wire: the `enum` value the document declares,
+        /// not the Rust variant name — or the unlisted value itself.
+        #[must_use]
+        pub fn as_str(&self) -> &str {
+            match self {
+                Self::Free => "free",
+                Self::Go => "go",
+                Self::Plus => "plus",
+                Self::Pro => "pro",
+                Self::Prolite => "prolite",
+                Self::Promax => "promax",
+                Self::Team => "team",
+                Self::SelfServeBusinessProlite => "self_serve_business_prolite",
+                Self::SelfServeBusinessUsageBased => "self_serve_business_usage_based",
+                Self::Business => "business",
+                Self::Ent26 => "ent26",
+                Self::EnterpriseCbpAutomation => "enterprise_cbp_automation",
+                Self::EnterpriseCbpUsageBased => "enterprise_cbp_usage_based",
+                Self::Enterprise => "enterprise",
+                Self::Edu => "edu",
+                Self::EduPlus => "edu_plus",
+                Self::EduPro => "edu_pro",
+                Self::Sci => "sci",
+                Self::SciPlus => "sci_plus",
+                Self::Unknown_ => "unknown",
+                Self::Unknown(value) => value,
+            }
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for PlanType {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            serde::Deserializer::deserialize_str(
+                deserializer,
+                super::support::OpenVariants::new(
+                    "PlanType",
+                    |name| match name {
+                        "free" => Some(Self::Free),
+                        "go" => Some(Self::Go),
+                        "plus" => Some(Self::Plus),
+                        "pro" => Some(Self::Pro),
+                        "prolite" => Some(Self::Prolite),
+                        "promax" => Some(Self::Promax),
+                        "team" => Some(Self::Team),
+                        "self_serve_business_prolite" => {
+                            Some(Self::SelfServeBusinessProlite)
+                        }
+                        "self_serve_business_usage_based" => {
+                            Some(Self::SelfServeBusinessUsageBased)
+                        }
+                        "business" => Some(Self::Business),
+                        "ent26" => Some(Self::Ent26),
+                        "enterprise_cbp_automation" => {
+                            Some(Self::EnterpriseCbpAutomation)
+                        }
+                        "enterprise_cbp_usage_based" => {
+                            Some(Self::EnterpriseCbpUsageBased)
+                        }
+                        "enterprise" => Some(Self::Enterprise),
+                        "edu" => Some(Self::Edu),
+                        "edu_plus" => Some(Self::EduPlus),
+                        "edu_pro" => Some(Self::EduPro),
+                        "sci" => Some(Self::Sci),
+                        "sci_plus" => Some(Self::SciPlus),
+                        "unknown" => Some(Self::Unknown_),
+                        _ => None,
+                    },
+                    Self::Unknown,
+                ),
+            )
+        }
+    }
+    impl serde::Serialize for PlanType {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            serializer.serialize_str(self.as_str())
+        }
+    }
+    /// Generated from `/definitions/v2/RateLimitWindow`.
+    #[derive(Clone, Debug, PartialEq, Default)]
+    pub struct RateLimitWindow {
+        pub resets_at: Option<i64>,
+        pub used_percent: i32,
+        pub window_duration_mins: Option<i64>,
+    }
+    impl<'de> super::support::Assemble<'de> for RateLimitWindow {
+        const NAME: &'static str = "RateLimitWindow";
+        const FIELDS: &'static [&'static str] = &[
+            "resetsAt",
+            "usedPercent",
+            "windowDurationMins",
+        ];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                resets_at: buffer.take("resetsAt")?,
+                used_percent: buffer.take("usedPercent")?,
+                window_duration_mins: buffer.take("windowDurationMins")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for RateLimitWindow {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for RateLimitWindow {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let mut count = 1usize;
+            if self.resets_at.is_some() {
+                count += 1;
+            }
+            if self.window_duration_mins.is_some() {
+                count += 1;
+            }
+            let mut state = serializer.serialize_struct("RateLimitWindow", count)?;
+            if self.resets_at.is_some() {
+                state.serialize_field("resetsAt", &self.resets_at)?;
+            } else {
+                state.skip_field("resetsAt")?;
+            }
+            state.serialize_field("usedPercent", &self.used_percent)?;
+            if self.window_duration_mins.is_some() {
+                state.serialize_field("windowDurationMins", &self.window_duration_mins)?;
+            } else {
+                state.skip_field("windowDurationMins")?;
+            }
+            state.end()
+        }
+    }
+    /// Generated from `/definitions/v2/RateLimitReachedType`.
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum RateLimitReachedType {
+        RateLimitReached,
+        WorkspaceOwnerCreditsDepleted,
+        WorkspaceMemberCreditsDepleted,
+        WorkspaceOwnerUsageLimitReached,
+        WorkspaceMemberUsageLimitReached,
+        /// A value the description does not list, kept exactly as it arrived.
+        ///
+        /// Written back unchanged, so a value round-trips whether or not the
+        /// description knows it, and a request can carry one the description has
+        /// not caught up with.
+        Unknown(String),
+    }
+    impl RateLimitReachedType {
+        /// The string this value puts on the wire: the `enum` value the document declares,
+        /// not the Rust variant name — or the unlisted value itself.
+        #[must_use]
+        pub fn as_str(&self) -> &str {
+            match self {
+                Self::RateLimitReached => "rate_limit_reached",
+                Self::WorkspaceOwnerCreditsDepleted => "workspace_owner_credits_depleted",
+                Self::WorkspaceMemberCreditsDepleted => {
+                    "workspace_member_credits_depleted"
+                }
+                Self::WorkspaceOwnerUsageLimitReached => {
+                    "workspace_owner_usage_limit_reached"
+                }
+                Self::WorkspaceMemberUsageLimitReached => {
+                    "workspace_member_usage_limit_reached"
+                }
+                Self::Unknown(value) => value,
+            }
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for RateLimitReachedType {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            serde::Deserializer::deserialize_str(
+                deserializer,
+                super::support::OpenVariants::new(
+                    "RateLimitReachedType",
+                    |name| match name {
+                        "rate_limit_reached" => Some(Self::RateLimitReached),
+                        "workspace_owner_credits_depleted" => {
+                            Some(Self::WorkspaceOwnerCreditsDepleted)
+                        }
+                        "workspace_member_credits_depleted" => {
+                            Some(Self::WorkspaceMemberCreditsDepleted)
+                        }
+                        "workspace_owner_usage_limit_reached" => {
+                            Some(Self::WorkspaceOwnerUsageLimitReached)
+                        }
+                        "workspace_member_usage_limit_reached" => {
+                            Some(Self::WorkspaceMemberUsageLimitReached)
+                        }
+                        _ => None,
+                    },
+                    Self::Unknown,
+                ),
+            )
+        }
+    }
+    impl serde::Serialize for RateLimitReachedType {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            serializer.serialize_str(self.as_str())
+        }
+    }
     /// Generated from `/definitions/v2/AdditionalFileSystemPermissions`.
     #[derive(Clone, Debug, PartialEq, Default)]
     pub struct AdditionalFileSystemPermissions {
@@ -3976,64 +4563,6 @@ pub mod types {
             state.end()
         }
     }
-    /// Generated from `/definitions/v2/CreditsSnapshot`.
-    #[derive(Clone, Debug, PartialEq, Default)]
-    pub struct CreditsSnapshot {
-        pub balance: Option<String>,
-        pub has_credits: bool,
-        pub unlimited: bool,
-    }
-    impl<'de> super::support::Assemble<'de> for CreditsSnapshot {
-        const NAME: &'static str = "CreditsSnapshot";
-        const FIELDS: &'static [&'static str] = &["balance", "hasCredits", "unlimited"];
-        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
-        where
-            E: serde::de::Error,
-        {
-            Ok(Self {
-                balance: buffer.take("balance")?,
-                has_credits: buffer.take("hasCredits")?,
-                unlimited: buffer.take("unlimited")?,
-            })
-        }
-    }
-    impl<'de> serde::Deserialize<'de> for CreditsSnapshot {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-        where
-            D: serde::Deserializer<'de>,
-        {
-            use super::support::Assemble as _;
-            serde::Deserializer::deserialize_struct(
-                deserializer,
-                Self::NAME,
-                Self::FIELDS,
-                super::support::BufferVisitor::<
-                    Self,
-                >::new(super::support::Unknown::Ignore),
-            )
-        }
-    }
-    impl serde::Serialize for CreditsSnapshot {
-        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-        where
-            S: serde::Serializer,
-        {
-            use serde::ser::SerializeStruct as _;
-            let mut count = 2usize;
-            if self.balance.is_some() {
-                count += 1;
-            }
-            let mut state = serializer.serialize_struct("CreditsSnapshot", count)?;
-            if self.balance.is_some() {
-                state.serialize_field("balance", &self.balance)?;
-            } else {
-                state.skip_field("balance")?;
-            }
-            state.serialize_field("hasCredits", &self.has_credits)?;
-            state.serialize_field("unlimited", &self.unlimited)?;
-            state.end()
-        }
-    }
     /// DeprecationNoticeNotification
     #[derive(Clone, Debug, PartialEq, Default)]
     pub struct DeprecationNoticeNotification {
@@ -6078,485 +6607,6 @@ pub mod types {
         }
     }
     impl serde::Serialize for RateLimitResetCreditStatus {
-        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-        where
-            S: serde::Serializer,
-        {
-            serializer.serialize_str(self.as_str())
-        }
-    }
-    /// Generated from `/definitions/v2/RateLimitSnapshot`.
-    #[derive(Clone, Debug, PartialEq, Default)]
-    pub struct RateLimitSnapshot {
-        pub credits: Option<CreditsSnapshot>,
-        pub individual_limit: Option<SpendControlLimitSnapshot>,
-        pub limit_id: Option<String>,
-        pub limit_name: Option<String>,
-        /// Normal model whose display name and reasoning options describe this quota alias.
-        pub normal_model_slug: Option<String>,
-        pub plan_type: Option<PlanType>,
-        pub primary: Option<RateLimitWindow>,
-        pub rate_limit_reached_type: Option<RateLimitReachedType>,
-        pub secondary: Option<RateLimitWindow>,
-        /// Backend-reported spend-control state. `None` is unavailable, not a sparse-update recovery.
-        pub spend_control_reached: Option<bool>,
-    }
-    impl<'de> super::support::Assemble<'de> for RateLimitSnapshot {
-        const NAME: &'static str = "RateLimitSnapshot";
-        const FIELDS: &'static [&'static str] = &[
-            "credits",
-            "individualLimit",
-            "limitId",
-            "limitName",
-            "normalModelSlug",
-            "planType",
-            "primary",
-            "rateLimitReachedType",
-            "secondary",
-            "spendControlReached",
-        ];
-        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
-        where
-            E: serde::de::Error,
-        {
-            Ok(Self {
-                credits: buffer.take("credits")?,
-                individual_limit: buffer.take("individualLimit")?,
-                limit_id: buffer.take("limitId")?,
-                limit_name: buffer.take("limitName")?,
-                normal_model_slug: buffer.take("normalModelSlug")?,
-                plan_type: buffer.take("planType")?,
-                primary: buffer.take("primary")?,
-                rate_limit_reached_type: buffer.take("rateLimitReachedType")?,
-                secondary: buffer.take("secondary")?,
-                spend_control_reached: buffer.take("spendControlReached")?,
-            })
-        }
-    }
-    impl<'de> serde::Deserialize<'de> for RateLimitSnapshot {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-        where
-            D: serde::Deserializer<'de>,
-        {
-            use super::support::Assemble as _;
-            serde::Deserializer::deserialize_struct(
-                deserializer,
-                Self::NAME,
-                Self::FIELDS,
-                super::support::BufferVisitor::<
-                    Self,
-                >::new(super::support::Unknown::Ignore),
-            )
-        }
-    }
-    impl serde::Serialize for RateLimitSnapshot {
-        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-        where
-            S: serde::Serializer,
-        {
-            use serde::ser::SerializeStruct as _;
-            let mut count = 0usize;
-            if self.credits.is_some() {
-                count += 1;
-            }
-            if self.individual_limit.is_some() {
-                count += 1;
-            }
-            if self.limit_id.is_some() {
-                count += 1;
-            }
-            if self.limit_name.is_some() {
-                count += 1;
-            }
-            if self.normal_model_slug.is_some() {
-                count += 1;
-            }
-            if self.plan_type.is_some() {
-                count += 1;
-            }
-            if self.primary.is_some() {
-                count += 1;
-            }
-            if self.rate_limit_reached_type.is_some() {
-                count += 1;
-            }
-            if self.secondary.is_some() {
-                count += 1;
-            }
-            if self.spend_control_reached.is_some() {
-                count += 1;
-            }
-            let mut state = serializer.serialize_struct("RateLimitSnapshot", count)?;
-            if self.credits.is_some() {
-                state.serialize_field("credits", &self.credits)?;
-            } else {
-                state.skip_field("credits")?;
-            }
-            if self.individual_limit.is_some() {
-                state.serialize_field("individualLimit", &self.individual_limit)?;
-            } else {
-                state.skip_field("individualLimit")?;
-            }
-            if self.limit_id.is_some() {
-                state.serialize_field("limitId", &self.limit_id)?;
-            } else {
-                state.skip_field("limitId")?;
-            }
-            if self.limit_name.is_some() {
-                state.serialize_field("limitName", &self.limit_name)?;
-            } else {
-                state.skip_field("limitName")?;
-            }
-            if self.normal_model_slug.is_some() {
-                state.serialize_field("normalModelSlug", &self.normal_model_slug)?;
-            } else {
-                state.skip_field("normalModelSlug")?;
-            }
-            if self.plan_type.is_some() {
-                state.serialize_field("planType", &self.plan_type)?;
-            } else {
-                state.skip_field("planType")?;
-            }
-            if self.primary.is_some() {
-                state.serialize_field("primary", &self.primary)?;
-            } else {
-                state.skip_field("primary")?;
-            }
-            if self.rate_limit_reached_type.is_some() {
-                state
-                    .serialize_field(
-                        "rateLimitReachedType",
-                        &self.rate_limit_reached_type,
-                    )?;
-            } else {
-                state.skip_field("rateLimitReachedType")?;
-            }
-            if self.secondary.is_some() {
-                state.serialize_field("secondary", &self.secondary)?;
-            } else {
-                state.skip_field("secondary")?;
-            }
-            if self.spend_control_reached.is_some() {
-                state
-                    .serialize_field(
-                        "spendControlReached",
-                        &self.spend_control_reached,
-                    )?;
-            } else {
-                state.skip_field("spendControlReached")?;
-            }
-            state.end()
-        }
-    }
-    /// Generated from `/definitions/v2/SpendControlLimitSnapshot`.
-    #[derive(Clone, Debug, PartialEq, Default)]
-    pub struct SpendControlLimitSnapshot {
-        pub limit: String,
-        pub remaining_percent: i32,
-        pub resets_at: i64,
-        pub used: String,
-    }
-    impl<'de> super::support::Assemble<'de> for SpendControlLimitSnapshot {
-        const NAME: &'static str = "SpendControlLimitSnapshot";
-        const FIELDS: &'static [&'static str] = &[
-            "limit",
-            "remainingPercent",
-            "resetsAt",
-            "used",
-        ];
-        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
-        where
-            E: serde::de::Error,
-        {
-            Ok(Self {
-                limit: buffer.take("limit")?,
-                remaining_percent: buffer.take("remainingPercent")?,
-                resets_at: buffer.take("resetsAt")?,
-                used: buffer.take("used")?,
-            })
-        }
-    }
-    impl<'de> serde::Deserialize<'de> for SpendControlLimitSnapshot {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-        where
-            D: serde::Deserializer<'de>,
-        {
-            use super::support::Assemble as _;
-            serde::Deserializer::deserialize_struct(
-                deserializer,
-                Self::NAME,
-                Self::FIELDS,
-                super::support::BufferVisitor::<
-                    Self,
-                >::new(super::support::Unknown::Ignore),
-            )
-        }
-    }
-    impl serde::Serialize for SpendControlLimitSnapshot {
-        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-        where
-            S: serde::Serializer,
-        {
-            use serde::ser::SerializeStruct as _;
-            let count = 4usize;
-            let mut state = serializer
-                .serialize_struct("SpendControlLimitSnapshot", count)?;
-            state.serialize_field("limit", &self.limit)?;
-            state.serialize_field("remainingPercent", &self.remaining_percent)?;
-            state.serialize_field("resetsAt", &self.resets_at)?;
-            state.serialize_field("used", &self.used)?;
-            state.end()
-        }
-    }
-    /// Generated from `/definitions/v2/PlanType`.
-    #[derive(Clone, Debug, PartialEq)]
-    pub enum PlanType {
-        Free,
-        Go,
-        Plus,
-        Pro,
-        Prolite,
-        Promax,
-        Team,
-        SelfServeBusinessProlite,
-        SelfServeBusinessUsageBased,
-        Business,
-        Ent26,
-        EnterpriseCbpAutomation,
-        EnterpriseCbpUsageBased,
-        Enterprise,
-        Edu,
-        EduPlus,
-        EduPro,
-        Sci,
-        SciPlus,
-        Unknown_,
-        /// A value the description does not list, kept exactly as it arrived.
-        ///
-        /// Written back unchanged, so a value round-trips whether or not the
-        /// description knows it, and a request can carry one the description has
-        /// not caught up with.
-        Unknown(String),
-    }
-    impl PlanType {
-        /// The string this value puts on the wire: the `enum` value the document declares,
-        /// not the Rust variant name — or the unlisted value itself.
-        #[must_use]
-        pub fn as_str(&self) -> &str {
-            match self {
-                Self::Free => "free",
-                Self::Go => "go",
-                Self::Plus => "plus",
-                Self::Pro => "pro",
-                Self::Prolite => "prolite",
-                Self::Promax => "promax",
-                Self::Team => "team",
-                Self::SelfServeBusinessProlite => "self_serve_business_prolite",
-                Self::SelfServeBusinessUsageBased => "self_serve_business_usage_based",
-                Self::Business => "business",
-                Self::Ent26 => "ent26",
-                Self::EnterpriseCbpAutomation => "enterprise_cbp_automation",
-                Self::EnterpriseCbpUsageBased => "enterprise_cbp_usage_based",
-                Self::Enterprise => "enterprise",
-                Self::Edu => "edu",
-                Self::EduPlus => "edu_plus",
-                Self::EduPro => "edu_pro",
-                Self::Sci => "sci",
-                Self::SciPlus => "sci_plus",
-                Self::Unknown_ => "unknown",
-                Self::Unknown(value) => value,
-            }
-        }
-    }
-    impl<'de> serde::Deserialize<'de> for PlanType {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-        where
-            D: serde::Deserializer<'de>,
-        {
-            serde::Deserializer::deserialize_str(
-                deserializer,
-                super::support::OpenVariants::new(
-                    "PlanType",
-                    |name| match name {
-                        "free" => Some(Self::Free),
-                        "go" => Some(Self::Go),
-                        "plus" => Some(Self::Plus),
-                        "pro" => Some(Self::Pro),
-                        "prolite" => Some(Self::Prolite),
-                        "promax" => Some(Self::Promax),
-                        "team" => Some(Self::Team),
-                        "self_serve_business_prolite" => {
-                            Some(Self::SelfServeBusinessProlite)
-                        }
-                        "self_serve_business_usage_based" => {
-                            Some(Self::SelfServeBusinessUsageBased)
-                        }
-                        "business" => Some(Self::Business),
-                        "ent26" => Some(Self::Ent26),
-                        "enterprise_cbp_automation" => {
-                            Some(Self::EnterpriseCbpAutomation)
-                        }
-                        "enterprise_cbp_usage_based" => {
-                            Some(Self::EnterpriseCbpUsageBased)
-                        }
-                        "enterprise" => Some(Self::Enterprise),
-                        "edu" => Some(Self::Edu),
-                        "edu_plus" => Some(Self::EduPlus),
-                        "edu_pro" => Some(Self::EduPro),
-                        "sci" => Some(Self::Sci),
-                        "sci_plus" => Some(Self::SciPlus),
-                        "unknown" => Some(Self::Unknown_),
-                        _ => None,
-                    },
-                    Self::Unknown,
-                ),
-            )
-        }
-    }
-    impl serde::Serialize for PlanType {
-        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-        where
-            S: serde::Serializer,
-        {
-            serializer.serialize_str(self.as_str())
-        }
-    }
-    /// Generated from `/definitions/v2/RateLimitWindow`.
-    #[derive(Clone, Debug, PartialEq, Default)]
-    pub struct RateLimitWindow {
-        pub resets_at: Option<i64>,
-        pub used_percent: i32,
-        pub window_duration_mins: Option<i64>,
-    }
-    impl<'de> super::support::Assemble<'de> for RateLimitWindow {
-        const NAME: &'static str = "RateLimitWindow";
-        const FIELDS: &'static [&'static str] = &[
-            "resetsAt",
-            "usedPercent",
-            "windowDurationMins",
-        ];
-        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
-        where
-            E: serde::de::Error,
-        {
-            Ok(Self {
-                resets_at: buffer.take("resetsAt")?,
-                used_percent: buffer.take("usedPercent")?,
-                window_duration_mins: buffer.take("windowDurationMins")?,
-            })
-        }
-    }
-    impl<'de> serde::Deserialize<'de> for RateLimitWindow {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-        where
-            D: serde::Deserializer<'de>,
-        {
-            use super::support::Assemble as _;
-            serde::Deserializer::deserialize_struct(
-                deserializer,
-                Self::NAME,
-                Self::FIELDS,
-                super::support::BufferVisitor::<
-                    Self,
-                >::new(super::support::Unknown::Ignore),
-            )
-        }
-    }
-    impl serde::Serialize for RateLimitWindow {
-        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-        where
-            S: serde::Serializer,
-        {
-            use serde::ser::SerializeStruct as _;
-            let mut count = 1usize;
-            if self.resets_at.is_some() {
-                count += 1;
-            }
-            if self.window_duration_mins.is_some() {
-                count += 1;
-            }
-            let mut state = serializer.serialize_struct("RateLimitWindow", count)?;
-            if self.resets_at.is_some() {
-                state.serialize_field("resetsAt", &self.resets_at)?;
-            } else {
-                state.skip_field("resetsAt")?;
-            }
-            state.serialize_field("usedPercent", &self.used_percent)?;
-            if self.window_duration_mins.is_some() {
-                state.serialize_field("windowDurationMins", &self.window_duration_mins)?;
-            } else {
-                state.skip_field("windowDurationMins")?;
-            }
-            state.end()
-        }
-    }
-    /// Generated from `/definitions/v2/RateLimitReachedType`.
-    #[derive(Clone, Debug, PartialEq)]
-    pub enum RateLimitReachedType {
-        RateLimitReached,
-        WorkspaceOwnerCreditsDepleted,
-        WorkspaceMemberCreditsDepleted,
-        WorkspaceOwnerUsageLimitReached,
-        WorkspaceMemberUsageLimitReached,
-        /// A value the description does not list, kept exactly as it arrived.
-        ///
-        /// Written back unchanged, so a value round-trips whether or not the
-        /// description knows it, and a request can carry one the description has
-        /// not caught up with.
-        Unknown(String),
-    }
-    impl RateLimitReachedType {
-        /// The string this value puts on the wire: the `enum` value the document declares,
-        /// not the Rust variant name — or the unlisted value itself.
-        #[must_use]
-        pub fn as_str(&self) -> &str {
-            match self {
-                Self::RateLimitReached => "rate_limit_reached",
-                Self::WorkspaceOwnerCreditsDepleted => "workspace_owner_credits_depleted",
-                Self::WorkspaceMemberCreditsDepleted => {
-                    "workspace_member_credits_depleted"
-                }
-                Self::WorkspaceOwnerUsageLimitReached => {
-                    "workspace_owner_usage_limit_reached"
-                }
-                Self::WorkspaceMemberUsageLimitReached => {
-                    "workspace_member_usage_limit_reached"
-                }
-                Self::Unknown(value) => value,
-            }
-        }
-    }
-    impl<'de> serde::Deserialize<'de> for RateLimitReachedType {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-        where
-            D: serde::Deserializer<'de>,
-        {
-            serde::Deserializer::deserialize_str(
-                deserializer,
-                super::support::OpenVariants::new(
-                    "RateLimitReachedType",
-                    |name| match name {
-                        "rate_limit_reached" => Some(Self::RateLimitReached),
-                        "workspace_owner_credits_depleted" => {
-                            Some(Self::WorkspaceOwnerCreditsDepleted)
-                        }
-                        "workspace_member_credits_depleted" => {
-                            Some(Self::WorkspaceMemberCreditsDepleted)
-                        }
-                        "workspace_owner_usage_limit_reached" => {
-                            Some(Self::WorkspaceOwnerUsageLimitReached)
-                        }
-                        "workspace_member_usage_limit_reached" => {
-                            Some(Self::WorkspaceMemberUsageLimitReached)
-                        }
-                        _ => None,
-                    },
-                    Self::Unknown,
-                ),
-            )
-        }
-    }
-    impl serde::Serialize for RateLimitReachedType {
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
         where
             S: serde::Serializer,

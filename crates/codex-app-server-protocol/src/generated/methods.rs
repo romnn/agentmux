@@ -1622,6 +1622,10 @@ impl Method for AccountRateLimitsUpdated {
     const METHOD: &'static str = "account/rateLimits/updated";
 }
 
+impl TypedParams for AccountRateLimitsUpdated {
+    type Params = types::AccountRateLimitsUpdatedNotification;
+}
+
 impl Notification for AccountRateLimitsUpdated {}
 
 impl ServerNotification for AccountRateLimitsUpdated {}
@@ -3234,8 +3238,8 @@ pub enum AnyServerNotification<'a> {
     AccountGatewayOAuthChanged,
     /// `account/login/completed`, which agentmux does not decode.
     AccountLoginCompleted,
-    /// `account/rateLimits/updated`, which agentmux does not decode.
-    AccountRateLimitsUpdated,
+    /// `account/rateLimits/updated`.
+    AccountRateLimitsUpdated(RawParams<'a, AccountRateLimitsUpdated>),
     /// `account/updated`, which agentmux does not decode.
     AccountUpdated,
     /// `app/list/updated`, which agentmux does not decode.
@@ -3414,7 +3418,7 @@ impl<'a> AnyServerNotification<'a> {
         Some(match method {
             AccountGatewayOAuthChanged::METHOD => Self::AccountGatewayOAuthChanged,
             AccountLoginCompleted::METHOD => Self::AccountLoginCompleted,
-            AccountRateLimitsUpdated::METHOD => Self::AccountRateLimitsUpdated,
+            AccountRateLimitsUpdated::METHOD => Self::AccountRateLimitsUpdated(RawParams::new(params)),
             AccountUpdated::METHOD => Self::AccountUpdated,
             AppListUpdated::METHOD => Self::AppListUpdated,
             AutoApprovalReviewStrictReviewRequired::METHOD => Self::AutoApprovalReviewStrictReviewRequired,
@@ -3509,7 +3513,7 @@ impl<'a> AnyServerNotification<'a> {
         match self {
             Self::AccountGatewayOAuthChanged => AccountGatewayOAuthChanged::METHOD,
             Self::AccountLoginCompleted => AccountLoginCompleted::METHOD,
-            Self::AccountRateLimitsUpdated => AccountRateLimitsUpdated::METHOD,
+            Self::AccountRateLimitsUpdated(_) => AccountRateLimitsUpdated::METHOD,
             Self::AccountUpdated => AccountUpdated::METHOD,
             Self::AppListUpdated => AppListUpdated::METHOD,
             Self::AutoApprovalReviewStrictReviewRequired => AutoApprovalReviewStrictReviewRequired::METHOD,

@@ -141,7 +141,13 @@ pub(crate) fn classify(detail: &str) -> crate::transcript::FailureKind {
 
     if has("flagged") || has("cybersecurity risk") || word("refusal") || has("content policy") {
         FailureKind::ContentFlagged
-    } else if has("rate limit") || has("rate_limit") || has("too many requests") || word("429") {
+    } else if has("rate limit")
+        || has("rate_limit")
+        || has("too many requests")
+        || word("429")
+        // Codex's own words for an exhausted usage window, `UsageLimitReachedError`.
+        || has("hit your usage limit")
+    {
         FailureKind::RateLimited
     } else if has("insufficient_quota")
         || has("quota exceeded")
@@ -255,6 +261,38 @@ mod tests {
         for (detail, expected) in cases {
             expect_that!(classify_reported(detail), eq(expected), "{detail}");
         }
+    }
+
+    /// Codex's report of an exhausted usage window is a rate limit, in each of its plan-specific
+    /// wordings, while its workspace spend cap is not.
+    #[gtest]
+    fn codexs_usage_limit_is_a_rate_limit() {
+        let cases = [
+            // codex-rs 0.171.0, `UsageLimitReachedError`, with no plan known
+            (
+                "You’ve hit your usage limit. Try again at 3:04 PM.",
+                FailureKind::RateLimited,
+            ),
+            // Its Plus wording
+            (
+                "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), \
+                 visit https://chatgpt.com/settings/usage to purchase more credits or try again \
+                 at 3:04 PM.",
+                FailureKind::RateLimited,
+            ),
+            // A straight apostrophe reads the same
+            ("You've hit your usage limit.", FailureKind::RateLimited),
+        ];
+        for (detail, expected) in cases {
+            expect_that!(classify_reported(detail), eq(expected), "{detail}");
+        }
+        // A spend cap is not a window that reopens.
+        expect_that!(
+            classify_reported(
+                "You hit your spend cap set in your workspace. Increase your spend cap to continue."
+            ),
+            not(eq(FailureKind::RateLimited))
+        );
     }
 
     /// Text that did not come from the vendor's own stream, such as a CLI's stderr explaining a

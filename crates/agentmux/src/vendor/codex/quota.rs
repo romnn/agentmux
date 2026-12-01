@@ -260,8 +260,13 @@ fn find_rollout(sessions: &Path, thread_id: &str) -> Option<PathBuf> {
 ///
 /// Only the account-wide bucket is recorded there; the per-model ones are not in a rollout.
 pub(crate) fn rollout_usage_window(codex_home: &Path, thread_id: &str) -> Option<UsageWindow> {
-    let snapshot = codex_rollout_rate_limits(codex_home, thread_id)?;
-    let selected = select_rate_limit_window(&snapshot)?;
+    usage_window(&codex_rollout_rate_limits(codex_home, thread_id)?)
+}
+
+/// The usage window a Codex snapshot reports a turn against, as [`select_rate_limit_window`]
+/// picks it, or `None` when no window in it names a reopening time.
+pub(crate) fn usage_window(snapshot: &RateLimitSnapshot) -> Option<UsageWindow> {
+    let selected = select_rate_limit_window(snapshot)?;
     let resets_at = selected
         .resets_at
         .and_then(chrono::DateTime::from_timestamp_secs)?;

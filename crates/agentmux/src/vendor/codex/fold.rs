@@ -31,10 +31,11 @@
 //! serves both launch modes.
 //! It writes the same [`CaptureEvent`] this parser reads, and adds what `codex exec` never writes:
 //! an instruction the caller steered into the running turn, the questions the delegate asked the
-//! caller, and drift it could not read.
+//! caller, the account's usage windows as the server reported them, and drift it could not read.
 
 use chrono::{DateTime, Utc};
 use codex_app_server_protocol::exec::{self, ThreadEvent, ThreadItemDetails};
+use codex_app_server_protocol::rollout::RateLimitSnapshot;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -59,6 +60,12 @@ pub enum CaptureEvent {
     /// on without waiting for an answer.
     #[serde(rename = "agentmux.question")]
     Question(CapturedQuestions),
+    /// The account's usage windows, as `codex app-server` reported them.
+    ///
+    /// The server reports them as the turn runs, and again as it refuses a turn that ran out of
+    /// usage, which is how a Codex turn over the app-server knows when its window reopens.
+    #[serde(rename = "agentmux.rate_limits")]
+    RateLimits(RateLimitSnapshot),
     /// Something `codex app-server` said that the generated types could not read, kept with
     /// what it said.
     #[serde(rename = "agentmux.undecoded")]
@@ -211,6 +218,29 @@ fn record_questions(turn: &mut Turn, asked: CapturedQuestions) {
     }
 }
 
+/// Fold one of the events agentmux adds to a Codex capture into `turn`; `value` is its line.
+fn record_own_event(turn: &mut Turn, event: CaptureEvent, value: &Value) {
+    match event {
+        CaptureEvent::Steer { text } => {
+            turn.messages.push(Message::steer(text));
+            turn.questions_before_last_steer = Some(turn.delegate_questions.len());
+        }
+        CaptureEvent::Question(asked) => record_questions(turn, asked),
+        // The latest report decides on its own, so the turn never shows a window an earlier
+        // report named in place of the one that refused it.
+        CaptureEvent::RateLimits(snapshot) => {
+            turn.usage_window = super::quota::usage_window(&snapshot);
+        }
+        // Drift the driver recorded, counted as such.
+        CaptureEvent::Undecoded(_) => {
+            turn.unrecognised.record(drift_label(value));
+            turn.has_undecoded_app_server_messages = true;
+        }
+        // Not agentmux's own: `fold` reads it.
+        CaptureEvent::Exec(_) => {}
+    }
+}
+
 /// Fold a Codex `--json` stream into a turn.
 #[must_use]
 pub fn fold(index: u32, question: &str, events: &str) -> Fold {
@@ -227,19 +257,8 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
         };
         let event = match CaptureEvent::deserialize(&value) {
             Ok(CaptureEvent::Exec(event)) => *event,
-            Ok(CaptureEvent::Steer { text }) => {
-                turn.messages.push(Message::steer(text));
-                turn.questions_before_last_steer = Some(turn.delegate_questions.len());
-                continue;
-            }
-            Ok(CaptureEvent::Question(asked)) => {
-                record_questions(&mut turn, asked);
-                continue;
-            }
-            // Drift the driver recorded, counted as such.
-            Ok(CaptureEvent::Undecoded(_)) => {
-                turn.unrecognised.record(drift_label(&value));
-                turn.has_undecoded_app_server_messages = true;
+            Ok(own) => {
+                record_own_event(&mut turn, own, &value);
                 continue;
             }
             // An event this parser names, in a shape it does not.

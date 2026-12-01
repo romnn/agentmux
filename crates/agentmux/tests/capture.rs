@@ -7,7 +7,7 @@ use agentmux::delegate::Vendor;
 use agentmux::stream::{self, Fold, StreamInput, TurnInput};
 use agentmux::testing::fixtures::{self, Fixture};
 use agentmux::transcript::{
-    FailureKind, Message, MessageSource, Outcome, Role, Usage, render_turn,
+    FailureKind, Message, MessageSource, Outcome, Role, Usage, UsageWindow, render_turn,
 };
 use googletest::prelude::*;
 use indoc::formatdoc;
@@ -1241,6 +1241,53 @@ fn a_rate_limit_warning_leaves_the_window_open() {
     let rendered = agentmux::transcript::render_turn(&turn);
     assert_that!(rendered, contains_substring("five_hour window resets at"));
     assert_that!(rendered, not(contains_substring("reopens")));
+}
+
+/// A Codex turn over the app-server that ran out of its usage window fails rate limited, and
+/// carries the window from the latest rates the server reported: of two used up, the one
+/// reopening last.
+#[gtest]
+fn a_codex_turn_refused_for_usage_carries_its_exhausted_window() -> Result<()> {
+    let events = indoc::indoc! {r#"
+        {"type":"turn.started"}
+        {"type":"agentmux.rate_limits","limit_id":"codex","primary":{"used_percent":40.0,"window_minutes":300,"resets_at":1788710000},"secondary":null}
+        {"type":"agentmux.rate_limits","limit_id":"codex","primary":{"used_percent":100.0,"window_minutes":300,"resets_at":1788720000},"secondary":{"used_percent":100.0,"window_minutes":10080,"resets_at":1789000000}}
+        {"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Try again at 3:04 PM."}}
+    "#};
+    let Fold { turn, .. } = stream::fold(Vendor::Codex, 0, "q", events);
+
+    assert_that!(
+        turn.outcome,
+        matches_pattern!(Outcome::Failed {
+            kind: eq(&FailureKind::RateLimited),
+            ..
+        })
+    );
+    assert_that!(
+        turn.usage_window,
+        some(eq(&UsageWindow {
+            resets_at: chrono::DateTime::from_timestamp_secs(1_789_000_000).or_fail()?,
+            window: Some("codex".to_owned()),
+            exhausted: true,
+            used_percent: Some(100.0),
+        }))
+    );
+    Ok(())
+}
+
+/// A later report that names no reopening leaves a Codex turn without a window, rather than with
+/// one an earlier report named, which might not be the window that refused it.
+#[gtest]
+fn a_later_codex_report_without_a_reopening_leaves_no_window() {
+    let events = indoc::indoc! {r#"
+        {"type":"turn.started"}
+        {"type":"agentmux.rate_limits","limit_id":"codex","primary":{"used_percent":100.0,"window_minutes":300,"resets_at":1788720000},"secondary":null}
+        {"type":"agentmux.rate_limits","limit_id":"codex_other","primary":null,"secondary":null}
+        {"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Try again at 3:04 PM."}}
+    "#};
+    let Fold { turn, .. } = stream::fold(Vendor::Codex, 0, "q", events);
+
+    assert_that!(turn.usage_window, none());
 }
 
 /// The report-content messages of a turn, in order.

@@ -77,6 +77,8 @@ macro_rules! surface {
                 "model/rerouted" = ModelRerouted(ModelReroutedNotification),
                 "thread/tokenUsage/updated" =
                     ThreadTokenUsageUpdated(ThreadTokenUsageUpdatedNotification),
+                "account/rateLimits/updated" =
+                    AccountRateLimitsUpdated(AccountRateLimitsUpdatedNotification),
             }
         }
     };

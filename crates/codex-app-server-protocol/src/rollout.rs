@@ -8,11 +8,12 @@
 //! The oracle in `codex-app-server-codegen/oracle` converts codex's snapshot into this one, naming
 //! every field codex has, and reads codex's own rollout lines back as these types.
 //!
-//! It only reads, and reads leniently: every other kind of line is [`RolloutItem::Other`], every
-//! other event is [`EventMsg::Other`], and every field codex has that agentmux does not read is
-//! left out.
+//! It reads leniently: every other kind of line is [`RolloutItem::Other`], every other event is
+//! [`EventMsg::Other`], and every field codex has that agentmux does not read is left out.
+//! A [`RateLimitSnapshot`] is also written, as the shape a Codex capture records the windows
+//! `codex app-server` reported in, so both sources are read the same way.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// One line of a rollout.
 ///
@@ -52,7 +53,7 @@ pub struct TokenCountEvent {
 }
 
 /// One bucket of the account's usage windows.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RateLimitSnapshot {
     /// The bucket's identifier, such as `codex`.
     pub limit_id: Option<String>,
@@ -63,7 +64,7 @@ pub struct RateLimitSnapshot {
 }
 
 /// One usage window.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RateLimitWindow {
     /// How much of the window is used, from 0 to 100.
     pub used_percent: f64,

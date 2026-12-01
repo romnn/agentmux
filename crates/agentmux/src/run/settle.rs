@@ -324,18 +324,9 @@ impl RunStore {
     /// a later miss erase an earlier hit.
     pub(super) fn resolve_rate_limit_lookups(&self, meta: &Meta, state: &mut RunState) {
         for lookup in std::mem::take(&mut state.pending_rate_limit_lookups) {
-            let found = self.codex_rate_limit(
-                meta,
-                lookup.codex_home.as_deref(),
-                lookup.thread_id.as_str(),
-            );
-            let found = if found.is_some() || lookup.delegate_has_exited {
-                write_json_once(&lookup.turn_dir.usage_window(), &found).unwrap_or_else(|err| {
-                    tracing::debug!(?err, "not remembering a turn's usage window");
-                    found
-                })
-            } else {
-                found
+            let found = match read_json::<Option<UsageWindow>>(&lookup.turn_dir.usage_window()) {
+                Ok(Some(remembered)) => remembered,
+                Ok(None) | Err(_) => self.search_rate_limit(meta, &lookup),
             };
             if let Some(turn) = state
                 .transcript
@@ -345,6 +336,24 @@ impl RunStore {
             {
                 turn.usage_window = found;
             }
+        }
+    }
+
+    /// Search the rollout `lookup` names for its turn's usage window, and remember what it finds,
+    /// or that it found nothing once the delegate has exited and nothing more will be written.
+    fn search_rate_limit(&self, meta: &Meta, lookup: &RateLimitLookup) -> Option<UsageWindow> {
+        let found = self.codex_rate_limit(
+            meta,
+            lookup.codex_home.as_deref(),
+            lookup.thread_id.as_str(),
+        );
+        if found.is_some() || lookup.delegate_has_exited {
+            write_json_once(&lookup.turn_dir.usage_window(), &found).unwrap_or_else(|err| {
+                tracing::debug!(?err, "not remembering a turn's usage window");
+                found
+            })
+        } else {
+            found
         }
     }
 
@@ -569,16 +578,14 @@ impl LockedRun<'_> {
         let delegate_gone = self.delegate_gone(files, record.as_ref(), &turn.outcome);
         turn.left_running = left_running(files, record.as_ref(), &turn.outcome, delegate_gone)?;
 
-        let pending_rate_limit_lookup = match vendor {
-            Vendor::Codex => cached_rate_limit_or_lookup(
-                files,
-                &mut turn,
-                turn_session.as_ref(),
-                invocation.config_dir.as_deref(),
-                delegate_gone,
-            ),
-            Vendor::Claude | Vendor::Agy | Vendor::Pi | Vendor::Opencode => None,
-        };
+        let pending_rate_limit_lookup = usage_window_or_lookup(
+            vendor,
+            files,
+            &mut turn,
+            turn_session.as_ref(),
+            invocation.config_dir.as_deref(),
+            delegate_gone,
+        );
 
         let finality = self.settle_inputs(
             files,
@@ -713,37 +720,75 @@ impl LockedRun<'_> {
     }
 }
 
-/// Read a finished Codex turn's remembered usage window, or say where to search for one.
-///
-/// Codex says nothing about usage on the stream agentmux captures, but records it in the
-/// session rollout it writes anyway.
-/// Reading that afterwards is the only way a Codex consultation reports a usage window at
-/// all, and it costs neither a process nor a token.
-/// Only once the turn is over: a running turn's rollout is still being written, and the
-/// search is too expensive to repeat on every fold.
-/// A remembered answer is read here; a search is left to the caller, after the lock.
-fn cached_rate_limit_or_lookup(
+/// Give a turn the usage window its vendor reported outside its stream, or say where to search for
+/// one: a Codex turn's session rollout, or the reopening an agy turn's error names.
+fn usage_window_or_lookup(
+    vendor: Vendor,
     files: &TurnFiles,
     turn: &mut Turn,
+    session: Option<&SessionRef>,
+    codex_home: Option<&Path>,
+    delegate_gone: bool,
+) -> Option<RateLimitLookup> {
+    match vendor {
+        Vendor::Codex => rate_limit_lookup(files, turn, session, codex_home, delegate_gone),
+        Vendor::Agy => {
+            turn.usage_window = agy_exhausted_window(&files.dir, &turn.outcome);
+            None
+        }
+        Vendor::Claude | Vendor::Pi | Vendor::Opencode => None,
+    }
+}
+
+/// Where to find a finished Codex turn's usage window, when its own capture reported none.
+///
+/// Codex records usage in the session rollout it writes, which `codex exec`'s stream leaves out.
+/// The window found there, or remembered from an earlier search, is applied only when a report
+/// resolves the lookup, after the lock and after settlement: it describes the turn, but never
+/// times an automatic resume, which only a window the turn's own capture reported may do.
+/// Only once the turn is over: a running turn's rollout is still being written, and the search is
+/// too expensive to repeat on every fold.
+fn rate_limit_lookup(
+    files: &TurnFiles,
+    turn: &Turn,
     thread_id: Option<&SessionRef>,
     codex_home: Option<&Path>,
     delegate_gone: bool,
 ) -> Option<RateLimitLookup> {
     let thread_id =
         thread_id.filter(|_| turn.usage_window.is_none() && turn.outcome.is_terminal())?;
-    match read_json::<Option<UsageWindow>>(&files.dir.usage_window()) {
-        Ok(Some(remembered)) => {
-            turn.usage_window = remembered;
-            None
-        }
-        Ok(None) | Err(_) => Some(RateLimitLookup {
-            turn_index: files.index,
-            turn_dir: files.dir.clone(),
-            codex_home: codex_home.map(Path::to_path_buf),
-            thread_id: thread_id.clone(),
-            delegate_has_exited: delegate_gone,
-        }),
-    }
+    Some(RateLimitLookup {
+        turn_index: files.index,
+        turn_dir: files.dir.clone(),
+        codex_home: codex_home.map(Path::to_path_buf),
+        thread_id: thread_id.clone(),
+        delegate_has_exited: delegate_gone,
+    })
+}
+
+/// The window an agy turn that failed rate limited waits on, from the duration its error names.
+///
+/// agy says only how long until the window reopens, so the reopening is counted from the last
+/// write to the turn's capture, which is when agy reported it, give or take the moment it took
+/// to exit.
+/// The capture of a settled turn is never written again, so every fold reads the same time.
+fn agy_exhausted_window(dir: &TurnDir, outcome: &Outcome) -> Option<UsageWindow> {
+    let Outcome::Failed {
+        kind: FailureKind::RateLimited,
+        detail,
+    } = outcome
+    else {
+        return None;
+    };
+    let resets_in =
+        chrono::TimeDelta::from_std(crate::vendor::agy::fold::resets_in(detail)?).ok()?;
+    let reported_at = chrono::DateTime::<chrono::Utc>::from(last_write(dir)?);
+    Some(UsageWindow {
+        resets_at: reported_at.checked_add_signed(resets_in)?,
+        window: None,
+        exhausted: true,
+        used_percent: None,
+    })
 }
 
 /// What a turn left running, read like a recovered reply: only once the turn is over and its

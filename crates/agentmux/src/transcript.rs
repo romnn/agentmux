@@ -640,8 +640,8 @@ pub struct Turn {
     /// question, and the header above every turn never changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ran_as: Option<String>,
-    /// Which automatic resume this turn is, when agentmux rather than the caller asked its
-    /// question, after the model was overloaded.
+    /// Which automatic resume this turn is, and why agentmux sent it, when agentmux rather than
+    /// the caller asked its question.
     ///
     /// Recorded before the child is spawned, so like [`Self::billing`] it renders under the
     /// question.
@@ -666,14 +666,32 @@ pub struct Turn {
     pub running_usage: Option<Usage>,
 }
 
-/// Which automatic resume a turn is, in an unbroken run of turns that failed because the model
-/// was overloaded.
+/// Which automatic resume a turn is, in an unbroken run of automatic resumes, and why agentmux
+/// sent it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumeAttempt {
     /// Which automatic resume in a row it is, counted from 1.
     pub attempt: u32,
     /// How many agentmux makes in a row before it stops.
     pub attempts: u32,
+    /// Why agentmux sent it.
+    #[serde(default)]
+    pub reason: ResumeReason,
+}
+
+/// Why agentmux resumes a consultation by itself.
+///
+/// A record written before agentmux resumed for any other reason names none, and reads as
+/// [`ResumeReason::Overloaded`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResumeReason {
+    /// The turn before failed because the model was overloaded for the moment.
+    #[default]
+    Overloaded,
+    /// The turn before failed because the account's usage window was exhausted, and the window
+    /// has reopened since.
+    WindowReopened,
 }
 
 impl Turn {
@@ -893,14 +911,23 @@ fn render_question(turn: &Turn) -> String {
         "
         );
     }
-    if let Some(ResumeAttempt { attempt, attempts }) = turn.auto_resume {
+    if let Some(ResumeAttempt {
+        attempt,
+        attempts,
+        reason,
+    }) = turn.auto_resume
+    {
+        let after = match reason {
+            ResumeReason::Overloaded => "after the model was overloaded",
+            ResumeReason::WindowReopened => "once the usage window that refused the turn reopened",
+        };
         let _ = indoc::writedoc!(
             out,
             "
 
             > [!NOTE]
-            > **agentmux sent this question itself** after the model was overloaded, not the \
-            caller: automatic resume {attempt} of {attempts}.
+            > **agentmux sent this question itself** {after}, not the caller: automatic resume \
+            {attempt} of {attempts}.
         "
         );
     }
