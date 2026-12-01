@@ -1239,11 +1239,15 @@ impl Delegate {
         let permissions = match permissions {
             Permissions::Claude(permissions) => permissions.describe(),
             Permissions::Codex(permissions) => format!(" sandbox={}", permissions.describe()),
+            // Only a record that names the choice says it, so an older one's line stays as it was.
+            Permissions::Pi {
+                extensions: Some(extensions),
+            } => format!(" extensions={}", if *extensions { "on" } else { "off" }),
             // agy's mode stays out: this line is in the transcript's header, which an earlier
             // patch release must render byte for byte alike.
-            Permissions::Agy { .. } | Permissions::Pi { .. } | Permissions::Opencode => {
-                String::new()
-            }
+            Permissions::Agy { .. }
+            | Permissions::Pi { extensions: None }
+            | Permissions::Opencode => String::new(),
         };
         format!(
             "{} {model} effort={}{permissions} account={}{}",

@@ -244,8 +244,9 @@ fn steers_race_the_settlement() -> Result<()> {
 /// With extensions loaded, pi's user messages are not all steers: an extension queues one of its
 /// own ahead of the caller's steer, and rewrites the steer, which pi delivers as the queue named
 /// it.
-/// Only the user message that is the steer's queued text takes it; a steer an extension consumed
-/// is rejected; and an extension's dialog is answered declined.
+/// Only the user message that is the steer's queued text takes it, once pi answered it `queued`; a
+/// steer an extension consumed is rejected, though a message of the extension's reached the model
+/// while pi had not answered it; and an extension's dialog is answered declined.
 #[gtest]
 fn an_extensions_messages_are_not_taken_for_steers() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
@@ -279,7 +280,13 @@ fn an_extensions_messages_are_not_taken_for_steers() -> Result<()> {
             answer(command, &json!({"disposition": "queued"})),
             json!({"type": "extension_ui_request", "id": "d1", "method": "confirm", "title": "Guard"}),
         ],
-        Some("steer") => settle(vec![answer(command, &json!({"disposition": "handled"}))]),
+        // An input hook queues a message of its own, which pi delivers before it answers that
+        // it consumed the steer.
+        Some("steer") => settle(vec![
+            queue(&["from the input hook"]),
+            user("from the input hook"),
+            answer(command, &json!({"disposition": "handled"})),
+        ]),
         Some("extension_ui_response") => settle(vec![
             queue(&["rewritten: steer me"]),
             user("note from an extension"),
@@ -403,9 +410,9 @@ fn a_refused_prompt_fails_with_pis_reason() -> Result<()> {
     Ok(())
 }
 
-/// What an extension does before the question fails the turn at once, saying why: a dialog it
-/// opens while pi starts, which pi cannot take an answer to yet, and a run it starts itself, whose
-/// end would read as the answer's.
+/// What an extension does before pi started the question's run fails the turn at once, saying
+/// why: a dialog it opens while pi starts, which pi cannot take an answer to yet, and a run it
+/// starts itself, whose end would read as the answer's and stays out of the capture.
 #[gtest]
 fn an_extension_acting_before_the_question_fails_the_turn() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
@@ -434,6 +441,28 @@ fn an_extension_acting_before_the_question_fails_the_turn() -> Result<()> {
         );
         expect_that!(driven.command_types(), not(contains(eq("prompt"))));
     }
+
+    // A question that runs an extension's command: the command starts and settles a run of its
+    // own before pi answers that it handled the question.
+    let mut set_up = set_up_then("medium", |_| Vec::new());
+    let script: Script = Box::new(move |command| match command["type"].as_str() {
+        Some("prompt") => vec![
+            json!({"type": "agent_start"}),
+            json!({"type": "agent_settled", "aborted": false}),
+            answer(command, &json!({"disposition": "handled"})),
+        ],
+        _ => set_up(command),
+    });
+
+    let driven = run(&plan(dir.path())?, script)?;
+
+    expect_that!(
+        driven.outcome,
+        matches_pattern!(DriverOutcome::Failed(contains_substring(
+            "a run of its own"
+        )))
+    );
+    expect_that!(driven.captured("agent_settled"), is_empty());
     Ok(())
 }
 

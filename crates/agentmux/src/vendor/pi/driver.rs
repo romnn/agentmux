@@ -247,13 +247,14 @@ pub fn drive_with(
         cancellation_observed_at: None,
         session_id: None,
         answered: false,
-        question_sent: false,
+        question_started: false,
         run_started: false,
         question_echoed: false,
         settled: None,
         in_flight: None,
         queued: VecDeque::new(),
-        steering: Vec::new(),
+        steering_len: 0,
+        unmatched_taken: false,
     };
     let ended = match driver.set_up(question) {
         Ok(prompt_id) => driver.follow(&prompt_id),
@@ -346,8 +347,8 @@ struct TurnDriver<'a> {
     session_id: Option<String>,
     /// Whether pi has answered a command, which it reads only once it has started.
     answered: bool,
-    /// Whether the question was sent, before which no run pi starts is the turn's.
-    question_sent: bool,
+    /// Whether pi answered the question `started`, before which no run pi starts is the turn's.
+    question_started: bool,
     /// Whether pi started the turn's run, which is when it takes a steer.
     run_started: bool,
     /// Whether pi has started the question's own user message.
@@ -357,8 +358,11 @@ struct TurnDriver<'a> {
     in_flight: Option<InFlight>,
     /// Steers pi queued and has not taken yet, oldest first.
     queued: VecDeque<Queued>,
-    /// pi's steering queue, as its latest `queue_update` listed it.
-    steering: Vec<String>,
+    /// How long pi's steering queue was at its latest `queue_update`.
+    steering_len: usize,
+    /// Whether pi took a user message after the question that no queued steer's text matched,
+    /// which a steer pi changed in delivering it would be.
+    unmatched_taken: bool,
 }
 
 impl TurnDriver<'_> {
@@ -428,10 +432,9 @@ impl TurnDriver<'_> {
         let kind = text(value, "type");
         let role = value.pointer("/message/role").and_then(Value::as_str);
         match kind {
-            // Only an extension starts a run before the question, and its end would read as the
-            // answer's.
-            "agent_start" | "agent_settled" if !self.question_sent => {
-                self.record(line)?;
+            // Only an extension starts a run before pi started the question's, and its end would
+            // read as the answer's, so it stays out of the capture.
+            "agent_start" | "agent_settled" if !self.question_started => {
                 return Err(
                     "a pi extension started a run of its own before agentmux asked the \
                             question, so the turn cannot tell its answer apart; ask again, or \
@@ -495,51 +498,33 @@ impl TurnDriver<'_> {
         Ok(())
     }
 
-    /// Remember pi's steering queue, and the text the steer in flight was queued as when the
-    /// queue grew.
+    /// Remember how long pi's steering queue is, and the text the steer in flight was queued as
+    /// when the queue grew.
     fn note_queue(&mut self, value: &Value) {
-        let steering: Vec<String> = value
+        let steering = value
             .get("steering")
             .and_then(Value::as_array)
-            .map(|queue| {
-                queue
-                    .iter()
-                    .filter_map(|text| text.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
+            .map_or(&[][..], Vec::as_slice);
         if let Some(in_flight) = &mut self.in_flight
-            && steering.len() > self.steering.len()
+            && steering.len() > self.steering_len
         {
-            in_flight.delivered = steering.last().cloned();
+            in_flight.delivered = steering.last().and_then(Value::as_str).map(str::to_owned);
         }
-        self.steering = steering;
+        self.steering_len = steering.len();
     }
 
     /// Record the steer that has waited longest as taken, if pi's user message, `taken`, is its
     /// text as pi queued it, then tell its sender.
+    ///
+    /// Only a steer pi answered `queued` is taken: an extension may still consume one pi has not
+    /// answered, while a message of its own reaches the model.
     fn deliver_steer(&mut self, taken: &str) -> Result<(), String> {
-        let claim = if self
+        let Some(claim) = self
             .queued
-            .front()
-            .is_some_and(|oldest| oldest.delivered == taken)
-        {
-            self.queued.pop_front().map(|queued| queued.claim)
-        } else if self.queued.is_empty() {
-            // pi can take a steer before it has answered the command that sent it.
-            self.in_flight
-                .take_if(|in_flight| {
-                    in_flight
-                        .delivered
-                        .as_deref()
-                        .unwrap_or(&in_flight.claim.text)
-                        == taken
-                })
-                .map(|in_flight| in_flight.claim)
-        } else {
-            None
-        };
-        let Some(claim) = claim else {
+            .pop_front_if(|oldest| oldest.delivered == taken)
+            .map(|queued| queued.claim)
+        else {
+            self.unmatched_taken = true;
             return Ok(());
         };
         let steer = json!({"type": "agentmux.steer", "text": claim.text}).to_string();
@@ -691,7 +676,6 @@ impl TurnDriver<'_> {
         if self.notice_cancellation() {
             return Err(SetupExit::Cancelled);
         }
-        self.question_sent = true;
         self.send(json!({"type": "prompt", "message": question}))
             .map_err(SetupExit::Failed)
     }
@@ -706,14 +690,13 @@ impl TurnDriver<'_> {
     /// start anyway.
     fn follow(&mut self, prompt_id: &str) -> Result<DriverOutcome, String> {
         let prompt_deadline = Instant::now() + self.timeouts.setup_response;
-        let mut run_confirmed = false;
         let mut abort_sent = false;
         let mut last_control_poll_at = Instant::now();
         loop {
             if let Some(response) = self.receive(POLL_INTERVAL)? {
                 if text(&response, "id") == prompt_id {
                     started(&response)?;
-                    run_confirmed = true;
+                    self.question_started = true;
                 } else {
                     self.resolve_steer(&response);
                 }
@@ -732,13 +715,13 @@ impl TurnDriver<'_> {
                 if self.cancellation_grace_over() {
                     return Ok(DriverOutcome::Cancelled);
                 }
-                if run_confirmed && !abort_sent {
+                if self.question_started && !abort_sent {
                     abort_sent = true;
                     self.send(json!({"type": "abort"}))?;
                 }
                 continue;
             }
-            if !run_confirmed && Instant::now() >= prompt_deadline {
+            if !self.question_started && Instant::now() >= prompt_deadline {
                 return Err(format!(
                     "pi did not answer `prompt` within {:?}",
                     self.timeouts.setup_response
@@ -799,11 +782,21 @@ impl TurnDriver<'_> {
             (None, DriverOutcome::Failed(_)) => "the turn broke before pi was seen to take it",
             (None, _) => "the consultation was cancelled before pi was seen to take it",
         };
-        let reason = why.to_owned();
-        let sent_reply = if self.settled.is_some() {
-            SteerReply::Rejected { reason }
-        } else {
-            SteerReply::Unconfirmed { reason }
+        // pi may have taken a steer in a form agentmux could not match to it, which only a user
+        // message nothing matched would be.
+        let sent_reply = match (self.settled.is_some(), self.unmatched_taken) {
+            (true, false) => SteerReply::Rejected {
+                reason: why.to_owned(),
+            },
+            (_, true) => SteerReply::Unconfirmed {
+                reason: format!(
+                    "{why}, unless it was the message pi took that agentmux could not match to a \
+                     steer"
+                ),
+            },
+            (false, false) => SteerReply::Unconfirmed {
+                reason: why.to_owned(),
+            },
         };
         let sent: Vec<ClaimedSteer> = self
             .in_flight

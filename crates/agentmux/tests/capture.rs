@@ -1722,7 +1722,7 @@ fn a_pi_extensions_messages_and_dialogs_are_in_the_turn() {
             .collect::<Vec<_>>(),
         elements_are![
             all![
-                starts_with("Synthetic: a pi extension asked through a `confirm` dialog"),
+                starts_with("Synthetic: a pi extension opened a `confirm` dialog"),
                 ends_with("Guard: Allow `read`?")
             ],
             eq("HookContext: Keep it short."),
