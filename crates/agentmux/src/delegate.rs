@@ -115,8 +115,9 @@ pub enum DelegateError {
 
     /// An account names a configuration directory that is not there.
     #[error(
-        "the {vendor} account `{alias}` points at {path}, which does not exist. Either that \
-         account has not been logged in on this machine, or the path is wrong."
+        "the {vendor} account `{alias}` points at {path}, which is no existing absolute \
+         directory. Either that account has not been logged in on this machine, or the path is \
+         wrong."
     )]
     AccountDirMissing {
         /// Which CLI the account belongs to.
@@ -2246,10 +2247,12 @@ fn provider_billing(
 /// Checked here rather than left to the CLI: each happily creates a fresh configuration
 /// directory, and Claude and Codex then report "Not logged in", which sends the caller looking at
 /// their credentials instead of at the path that was wrong.
+/// It must be absolute too, as a `~/` under a relative home is not: the CLI runs in the
+/// consultation's working directory, where a relative path names another directory.
 ///
 /// # Errors
 ///
-/// Returns [`DelegateError::AccountDirMissing`] when it is not a directory.
+/// Returns [`DelegateError::AccountDirMissing`] when it is not an absolute directory.
 fn account_dir(
     vendor: Vendor,
     alias: &AccountAlias,
@@ -2258,7 +2261,7 @@ fn account_dir(
 ) -> Result<PathBuf, DelegateError> {
     let home = crate::config::home_dir(host_env);
     let resolved = crate::config::expand_tilde(dir, home.as_deref());
-    if resolved.is_dir() {
+    if resolved.is_absolute() && resolved.is_dir() {
         Ok(resolved)
     } else {
         Err(DelegateError::AccountDirMissing {
