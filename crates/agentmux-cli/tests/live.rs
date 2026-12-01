@@ -362,7 +362,7 @@ async fn a_live_pi_turn_is_steered_followed_up_and_cancelled() -> Result<()> {
         effort: Some(Effort::parse("off").or_fail()?),
         account: AccountChoice::Default,
         isolation: None,
-        permissions: Permissions::Pi,
+        permissions: Permissions::Pi { extensions: None },
     };
     steer_follow_up_and_cancel(delegate, "tool_execution_start", "message_update").await
 }

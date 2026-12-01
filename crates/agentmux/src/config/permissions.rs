@@ -97,6 +97,15 @@ pub enum PermissionRefusal {
          \"read_only\" with network_access=false, or leave network_access unset."
     )]
     FullAccessCannotDenyNetwork,
+    /// pi's extensions were asked for under `pi.limits.allow_extensions = false`.
+    #[error(
+        "Cannot launch pi: enable_extensions=true is forbidden by pi.limits.allow_extensions=false \
+         {set_by}. Request enable_extensions=false. Only the owner can change this limit."
+    )]
+    ExtensionsForbidden {
+        /// Where the limit was set.
+        set_by: LimitSource,
+    },
     /// The user's own configuration was asked for under `allow_user_config = false`.
     #[error(
         "Cannot launch {vendor}: ignore_user_config=false is forbidden by \
@@ -312,6 +321,81 @@ impl AgyPolicy {
             });
         }
         Ok(())
+    }
+}
+
+/// `[pi]` in a machine file: whether a pi consultation loads pi's extensions by default, and may.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PiPolicy {
+    /// What a consultation gets when its caller names nothing.
+    #[serde(default)]
+    pub defaults: PiDefaults,
+    /// What a caller may ask for.
+    #[serde(default)]
+    pub limits: PiLimits,
+}
+
+/// `[pi.defaults]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PiDefaults {
+    /// Whether pi loads extensions, the user's and its own built-in ones; when unset, it does
+    /// wherever the limits allow, as pi always loads the rest of the user's configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_extensions: Option<bool>,
+}
+
+/// `[pi.limits]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PiLimits {
+    /// Whether a delegate may load pi's extensions; `true` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_extensions: Option<bool>,
+}
+
+impl PiPolicy {
+    /// Whether a delegate may load pi's extensions.
+    #[must_use]
+    pub fn allows_extensions(&self) -> bool {
+        self.limits.allow_extensions.unwrap_or(true)
+    }
+
+    /// Whether a consultation that asked for `requested` loads extensions: the request, else the
+    /// default, else whatever the limits allow.
+    #[must_use]
+    pub fn fill(&self, requested: Option<bool>) -> bool {
+        requested
+            .or(self.defaults.enable_extensions)
+            .unwrap_or_else(|| self.allows_extensions())
+    }
+
+    /// Whether the limits let a delegate run with `extensions`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PermissionRefusal::ExtensionsForbidden`] for extensions under
+    /// `allow_extensions = false`.
+    pub fn hold(
+        &self,
+        extensions: bool,
+        machine_file: Option<&Path>,
+    ) -> Result<(), PermissionRefusal> {
+        if extensions && !self.allows_extensions() {
+            return Err(PermissionRefusal::ExtensionsForbidden {
+                set_by: LimitSource::of(self.limits.allow_extensions.is_some(), machine_file),
+            });
+        }
+        Ok(())
+    }
+
+    /// One line naming the effective default and the limit, for a listing of what this machine
+    /// allows.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        format!(
+            "enable_extensions={} allow_extensions={}",
+            self.fill(None),
+            self.allows_extensions()
+        )
     }
 }
 
@@ -646,6 +730,7 @@ pub(super) fn validate(
     policy: PermissionPolicy<'_>,
     codex: &CodexPolicy,
     claude: &ClaudePolicy,
+    pi: &PiPolicy,
     accounts: &std::collections::BTreeMap<AccountAlias, Account>,
 ) -> Result<(), ConfigError> {
     let refused = |setting: String, refusal: PermissionRefusal| ConfigError::DefaultBeyondLimit {
@@ -674,8 +759,9 @@ pub(super) fn validate(
             .hold(codex.fill(CodexPermissions::default()), Some(path))
             .map(drop),
         Vendor::Claude => claude.hold(&claude.fill(&ClaudePermissions::default()), Some(path)),
+        Vendor::Pi => pi.hold(pi.fill(None), Some(path)),
         // Nothing in the file can change what an agy delegate may do.
-        Vendor::Agy | Vendor::Pi | Vendor::Opencode => Ok(()),
+        Vendor::Agy | Vendor::Opencode => Ok(()),
     }
     .map_err(|refusal| refused(defaults(), refusal))
 }

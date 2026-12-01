@@ -218,6 +218,16 @@ pub struct PermissionParams {
     #[serde(default)]
     #[schemars(with = "Vec<String>")]
     pub disallowed_tools: Option<Vec<String>>,
+
+    /// `pi` only: whether pi loads its extensions, the user's and pi's built-in ones, so a guard
+    /// the user runs as one sees the delegate's tool calls.
+    /// Omitted, this machine's default decides, which is to load them unless it says otherwise.
+    /// They run as the user's own code: one can do whatever the user can, whatever tools the
+    /// delegate is offered.
+    /// `true` is refused unless this machine allows it.
+    #[serde(default)]
+    #[schemars(with = "bool")]
+    pub enable_extensions: Option<bool>,
 }
 
 impl PermissionParams {
@@ -242,6 +252,7 @@ impl PermissionParams {
                 tools: tools(&self.tools)?,
                 allowed_tools: tools(&self.allowed_tools)?,
                 disallowed_tools: tools(&self.disallowed_tools)?,
+                enable_extensions: self.enable_extensions,
             })
         })();
         parsed.map_err(|error| invalid_delegate(&error))
@@ -267,7 +278,8 @@ pub(crate) fn invalid_delegate(error: &DelegateError) -> ErrorData {
         }
         DelegateError::NotForVendor { .. } => {
             " `sandbox` is Codex's and agy's; `network_access` is Codex's; `permission_mode` and \
-             the tool lists are Claude's; pi and opencode take none of them."
+             the tool lists are Claude's; `enable_extensions` is pi's; opencode takes none of \
+             them."
         }
         _ => "",
     };

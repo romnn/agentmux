@@ -53,7 +53,8 @@ pub use opencode::{NamedProvider, OpencodeConfig, OpencodeModel, OpencodeProvide
 pub use permissions::{
     AgyDefaults, AgyLimits, AgyPolicy, BUILT_IN_MAX_SANDBOX, ClaudeDefaults, ClaudeLimits,
     ClaudePolicy, CodexDefaults, CodexLimits, CodexPolicy, LimitSource,
-    PERMISSION_PROFILE_MIN_CODEX, PermissionPolicy, PermissionRefusal,
+    PERMISSION_PROFILE_MIN_CODEX, PermissionPolicy, PermissionRefusal, PiDefaults, PiLimits,
+    PiPolicy,
 };
 
 /// Environment variable holding an explicit path to the configuration file.
@@ -112,7 +113,7 @@ pub enum ConfigError {
     /// limits, or an opencode provider, rather than select an account.
     #[error(
         "{path} defines accounts, model rewrites, default efforts, blocked models, a retention, \
-         [codex], [claude] or [agy] permission defaults or limits, [opencode] providers, or a \
+         [codex], [claude], [agy] or [pi] permission defaults or limits, [opencode] providers, or a \
          [launch] environment, and a project agentmux.toml may only select an account with \
          [defaults.<vendor>]. Move the \
          definitions to your machine configuration: a file that travels with a repository must \
@@ -728,6 +729,10 @@ pub struct Config {
     /// `[agy.defaults]` and `[agy.limits]`.
     #[serde(default)]
     pub agy: AgyPolicy,
+    /// Whether a pi delegate loads pi's extensions by default, and may: `[pi.defaults]` and
+    /// `[pi.limits]`.
+    #[serde(default)]
+    pub pi: PiPolicy,
     /// The endpoints an opencode consultation may reach: `[opencode.providers.<id>]`.
     ///
     /// Only a machine file may set it: an endpoint decides where the conversation goes and which
@@ -1073,6 +1078,7 @@ impl Config {
                 config.permissions(vendor),
                 &config.codex,
                 &config.claude,
+                &config.pi,
                 config.accounts(vendor),
             )?;
         }
@@ -1342,7 +1348,7 @@ impl Config {
                 "sandbox=read_only max_sandbox={}",
                 self.agy.max_sandbox().config_name()
             ),
-            Vendor::Pi => "tools=read,grep,find,ls".to_owned(),
+            Vendor::Pi => format!("tools=read,grep,find,ls {}", self.pi.describe()),
             Vendor::Opencode => "tools=read,grep,glob".to_owned(),
         };
         let isolation = match vendor {

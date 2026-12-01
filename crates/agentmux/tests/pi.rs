@@ -241,6 +241,86 @@ fn steers_race_the_settlement() -> Result<()> {
     Ok(())
 }
 
+/// With extensions loaded, pi's user messages are not all steers: an extension queues one of its
+/// own ahead of the caller's steer, and rewrites the steer, which pi delivers as the queue named
+/// it.
+/// Only the user message that is the steer's queued text takes it, once pi answered it `queued`; a
+/// steer an extension consumed is rejected, though a message of the extension's reached the model
+/// while pi had not answered it; and an extension's dialog is answered declined.
+#[gtest]
+fn an_extensions_messages_are_not_taken_for_steers() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let mailbox = Mailbox::new(dir.path().join("steer"));
+    let ids = ["steer me", "consume me"]
+        .map(|text| mailbox.submit(text))
+        .into_iter()
+        .collect::<std::io::Result<Vec<_>>>()
+        .or_fail()?;
+    let user = |text: &str| {
+        json!({
+            "type": "message_start",
+            "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+        })
+    };
+    let queue =
+        |steering: &[&str]| json!({"type": "queue_update", "steering": steering, "followUp": []});
+    // The turn settles once pi has both had the dialog answered and consumed the second steer.
+    let mut pending = 2;
+    let mut settle = move |mut replies: Vec<Value>| {
+        pending -= 1;
+        if pending == 0 {
+            replies.push(json!({"type": "agent_settled", "aborted": false}));
+        }
+        replies
+    };
+    let script = set_up_then("high", move |command| match command["type"].as_str() {
+        Some("steer") if command["message"] == "steer me" => vec![
+            queue(&["note from an extension", "rewritten: steer me"]),
+            answer(command, &json!({"disposition": "queued"})),
+            json!({"type": "extension_ui_request", "id": "d1", "method": "confirm", "title": "Guard"}),
+        ],
+        // An input hook queues a message of its own, which pi delivers before it answers that
+        // it consumed the steer.
+        Some("steer") => settle(vec![
+            queue(&["from the input hook"]),
+            user("from the input hook"),
+            answer(command, &json!({"disposition": "handled"})),
+        ]),
+        Some("extension_ui_response") => settle(vec![
+            queue(&["rewritten: steer me"]),
+            user("note from an extension"),
+            queue(&[]),
+            user("rewritten: steer me"),
+        ]),
+        _ => Vec::new(),
+    });
+
+    let driven = run(&plan, script)?;
+
+    expect_that!(driven.outcome, eq(&DriverOutcome::TurnEnded));
+    expect_that!(
+        replies(&mailbox, &ids)?,
+        elements_are![
+            eq(&SteerReply::Accepted),
+            matches_pattern!(SteerReply::Rejected {
+                reason: contains_substring("extension")
+            })
+        ]
+    );
+    expect_that!(
+        driven.captured("agentmux.steer"),
+        elements_are![eq(&json!({"type": "agentmux.steer", "text": "steer me"}))]
+    );
+    expect_that!(
+        driven.commands,
+        contains(eq(
+            &json!({"type": "extension_ui_response", "id": "d1", "cancelled": true})
+        ))
+    );
+    Ok(())
+}
+
 /// A cancellation seen before the question is sent stops the setup: no prompt reaches pi, and the
 /// turn ends cancelled.
 #[gtest]
@@ -327,6 +407,100 @@ fn a_refused_prompt_fails_with_pis_reason() -> Result<()> {
             "No API key found for ollama"
         )))
     );
+    Ok(())
+}
+
+/// An extension's message pi took before a steer was sent leaves that steer's fate certain: one
+/// pi queued and never took before the turn settled is rejected, not unconfirmed.
+#[gtest]
+fn an_earlier_extension_message_leaves_a_later_steer_rejected() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let mailbox = Mailbox::new(dir.path().join("steer"));
+    let mut set_up = set_up_then("medium", |command| {
+        if command["type"] != "steer" {
+            return Vec::new();
+        }
+        vec![
+            json!({"type": "queue_update", "steering": [command["message"]], "followUp": []}),
+            answer(command, &json!({"disposition": "queued"})),
+            json!({"type": "agent_settled", "aborted": false}),
+        ]
+    });
+    let script: Script = Box::new(move |command| {
+        let mut replies = set_up(command);
+        if command["type"] == "prompt" {
+            replies.push(json!({
+                "type": "message_start",
+                "message": {"role": "user", "content": "note from an extension"},
+            }));
+        }
+        replies
+    });
+    let ids = [mailbox.submit("too late").or_fail()?];
+
+    let driven = run(&plan(dir.path())?, script)?;
+
+    expect_that!(driven.outcome, eq(&DriverOutcome::TurnEnded));
+    expect_that!(
+        replies(&mailbox, &ids)?,
+        elements_are![matches_pattern!(SteerReply::Rejected { .. })]
+    );
+    Ok(())
+}
+
+/// What an extension does before pi started the question's run fails the turn at once, saying
+/// why: a dialog it opens while pi starts, which pi cannot take an answer to yet, and a run it
+/// starts itself, whose end would read as the answer's and stays out of the capture.
+#[gtest]
+fn an_extension_acting_before_the_question_fails_the_turn() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let cases: [(Value, &str); 2] = [
+        (
+            json!({"type": "extension_ui_request", "id": "d1", "method": "confirm", "title": "Trust?"}),
+            "dialog while pi was starting",
+        ),
+        (json!({"type": "agent_start"}), "a run of its own"),
+    ];
+    for (early, why) in cases {
+        let mut set_up = set_up_then("medium", |_| Vec::new());
+        let script: Script = Box::new(move |command| {
+            let mut replies = set_up(command);
+            if command["type"] == "get_state" {
+                replies.insert(0, early.clone());
+            }
+            replies
+        });
+
+        let driven = run(&plan(dir.path())?, script)?;
+
+        expect_that!(
+            driven.outcome,
+            matches_pattern!(DriverOutcome::Failed(contains_substring(why)))
+        );
+        expect_that!(driven.command_types(), not(contains(eq("prompt"))));
+    }
+
+    // A question that runs an extension's command: the command starts and settles a run of its
+    // own before pi answers that it handled the question.
+    let mut set_up = set_up_then("medium", |_| Vec::new());
+    let script: Script = Box::new(move |command| match command["type"].as_str() {
+        Some("prompt") => vec![
+            json!({"type": "agent_start"}),
+            json!({"type": "agent_settled", "aborted": false}),
+            answer(command, &json!({"disposition": "handled"})),
+        ],
+        _ => set_up(command),
+    });
+
+    let driven = run(&plan(dir.path())?, script)?;
+
+    expect_that!(
+        driven.outcome,
+        matches_pattern!(DriverOutcome::Failed(contains_substring(
+            "a run of its own"
+        )))
+    );
+    expect_that!(driven.captured("agent_settled"), is_empty());
     Ok(())
 }
 

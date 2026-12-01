@@ -16,6 +16,9 @@
 //! - **A failed provider call does not fail the stream.**
 //!   It is an assistant message with `stopReason: "error"` and an `errorMessage`, which pi retries
 //!   on its own, saying so in `auto_retry_start`.
+//! - **Not every user message after the question is a steer.**
+//!   An extension can queue one of its own, which the driver does not follow with an
+//!   `agentmux.steer`; it reads as an extension's injection, as does a `custom` message.
 //! - **What pi spent is reported per model call**, in each assistant `message_end`, and also by a
 //!   compaction and by a cache refresh, which the turn's spend counts too.
 
@@ -69,6 +72,15 @@ enum Event {
         result: Value,
         #[serde(default)]
         is_error: bool,
+    },
+    /// An extension asking the user something, which the driver answered declined, or telling them
+    /// something, which needs no answer.
+    ExtensionUiRequest {
+        method: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        message: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     AutoRetryStart {
@@ -206,6 +218,9 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
     let mut last_answer: Option<LastAnswer> = None;
     // The text of the assistant message under way, until pi completes it.
     let mut streaming: Option<String> = None;
+    // How many user messages pi started, the question first, and whether the one under way is one
+    // no steer claimed.
+    let (mut user_messages, mut unclaimed) = (0_usize, false);
 
     for line in complete_lines(events) {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
@@ -219,18 +234,20 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
         };
         match event {
             Event::Session { id } => session = SessionRef::parse(&id).ok().or(session),
-            Event::Steer { text } => turn.messages.push(Message::steer(text)),
+            Event::Steer { text } => {
+                unclaimed = false;
+                turn.messages.push(Message::steer(text));
+            }
             Event::Warning { message } => turn.messages.push(Message::synthetic(message)),
-            Event::AgentStart {} => {
-                if input == TurnInput::Pending {
-                    input = TurnInput::Open;
+            Event::AgentStart {} if input == TurnInput::Pending => input = TurnInput::Open,
+            Event::MessageStart { message } => match message.role.as_str() {
+                "assistant" => streaming = Some(String::new()),
+                "user" => {
+                    user_messages += 1;
+                    unclaimed = user_messages > 1;
                 }
-            }
-            Event::MessageStart { message } => {
-                if message.role == "assistant" {
-                    streaming = Some(String::new());
-                }
-            }
+                _ => {}
+            },
             Event::MessageUpdate { update } => {
                 if update.kind == "text_delta"
                     && let (Some(text), Some(delta)) = (streaming.as_mut(), update.delta)
@@ -238,22 +255,20 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                     text.push_str(&delta);
                 }
             }
-            Event::MessageEnd { message } => {
-                if message.role == "assistant" {
-                    streaming = None;
-                    fold_answer(&mut turn, &message);
-                    if let Some(reported) = &message.usage {
-                        reported.add_to(&mut usage);
-                    }
-                    last_answer = Some(LastAnswer {
-                        stop_reason: message.stop_reason,
-                        error_message: message.error_message,
-                    });
-                }
+            Event::MessageEnd { message }
+                if message.role == "custom" || (message.role == "user" && unclaimed) =>
+            {
+                unclaimed = false;
+                turn.messages.extend(injected(&message));
+            }
+            Event::MessageEnd { message } if message.role == "assistant" => {
+                streaming = None;
+                last_answer = Some(fold_answer(&mut turn, &mut usage, message));
             }
             event @ (Event::ToolExecutionEnd { .. }
             | Event::AutoRetryStart { .. }
-            | Event::AutoRetryEnd { .. }) => {
+            | Event::AutoRetryEnd { .. }
+            | Event::ExtensionUiRequest { .. }) => {
                 turn.used_tools |= matches!(event, Event::ToolExecutionEnd { .. });
                 turn.messages
                     .extend(note_of(&event).map(Message::synthetic));
@@ -276,7 +291,11 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                 // its end.
                 break;
             }
-            Event::CompactionEnd { .. } | Event::EntryAppended { .. } | Event::Narration {} => {}
+            Event::AgentStart {}
+            | Event::MessageEnd { .. }
+            | Event::CompactionEnd { .. }
+            | Event::EntryAppended { .. }
+            | Event::Narration {} => {}
             Event::Unknown => turn.unrecognised.record(drift_label(&value, "")),
         }
     }
@@ -296,7 +315,15 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
     }
 }
 
-/// The note a failed tool call or one of pi's retries leaves in the turn, if any.
+/// What an extension added to the conversation, a user message no steer claimed or a custom one,
+/// as an injection, unless it is empty.
+fn injected(message: &PiMessage) -> Option<Message> {
+    let text = text_of(&message.content);
+    (!text.trim().is_empty()).then(|| Message::hook_context(text))
+}
+
+/// The note a failed tool call, one of pi's retries or an extension's dialog leaves in the turn, if
+/// any.
 fn note_of(event: &Event) -> Option<String> {
     let reason =
         |text: &Option<String>| text.clone().unwrap_or_else(|| "no reason given".to_owned());
@@ -324,6 +351,21 @@ fn note_of(event: &Event) -> Option<String> {
             "delegate warning: pi gave up retrying: {}",
             reason(final_error)
         )),
+        Event::ExtensionUiRequest {
+            method,
+            title,
+            message,
+        } if matches!(method.as_str(), "select" | "confirm" | "input" | "editor") => {
+            let asked: Vec<&str> = [title, message]
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .collect();
+            Some(format!(
+                "a pi extension opened a `{method}` dialog, which no one is there to answer: {}",
+                asked.join(": ")
+            ))
+        }
         _ => None,
     }
 }
@@ -337,8 +379,12 @@ fn drift_label(value: &Value, suffix: &str) -> String {
     }
 }
 
-/// Keep what a completed assistant message said, and the model that said it.
-fn fold_answer(turn: &mut Turn, message: &PiMessage) {
+/// Keep what a completed assistant message said, the model that said it and what it spent, and
+/// return how it ended.
+fn fold_answer(turn: &mut Turn, usage: &mut Option<Usage>, message: PiMessage) -> LastAnswer {
+    if let Some(reported) = &message.usage {
+        reported.add_to(usage);
+    }
     if turn.resolved_model.is_none()
         && let (Some(provider), Some(model)) = (&message.provider, &message.model)
     {
@@ -347,6 +393,10 @@ fn fold_answer(turn: &mut Turn, message: &PiMessage) {
     let text = text_of(&message.content);
     if !text.trim().is_empty() {
         turn.messages.push(Message::delegate(Role::Assistant, text));
+    }
+    LastAnswer {
+        stop_reason: message.stop_reason,
+        error_message: message.error_message,
     }
 }
 

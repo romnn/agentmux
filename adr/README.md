@@ -102,6 +102,8 @@ A new decision gets a record with the next number.
   user's own login, which its home takes before each turn.
 - [0050](0050-agy-turns-take-no-steer.md): An agy turn takes no steer, because agy runs a line
   written mid-turn as a turn of its own.
+- [0051](0051-pi-loads-the-users-extensions.md): A pi delegate loads the user's extensions unless the
+  owner or the caller says not to.
 
 ## Run lifecycle and transcripts
 

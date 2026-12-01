@@ -568,13 +568,20 @@ allowed_permission_modes = ["plan", "default", "acceptEdits", "dontAsk", "auto"]
 
 [agy.limits]
 max_sandbox = "danger_full_access"  # unset: "workspace_write", as for Codex
+
+[pi.defaults]
+enable_extensions = false    # unset: load pi's extensions wherever the limits allow
+
+[pi.limits]
+allow_extensions = true
 ```
 
 Callers choose within those limits: `ignore_user_config`, `sandbox` and `network_access` for
 Codex, `ignore_user_config`, `permission_mode`, `tools`, `allowed_tools` and `disallowed_tools`
-for Claude, and `ignore_user_config` and `sandbox` for agy, as MCP parameters on `start` and `ask`
-or as `--ignore-user-config`, `--sandbox`, `--network-access`, `--permission-mode`, `--tools`,
-`--allowed-tools` and `--disallowed-tools`. A request beyond a limit is refused before anything is
+for Claude, `ignore_user_config` and `sandbox` for agy, and `enable_extensions` for pi, as MCP
+parameters on `start` and `ask` or as `--ignore-user-config`, `--sandbox`, `--network-access`,
+`--permission-mode`, `--tools`, `--allowed-tools`, `--disallowed-tools` and
+`--enable-extensions`. A request beyond a limit is refused before anything is
 launched, naming the limit and the file, and never lowered to fit:
 
 ```text
@@ -761,12 +768,19 @@ names: `--model` is `provider/id`, exactly as one of the models `pi --list-model
 - **It always loads your configuration.** No flag of pi's skips its `settings.json` or the system
   prompt files of its configuration directory, so a pi consultation runs with your login, models,
   settings, skills, prompt templates and context files, and `ignore_user_config: true` is refused.
-  Every launch passes `--no-extensions`, so no extension, MCP server or pi's own built-in ones run,
-  and `--offline`, so pi installs nothing and refreshes no model catalog. `PI_CODING_AGENT_DIR`
-  is forwarded, so a relocated configuration is found.
-- **It only reads.** Its tools are `read`, `grep`, `find` and `ls`: it runs no command and writes
-  no file, and takes none of the `sandbox`, `network_access`, `permission_mode` or tool-list
-  options.
+  Every launch passes `--offline`, so pi installs nothing and refreshes no model catalog.
+  `PI_CODING_AGENT_DIR` is forwarded, so a relocated configuration is found.
+- **It loads your extensions**, so a guard you run as one sees the delegate's tool calls, unless
+  `enable_extensions` is `false`, from the caller or `[pi.defaults]`, or `[pi.limits]
+  allow_extensions = false` rules them out; without them, every launch passes `--no-extensions`.
+  With them, `--no-mcp` keeps pi's MCP servers out. An extension runs as your own code and can do
+  anything you can, whatever tools the delegate is offered. A dialog it opens is declined, since no
+  one is there to answer, and noted in the transcript; a message it adds to the conversation is
+  shown as injected text, never as a steer. One that opens a dialog while pi starts, or starts a
+  model run of its own before the question, fails the turn, saying so.
+- **Its tools only read.** They are `read`, `grep`, `find` and `ls`, which an extension cannot add
+  to, though it can change what one of them does: pi itself runs no command and writes no file,
+  and takes none of the `sandbox`, `network_access`, `permission_mode` or tool-list options.
 - **There are no pi accounts.** pi runs as your own login; an `[accounts.pi.<alias>]` table is
   refused, and `quota` reports pi as unavailable, because pi reports no usage window.
 - **A turn can be steered** until it settles; agentmux drives every pi turn over `pi --mode rpc`,

@@ -82,6 +82,10 @@ every follow-up that ended for the session it continued.
 `agentmux.steer` records a steer pi took, and `agentmux.warning` what the turn ran with that was
 not asked for.
 
+That command's `--no-extensions`, and the steer rule below, which counts on it, are superseded by
+[0051](0051-pi-loads-the-users-extensions.md): a delegate loads the user's extensions unless told
+not to, and a steer is taken by the text pi queued it as.
+
 **Steers are sent one at a time, and the driver is the only source of pi's queue.**
 Steering opens at `agent_start`, and the next steer is sent once the one before it was answered.
 With extensions off, every `user` message pi starts after the question is the oldest steer still
