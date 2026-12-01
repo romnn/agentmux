@@ -113,8 +113,9 @@ must render byte for byte alike; the mode is in the delegate record and in what 
 - On macOS neither sandboxed mode confines writes to `/tmp` and `$TMPDIR`, so a `read_only` command
   can leave files there; the probes' writes to a working directory under the home, its `.git` and
   a directory beside it failed, and a working directory inside a temporary directory was not
-  probed. This is a known limit: denying commands instead would end a reviewer's turn on its first
-  `git diff`, which [0044](0044-agy-reviewers-run-commands-read-only.md) fixed.
+  probed. This is a known limit: denying commands instead would refuse a reviewer its every
+  `git diff`, which [0044](0044-agy-reviewers-run-commands-read-only.md) fixed;
+  [0053](0053-agy-ask-rules-carried-as-deny-rules.md) records which refusals end the turn.
 - `danger_full_access` lets a command write anywhere the user can, agentmux's state directory and
   agy's shared isolated home included.
 - `an_agy_delegate_that_may_build_writes_only_its_working_directory` and

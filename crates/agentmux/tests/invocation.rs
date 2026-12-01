@@ -1965,8 +1965,8 @@ impl AgyMachine {
 }
 
 /// The settings every agy launch pins, whatever the user's own say, followed by the user's own
-/// rules when the launch carries them over, all of them as deny rules.
-fn pinned_agy_settings(user_rules: &[String]) -> serde_json::Value {
+/// deny rules and ask rules when the launch carries them over.
+fn pinned_agy_settings(user_deny: &[String], user_ask: &[String]) -> serde_json::Value {
     let mut deny: Vec<String> = [
         "mcp(*)",
         "execute_url(*)",
@@ -1976,11 +1976,11 @@ fn pinned_agy_settings(user_rules: &[String]) -> serde_json::Value {
     .into_iter()
     .map(str::to_owned)
     .collect();
-    deny.extend_from_slice(user_rules);
+    deny.extend_from_slice(user_deny);
     serde_json::json!({
         "agentMode": "",
         "toolPermission": "proceed-in-sandbox",
-        "permissions": {"allow": ["read_file(*)"], "deny": deny, "ask": []},
+        "permissions": {"allow": ["read_file(*)"], "deny": deny, "ask": user_ask},
         "useG1Credits": false,
     })
 }
@@ -2008,8 +2008,6 @@ const PERMISSIVE_AGY_SETTINGS: &str = r#"{
 /// `--settings` replaces agy's whole `permissions` object, so a rule the launch did not carry
 /// over would be lost: measured, a user's deny rule on a file stopped holding under an overlay
 /// that named only agentmux's own.
-/// An ask rule is carried as a deny rule: measured with agy 1.5.21, a headless call an ask rule
-/// held ended the turn, while the same call refused by a deny rule failed and the turn went on.
 #[gtest]
 fn an_inheriting_agy_launch_keeps_the_users_deny_and_ask_rules_and_nothing_wider() -> Result<()> {
     let machine = AgyMachine::new()?;
@@ -2018,17 +2016,21 @@ fn an_inheriting_agy_launch_keeps_the_users_deny_and_ask_rules_and_nothing_wider
     let workspace = agy_workspace(&machine).display().to_string();
 
     // Relative paths are made absolute, which agy's sandbox needs, and one leaving the workspace,
-    // which matches nothing there, is dropped; the ask rules follow the deny rules as deny rules.
+    // which matches nothing there, is dropped.
     assert_that!(
         agy_settings(invocation.args())?,
-        eq(&pinned_agy_settings(&[
-            "read_file(/work/project/barred.txt)".to_owned(),
-            format!("write_file({workspace}/secrets/)"),
-            format!("write_file({workspace}/keys/)"),
-            "read_url(*)".to_owned(),
-            format!("write_file({workspace}/target/)"),
-            "read_file(file:///etc/hosts)".to_owned(),
-        ]))
+        eq(&pinned_agy_settings(
+            &[
+                "read_file(/work/project/barred.txt)".to_owned(),
+                format!("write_file({workspace}/secrets/)"),
+                format!("write_file({workspace}/keys/)"),
+            ],
+            &[
+                "read_url(*)".to_owned(),
+                format!("write_file({workspace}/target/)"),
+                "read_file(file:///etc/hosts)".to_owned(),
+            ]
+        ))
     );
     // It runs in the user's own home.
     assert_that!(
@@ -2111,15 +2113,64 @@ fn an_agy_delegate_that_may_build_writes_only_its_working_directory() -> Result<
                     // workspace matches nothing there, so it is dropped.
                     format!("write_file({workspace}/secrets/)"),
                     format!("write_file({workspace}/keys/)"),
-                    // The user's ask rules, which nobody could answer
+                ],
+                "ask": [
                     "read_url(*)",
                     format!("write_file({workspace}/target/)"),
                     "read_file(file:///etc/hosts)",
                 ],
-                "ask": [],
             },
             "useG1Credits": false,
         }))
+    );
+    Ok(())
+}
+
+/// An agy delegate given full access is refused, rather than asked about, a native write or a
+/// command one of the user's ask rules holds, and keeps their other ask rules as asks.
+///
+/// Measured with agy 1.5.21: headless, a call an ask rule held ended the turn, while the same
+/// write or command refused by a deny rule failed and the turn went on.
+/// A `read_file` deny would also refuse agy's own writes to the path, so it stays an ask; in the
+/// sandboxed modes every ask stays one, since the sandbox mounts a denied path read-only.
+#[gtest]
+fn an_agy_delegate_with_full_access_is_refused_what_the_user_asks_about() -> Result<()> {
+    let machine = AgyMachine::new()?;
+    let ask = [
+        "write_file(target/)",
+        "command(git push)",
+        "read_file(notes/)",
+        "read_url(*)",
+    ];
+    machine.user_settings(&serde_json::json!({"permissions": {"ask": ask}}).to_string())?;
+    let workspace = agy_workspace(&machine).display().to_string();
+    let invocation = machine
+        .launch_with(
+            Isolation::Inherit,
+            SandboxMode::DangerFullAccess,
+            None,
+            &agy_workspace(&machine),
+        )?
+        .or_fail()?;
+
+    let settings = agy_settings(invocation.args())?;
+    assert_that!(
+        settings["permissions"]["deny"],
+        eq(&serde_json::json!([
+            "mcp(*)",
+            "execute_url(*)",
+            "download_url(*)",
+            format!("write_file({workspace}/.git/)"),
+            format!("write_file({workspace}/target/)"),
+            "command(git push)",
+        ]))
+    );
+    assert_that!(
+        settings["permissions"]["ask"],
+        eq(&serde_json::json!([
+            format!("read_file({workspace}/notes/)"),
+            "read_url(*)"
+        ]))
     );
     Ok(())
 }
@@ -2195,7 +2246,7 @@ fn an_agy_settings_file_is_read_as_agy_reads_it() -> Result<()> {
     let invocation = machine.launch(Isolation::Inherit)?.or_fail()?;
     assert_that!(
         agy_settings(invocation.args())?,
-        eq(&pinned_agy_settings(&["command(git push)".to_owned()]))
+        eq(&pinned_agy_settings(&["command(git push)".to_owned()], &[]))
     );
 
     machine.user_settings(r#"{"permissions": {"deny": "command(*)"}}"#)?;

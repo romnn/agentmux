@@ -739,9 +739,12 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
 
   `--settings` replaces your whole `permissions` table, so a delegate in your own home carries over
   the `deny` and `ask` rules of your `~/.gemini/antigravity-cli/settings.json`, and not its `allow`
-  rules; a file there that cannot be parsed refuses the launch. Your `ask` rules are carried as
-  `deny` rules, since a consultation has nobody to ask: agy ends the turn on a call it would have
-  to ask about, while a call a `deny` rule refuses fails and the delegate goes on without it. agy takes none of the
+  rules; a file there that cannot be parsed refuses the launch. Under `danger_full_access`, your
+  `ask` rules for `write_file` and `command` are carried as `deny` rules, since a consultation has
+  nobody to ask: agy ends the turn on a call it would have to ask about, while a call a `deny` rule
+  refuses fails and the delegate goes on without it. Elsewhere a `deny` rule would refuse more,
+  since agy's terminal sandbox mounts a denied path read-only, so a call your other `ask` rules
+  hold still ends the turn. agy takes none of the
   `network_access`, `permission_mode` or tool-list options.
 - **One login, so at most one account.** agy keeps its login in the operating system's keyring
   on Linux and in its home on macOS, and reads no directory or credential an account could
