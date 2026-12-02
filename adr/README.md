@@ -121,6 +121,8 @@ A new decision gets a record with the next number.
   delegate leaves, and waits return only then.
 - [0027](0027-automatic-resume-after-overload.md): A turn that fails because the model is
   overloaded is resumed by its own supervisor.
+- [0054](0054-pi-and-opencode-turns-resume-after-an-overload.md): pi and opencode turns are resumed
+  after an overload, as Claude and Codex turns are.
 - [0028](0028-labels-belong-to-turns.md): A label belongs to the turn it was given for, and later
   turns inherit it.
 - [0029](0029-continue-in-a-fresh-session.md): A session that cannot go on is continued by a new

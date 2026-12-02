@@ -14,7 +14,8 @@ use std::sync::Arc;
 
 use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{
-    AccountChoice, Billing, Delegate, Effort, Invocation, ModelId, Permissions,
+    AccountChoice, Billing, Delegate, Effort, Invocation, ModelId, PermissionOptions, Permissions,
+    Vendor,
 };
 use agentmux::launch::{LaunchInput, LaunchSpec, Launcher as _};
 use agentmux::run::{AutoResume, Retention, RunId, RunStatus, RunStore, StartRequest};
@@ -194,6 +195,52 @@ fn an_overloaded_turn_is_scheduled_for_an_automatic_resume() -> Result<()> {
             .join("auto-resume.json")
             .exists(),
         eq(true)
+    );
+    Ok(())
+}
+
+/// pi and opencode give up on an overloaded provider within two minutes of their own retries, so a
+/// pi turn that said something, then found its provider still overloaded after them, is resumed as
+/// a Codex one is.
+#[gtest]
+fn an_overloaded_pi_turn_is_scheduled_for_an_automatic_resume() -> Result<()> {
+    let overloaded = indoc::indoc! {r#"
+        {"type":"agent_start"}
+        {"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Reading the diff."}],"stopReason":"toolUse"}}
+        {"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}}
+        {"type":"session","id":"0198f0a0-0000-7000-8000-000000000001"}
+        {"type":"agent_settled","aborted":false}
+    "#};
+    let mut harness = supervised([Script::completed(overloaded)])?;
+    harness.store = harness.store.with_driver("/opt/agentmux/bin/agentmux");
+    let pi = StartRequest {
+        delegate: Delegate::from_parts(
+            Vendor::Pi,
+            "anthropic/claude-opus-5",
+            None,
+            None,
+            PermissionOptions::default(),
+        )
+        .or_fail()?,
+        ..request()?
+    };
+
+    let (_, status) = harness.failed_consultation_of(&pi)?;
+
+    assert_that!(
+        status.outcome,
+        matches_pattern!(Outcome::Failed {
+            kind: eq(&FailureKind::Overloaded),
+            detail: anything(),
+        })
+    );
+    assert_that!(
+        status.auto_resume,
+        some(matches_pattern!(AutoResume::Scheduled {
+            turn: eq(&2),
+            reason: eq(&ResumeReason::Overloaded),
+            ..
+        }))
     );
     Ok(())
 }

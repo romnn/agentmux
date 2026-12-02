@@ -6,6 +6,8 @@
   `model unavailable`,** as it does for the other vendors, rather than as `launch failed`.
 - **A running pi or opencode turn's spend shows as "at least" until the turn ends,** as an agy
   turn's does, rather than as its final figure.
+- **A pi or opencode turn that fails because its provider stayed overloaded is resumed
+  automatically,** as Claude and Codex turns are, once the CLI's own short retries give up.
 - **Under `danger_full_access`, an agy write or command that one of your `ask` rules holds is
   refused without ending the turn,** since a consultation has nobody to ask: those rules reach
   agy's `--settings` as `deny` rules.
