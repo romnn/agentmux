@@ -123,6 +123,8 @@ A new decision gets a record with the next number.
   overloaded is resumed by its own supervisor.
 - [0054](0054-pi-turns-resume-after-an-overload.md): A pi turn is resumed after an overload, as
   Claude and Codex turns are.
+- [0056](0056-opencode-turns-resume-after-an-overload.md): An opencode turn resumes after an
+  overload.
 - [0028](0028-labels-belong-to-turns.md): A label belongs to the turn it was given for, and later
   turns inherit it.
 - [0029](0029-continue-in-a-fresh-session.md): A session that cannot go on is continued by a new
