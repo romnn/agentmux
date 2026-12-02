@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.5.0
+
 - **pi and agy can run on a dedicated configuration directory.** pi also supports
   `ignore_user_config: true` for an isolated profile.
 - **A Claude or Codex turn cancelled or failed mid-reply keeps the part of the reply it had
