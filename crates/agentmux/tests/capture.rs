@@ -1880,29 +1880,72 @@ fn a_streaming_claude_reply_is_handed_on_until_its_message_arrives() -> Result<(
     Ok(())
 }
 
-/// A subagent's streamed reply is not the delegate's, and a stream event or delta type the Claude
-/// parser does not name is counted as drift.
+/// A subagent's streamed reply is not the delegate's, the stream events and delta types the
+/// Messages API documents are named, and one the Claude parser does not name is counted as drift.
 #[gtest]
 fn a_claude_subagents_stream_is_skipped_and_an_unnamed_stream_event_counted() {
     let stream = indoc::indoc! {r#"
         {"type":"stream_event","event":{"type":"message_start","message":{}},"parent_tool_use_id":null}
         {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Mine"}},"parent_tool_use_id":null}
         {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" and the subagent's"}},"parent_tool_use_id":"toolu_1"}
-        {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"citations_delta"}},"parent_tool_use_id":null}
+        {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"citations_delta","citation":{}}},"parent_tool_use_id":null}
         {"type":"stream_event","event":{"type":"ping"},"parent_tool_use_id":null}
+        {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"future_delta"}},"parent_tool_use_id":null}
+        {"type":"stream_event","event":{"type":"future_event"},"parent_tool_use_id":null}
     "#};
     let Fold {
         turn, unfinished, ..
     } = stream::fold(Vendor::Claude, 0, "q", stream);
 
     assert_that!(unfinished.as_deref(), some(eq("Mine")));
+    // Only the two names no API documents are drift.
+    let drift = turn.unrecognised.summary().unwrap_or_default();
     assert_that!(
-        turn.unrecognised.summary(),
-        some(all![
-            contains_substring("stream_event.content_block_delta.citations_delta"),
-            contains_substring("stream_event.ping"),
-        ])
+        drift,
+        all![
+            contains_substring("stream_event.content_block_delta.future_delta"),
+            contains_substring("stream_event.future_event"),
+            not(contains_substring("citations_delta")),
+            not(contains_substring("ping")),
+        ]
     );
+}
+
+/// The `assistant` message the CLI writes itself to report an API error does not complete the
+/// reply the error cut short, which the failed turn hands on.
+#[gtest]
+fn a_claude_reply_cut_short_by_an_api_error_is_handed_on() {
+    let stream = indoc::indoc! {r#"
+        {"type":"stream_event","event":{"type":"message_start","message":{}},"parent_tool_use_id":null}
+        {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Half a reply"}},"parent_tool_use_id":null}
+        {"type":"assistant","message":{"id":"502c682c-9c42-4595-b1b6-b100a6efbb76","model":"<synthetic>","role":"assistant","type":"message","content":[{"type":"text","text":"API Error: Connection closed."}]},"parent_tool_use_id":null,"error":"unknown","is_api_error_message":true}
+        {"type":"result","subtype":"success","is_error":true,"result":"API Error: Connection closed."}
+    "#};
+    let Fold {
+        turn, unfinished, ..
+    } = stream::fold(Vendor::Claude, 0, "q", stream);
+
+    assert_that!(turn.outcome, matches_pattern!(Outcome::Failed { .. }));
+    assert_that!(unfinished.as_deref(), some(eq("Half a reply")));
+}
+
+/// What a hook's continuation streams is not the answer, and stays out of what is handed on even
+/// after the `result` that ends the reopened CLI turn of a turn reading stream-json input.
+#[gtest]
+fn a_hook_continuations_streamed_text_is_never_handed_on() {
+    let stream = indoc::indoc! {r#"
+        {"type":"assistant","message":{"content":[{"type":"text","text":"THE ANSWER"}]},"parent_tool_use_id":null}
+        {"type":"user","message":{"content":[{"type":"text","text":"Stop hook feedback: keep going"}]},"parent_tool_use_id":null}
+        {"type":"stream_event","event":{"type":"message_start","message":{}},"parent_tool_use_id":null}
+        {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"A continuation"}},"parent_tool_use_id":null}
+        {"type":"result","subtype":"success","is_error":false,"result":""}
+    "#};
+    let Fold {
+        turn, unfinished, ..
+    } = agentmux::vendor::claude::fold::fold_stream_input(0, "q", stream, &StreamInput::default());
+
+    assert_that!(turn.was_reopened_by_hook(), eq(true));
+    assert_that!(unfinished, none());
 }
 
 /// The deltas of a Codex reply the driver captured are handed on until its item completes, whether
@@ -1950,6 +1993,27 @@ fn a_streaming_codex_reply_is_handed_on_until_its_item_completes() {
         {"type":"agentmux.question","id":"call_1","asked_at":"2026-11-05T03:06:13Z","questions":[{"title":"Which chart?"}]}
     "#};
     let Fold { unfinished, .. } = stream::fold(Vendor::Codex, 0, "q", asked);
+    assert_that!(unfinished, none());
+}
+
+/// A draft codex retried away without completing its item is not handed on by a turn that then
+/// completed, whose reply arrived whole.
+#[gtest]
+fn a_completed_codex_turn_hands_on_no_draft_it_retried() {
+    let stream = indoc::indoc! {r#"
+        {"type":"thread.started","thread_id":"01a1a800-7700-70b2-846b-0ac1e34ddaa7"}
+        {"type":"turn.started"}
+        {"type":"agentmux.agent_message_delta","item_id":"msg_1","delta":"A first draft"}
+        {"type":"error","message":"Reconnecting... 1/5"}
+        {"type":"item.completed","item":{"id":"msg_2","type":"agent_message","text":"The answer."}}
+        {"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}
+    "#};
+    let Fold {
+        turn, unfinished, ..
+    } = stream::fold(Vendor::Codex, 0, "q", stream);
+
+    assert_that!(turn.outcome, matches_pattern!(Outcome::Completed { .. }));
+    assert_that!(report(&turn), elements_are![eq("The answer.")]);
     assert_that!(unfinished, none());
 }
 

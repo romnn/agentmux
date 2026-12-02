@@ -370,6 +370,8 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                 if !turn.outcome.is_terminal() {
                     complete(&mut turn, &completed);
                 }
+                // A successful retry can leave deltas from an abandoned draft.
+                streaming = None;
                 // See the note in the Claude parser: a terminal event ends the fold so the
                 // rendered transcript can only ever grow at its end.
                 break;

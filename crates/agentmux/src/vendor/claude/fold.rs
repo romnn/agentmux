@@ -116,6 +116,7 @@ enum ApiStreamEvent {
     ContentBlockStop {},
     MessageDelta {},
     MessageStop {},
+    Ping {},
     #[serde(other)]
     Unknown,
 }
@@ -133,6 +134,7 @@ enum ContentDelta {
     ThinkingDelta {},
     SignatureDelta {},
     InputJsonDelta {},
+    CitationsDelta {},
     #[serde(other)]
     Unknown,
 }
@@ -243,6 +245,9 @@ struct MessageEvent {
     /// Non-null marks a message from inside a subagent rather than the main conversation.
     #[serde(default)]
     parent_tool_use_id: Option<String>,
+    /// Marks an `assistant` message the CLI wrote to report an API error.
+    #[serde(default)]
+    is_api_error_message: bool,
     /// Whether a `user` event echoes an input message the CLI took from its stdin, which it does
     /// when it reads its input as stream-json.
     #[serde(default, rename = "isReplay")]
@@ -659,16 +664,14 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
                     // Rendered already, from the question file.
                     Some(EchoedInput::Question) => {}
                     Some(EchoedInput::Steer(id)) => {
-                        let text = content_summary.texts.join("\n\n");
-                        if !text.trim().is_empty() {
-                            turn.messages.push(Message::steer(text));
-                            steers_taken.push(id);
-                        }
+                        fold_steer(&content_summary, id, &mut turn, &mut steers_taken);
                     }
                     None => fold_user_text(content_summary, &mut turn, delegate, &mut reopened),
                 }
             }
-            Event::StreamEvent(event) => fold_partial(event, &value, &mut turn, &mut streaming),
+            Event::StreamEvent(event) => {
+                fold_partial(event, &value, reopened, &mut turn, &mut streaming);
+            }
             Event::ToolProgress {} | Event::CommandLifecycle {} => {}
             Event::RateLimitEvent(event) => fold_rate_limit(&mut turn, event),
             Event::Result(event) => {
@@ -697,77 +700,69 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
         input,
         last_result,
         steers_taken,
-        // What a turn a hook reopened goes on to say is not the answer.
-        unfinished: (!reopened && !streaming.trim().is_empty()).then_some(streaming),
+        unfinished: (!streaming.trim().is_empty()).then_some(streaming),
     }
 }
 
-/// Fold one `stream_event` of the main conversation into `streaming`, the text of the reply under
-/// way; `line` is its line.
-fn fold_partial(event: StreamEvent, line: &Value, turn: &mut Turn, streaming: &mut String) {
+/// Collect streamed reply text and report unknown stream events in the main conversation.
+///
+/// Text from a hook continuation stays out of the reply.
+fn fold_partial(
+    event: StreamEvent,
+    line: &Value,
+    reopened: bool,
+    turn: &mut Turn,
+    streaming: &mut String,
+) {
     if event.parent_tool_use_id.is_some() {
         return;
     }
     match event.event {
         ApiStreamEvent::MessageStart {} => streaming.clear(),
         ApiStreamEvent::ContentBlockDelta { delta } => match delta {
-            ContentDelta::TextDelta { text } => streaming.push_str(&text),
-            ContentDelta::ThinkingDelta {}
+            ContentDelta::TextDelta { text } if !reopened => streaming.push_str(&text),
+            ContentDelta::TextDelta { .. }
+            | ContentDelta::ThinkingDelta {}
             | ContentDelta::SignatureDelta {}
-            | ContentDelta::InputJsonDelta {} => {}
+            | ContentDelta::InputJsonDelta {}
+            | ContentDelta::CitationsDelta {} => {}
             ContentDelta::Unknown => turn.unrecognised.record(stream_drift_label(line)),
         },
         ApiStreamEvent::ContentBlockStart {}
         | ApiStreamEvent::ContentBlockStop {}
         | ApiStreamEvent::MessageDelta {}
-        | ApiStreamEvent::MessageStop {} => {}
+        | ApiStreamEvent::MessageStop {}
+        | ApiStreamEvent::Ping {} => {}
         ApiStreamEvent::Unknown => turn.unrecognised.record(stream_drift_label(line)),
     }
 }
 
-/// Enough of a `stream_event` to name it in the drift count.
-#[derive(Debug, Deserialize)]
-struct StreamEventProbe {
-    event: ApiStreamEventProbe,
-}
-
-/// The API event's `type`, and its delta's when it carries one.
-#[derive(Debug, Deserialize)]
-struct ApiStreamEventProbe {
-    #[serde(rename = "type")]
-    kind: String,
-    #[serde(default)]
-    delta: Option<EventTypeProbe>,
-}
-
-/// What the drift count calls a `stream_event`: its API event's `type`, and its delta's.
+/// Label a `stream_event` by the API event type and, when present, its delta type.
 fn stream_drift_label(line: &Value) -> String {
-    match StreamEventProbe::deserialize(line) {
-        Ok(StreamEventProbe {
-            event:
-                ApiStreamEventProbe {
-                    kind,
-                    delta: Some(EventTypeProbe { kind: delta }),
-                },
-        }) => format!("stream_event.{kind}.{delta}"),
-        Ok(StreamEventProbe {
-            event: ApiStreamEventProbe { kind, delta: None },
-        }) => format!("stream_event.{kind}"),
-        Err(_) => unparsable_drift_label(line),
+    let named = |pointer: &str| line.pointer(pointer).and_then(Value::as_str);
+    let Some(event) = named("/event/type") else {
+        return unparsable_drift_label(line);
+    };
+    match named("/event/delta/type") {
+        Some(delta) => format!("stream_event.{event}.{delta}"),
+        None => format!("stream_event.{event}"),
     }
 }
 
 /// Fold one `assistant` event of the main conversation, which a hook reopened the CLI turn of when
 /// `reopened`, and say what it shows the delegate doing.
 ///
-/// The event completes what `streaming` held of the reply under way, which it empties.
+/// The model's completed block replaces its buffered deltas.
+/// A CLI error diagnostic leaves the interrupted reply buffered.
 fn fold_assistant(
     event: MessageEvent,
     turn: &mut Turn,
     reopened: bool,
     streaming: &mut String,
 ) -> DelegateActivity {
-    streaming.clear();
+    if !event.is_api_error_message {
+        streaming.clear();
+    }
     // The first message that names one is kept: later messages in a turn repeat it, and a
     // subagent's model was skipped with the rest of its conversation.
     if turn.resolved_model.is_none() {
@@ -793,6 +788,15 @@ fn fold_assistant(
         DelegateActivity::CallingATool
     } else {
         DelegateActivity::Finished
+    }
+}
+
+/// Show the echo of steer `id` where Claude took it, unless it carries no text.
+fn fold_steer(content_summary: &ContentSummary, id: Uuid, turn: &mut Turn, taken: &mut Vec<Uuid>) {
+    let text = content_summary.texts.join("\n\n");
+    if !text.trim().is_empty() {
+        turn.messages.push(Message::steer(text));
+        taken.push(id);
     }
 }
 

@@ -25,15 +25,16 @@ because each delta is a line of its own, though Claude batches them.
 
 - Claude is launched with `--include-partial-messages`, in every launch mode.
   Its capture then carries the Messages API's events as `stream_event` lines, which the fold
-  names, and the text deltas since the latest `assistant` event or `message_start` are the reply
-  under way (`vendor::claude::fold`).
-  A subagent's stream is skipped, and so is a reply a hook reopened the turn for, which is not the
-  answer.
+  names, and the text deltas since the model's latest `assistant` event or `message_start` are
+  the reply under way (`vendor::claude::fold`).
+  The `assistant` message the CLI writes itself to report an API error completes nothing, so the
+  reply the error cut short stays under way.
+  The fold skips text from subagents and hook continuations.
 - A Codex turn driven over `codex app-server` no longer opts out of `item/agentMessage/delta`, and
   the driver writes each one as agentmux's own `agentmux.agent_message_delta` record, with its
   item's id (`appserver::translate`).
-  The fold hands on the deltas of the reply whose item the capture has not completed, as a reply
-  or as questions.
+  The fold keeps deltas until their item completes as a reply or questions.
+  A successful turn discards any deltas left by an abandoned draft from an earlier attempt.
   Every other delta stays suppressed: none of them is part of a reply.
 - A Codex turn run with `codex exec` keeps none: `exec --json` writes no deltas.
 
