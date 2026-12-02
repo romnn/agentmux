@@ -321,9 +321,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
         }
     }
 
-    // The spend is the turn's whole figure only once the turn has ended; before that it is what the
-    // turn has spent so far, which may still grow.
-    if input == TurnInput::Closed {
+    if turn.outcome.is_terminal() {
         turn.spend_report = usage.map(|usage| SpendReport {
             usage,
             cost_usd: None,

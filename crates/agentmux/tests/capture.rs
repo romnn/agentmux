@@ -1859,29 +1859,24 @@ fn a_model_the_driver_found_unavailable_fails_the_turn_as_such() {
 /// grow, and only its end makes that figure the turn's whole spend.
 #[gtest]
 fn a_running_pi_or_opencode_turn_reports_its_spend_as_running() {
-    let pi = indoc::indoc! {r#"
-        {"type":"agent_start"}
-        {"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"A"}],"stopReason":"stop","usage":{"input":10,"output":2}}}
-        {"type":"agent_settled","aborted":false}
-    "#};
-    let opencode = indoc::indoc! {r#"
-        {"type":"session.execution.started","data":{"sessionID":"s"}}
-        {"type":"agentmux.question.taken"}
-        {"type":"session.step.ended","data":{"sessionID":"s","tokens":{"input":10,"output":2,"reasoning":0,"cache":{"read":0,"write":0}}}}
-        {"type":"session.execution.succeeded","data":{"sessionID":"s"}}
-        {"type":"agentmux.turn.ended"}
-    "#};
-    for (vendor, stream, end) in [(Vendor::Pi, pi, 1), (Vendor::Opencode, opencode, 2)] {
-        // Every line but the end's, each complete, as the fold reads only complete lines.
-        let lines: Vec<&str> = stream.lines().collect();
-        let running: String = lines
-            .get(..lines.len() - end)
-            .unwrap_or_default()
-            .iter()
-            .flat_map(|line| [*line, "\n"])
-            .collect();
-
-        let Fold { turn, .. } = stream::fold(vendor, 0, "q", &running);
+    let pi = (
+        indoc::indoc! {r#"
+            {"type":"agent_start"}
+            {"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"A"}],"stopReason":"stop","usage":{"input":10,"output":2}}}
+        "#},
+        "{\"type\":\"agent_settled\",\"aborted\":false}\n",
+    );
+    let opencode = (
+        indoc::indoc! {r#"
+            {"type":"session.execution.started","data":{"sessionID":"s"}}
+            {"type":"agentmux.question.taken"}
+            {"type":"session.step.ended","data":{"sessionID":"s","tokens":{"input":10,"output":2,"reasoning":0,"cache":{"read":0,"write":0}}}}
+            {"type":"session.execution.succeeded","data":{"sessionID":"s"}}
+        "#},
+        "{\"type\":\"agentmux.turn.ended\"}\n",
+    );
+    for (vendor, (running, end)) in [(Vendor::Pi, pi), (Vendor::Opencode, opencode)] {
+        let Fold { turn, .. } = stream::fold(vendor, 0, "q", running);
         expect_that!(turn.spend_report, none(), "{vendor:?}");
         expect_that!(
             turn.running_usage.and_then(|usage| usage.output_tokens),
@@ -1889,7 +1884,7 @@ fn a_running_pi_or_opencode_turn_reports_its_spend_as_running() {
             "{vendor:?}"
         );
 
-        let Fold { turn, .. } = stream::fold(vendor, 0, "q", stream);
+        let Fold { turn, .. } = stream::fold(vendor, 0, "q", &format!("{running}{end}"));
         expect_that!(turn.running_usage, none(), "{vendor:?}");
         expect_that!(
             turn.spend_report
