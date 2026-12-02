@@ -765,7 +765,7 @@ fn a_session_may_read_the_directories_its_plan_names() -> Result<()> {
         create.body["permissions"].as_array().or_fail()?,
         contains(eq(&json!({
             "action": "external_directory",
-            "resource": "/state/runs/old/*",
+            "resource": Path::new("/state/runs/old").join("*"),
             "effect": "allow",
         })))
     );

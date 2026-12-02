@@ -9,7 +9,7 @@ use crate::launch::Launched;
 use super::RunStore;
 use super::error::RunError;
 use super::id::RunId;
-use super::records::{LaunchRecord, read_json};
+use super::records::{LaunchRecord, Meta, read_json};
 
 /// Where one turn's files live, and what agentmux knows about its child.
 ///
@@ -169,6 +169,25 @@ impl RunStore {
 
     pub(super) fn transcript_path(&self, run_id: &RunId) -> PathBuf {
         self.run_dir(run_id).join("transcript.md")
+    }
+
+    /// The directory that holds only the copy of a consultation's transcript its successors read,
+    /// so granting it reads to a successor grants nothing else of the consultation's.
+    ///
+    /// Resolved, once it exists, as a delegate's CLI resolves the paths it checks: a `..` or a
+    /// symlink in the state directory's path would otherwise name it another way.
+    pub(super) fn successor_dir(&self, run_id: &RunId) -> PathBuf {
+        let dir = self.run_dir(run_id).join("successor");
+        std::fs::canonicalize(&dir).unwrap_or(dir)
+    }
+
+    /// The directories a turn of `meta`'s consultation reads besides its working directory: the
+    /// copy of the transcript of the consultation it continues, which its first question names.
+    pub(super) fn read_dirs(&self, meta: &Meta) -> Vec<PathBuf> {
+        meta.continues
+            .iter()
+            .map(|id| self.successor_dir(id))
+            .collect()
     }
 
     pub(super) fn continued_by_path(&self, run_id: &RunId) -> PathBuf {

@@ -1058,8 +1058,7 @@ impl RunStore {
         // Asked of the consultation's vendor, as its supervisor asks when it picks the file.
         write_question(turn, index, meta.delegate.vendor(), question)?;
 
-        // The consultation this one continues holds the transcript its first question points at.
-        let read_dirs: Vec<PathBuf> = meta.continues.iter().map(|id| self.run_dir(id)).collect();
+        let read_dirs = self.read_dirs(meta);
         let plan = TurnPlan {
             question_path: &turn.question(),
             last_message_path: &turn.last_message(),

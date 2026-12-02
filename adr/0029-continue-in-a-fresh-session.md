@@ -37,10 +37,13 @@ working directory may hold its uncommitted work, and ends with the caller's ques
 carrying on.
 
 The transcript is pointed at, not copied into the question: a long review's transcript can be
-larger than a prompt should be, and the delegate reads what it needs. A Claude delegate reads only
-its working directory unless granted more, so every turn of a consultation that continues another
-is launched with `--add-dir` for the old consultation's directory, as agy is with a read rule and
-opencode's session with an `external_directory` rule; Codex's sandboxes and pi read anywhere.
+larger than a prompt should be, and the delegate reads what it needs. It points at a copy of the
+published transcript in the old consultation's `successor/` directory, which holds nothing else, so
+a grant of that directory reads none of the rest, such as an opencode delegate's private database.
+A Claude delegate reads only its working directory unless granted more, so every turn of a
+consultation that continues another is launched with `--add-dir` for that directory, as agy is with
+a read rule and opencode's session with an `external_directory` rule; Codex's sandboxes and pi read
+anywhere. The directory is named by its resolved path, as the CLIs resolve the paths they check.
 
 The new consultation's `meta.json` records `continues`, which its transcript header shows, and the
 old one's `continued-by.json` names the newest consultation that continued it. `status` reports

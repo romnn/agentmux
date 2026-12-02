@@ -80,11 +80,22 @@ impl RunStore {
         if let Some(asked_for) = &meta.rewritten_from {
             delegate.model.clone_from(asked_for);
         }
+        // A copy of the transcript as it stands, in a directory of its own: the successor may read
+        // it, but not the rest of the consultation's directory, such as an opencode database.
+        let successor = self.successor_dir(run_id);
+        std::fs::create_dir_all(&successor)
+            .map_err(RunError::io(format!("creating {}", successor.display())))?;
+        let published = self.transcript_path(run_id);
+        let text = std::fs::read(&published)
+            .map_err(RunError::io(format!("reading {}", published.display())))?;
+        let transcript = self.successor_dir(run_id).join("transcript.md");
+        crate::atomic_file::write_whole(&transcript, &text)
+            .map_err(RunError::io(format!("writing {}", transcript.display())))?;
         let request = StartRequest {
             delegate,
             question: brief(
                 run_id,
-                &self.transcript_path(run_id),
+                &transcript,
                 &meta.cwd,
                 &state.transcript.outcome(),
                 question,

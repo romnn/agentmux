@@ -106,14 +106,22 @@ fn a_session_the_filter_keeps_refusing_continues_afresh() -> Result<()> {
     // The brief names the old consultation, its transcript and the working tree, then asks, and
     // as the first question of a consultation it carries agentmux's notice about what a turn
     // leaves running.
+    // The transcript it names is a copy of the old one's, in a directory of its own.
     let launches = harness.launcher.launches();
     let brief = launches.last().or_fail()?;
+    let copy = std::fs::canonicalize(old.transcript_path.with_file_name("successor"))
+        .or_fail()?
+        .join("transcript.md");
+    assert_that!(
+        std::fs::read_to_string(&copy).or_fail()?,
+        eq(&std::fs::read_to_string(&old.transcript_path).or_fail()?)
+    );
     assert_that!(brief.has_flag("resume"), eq(false));
     assert_that!(
         brief.question,
         all![
             contains_substring(old.run_id.as_str()),
-            contains_substring(old.transcript_path.to_string_lossy().as_ref()),
+            contains_substring(copy.to_string_lossy().as_ref()),
             contains_substring("uncommitted work"),
             contains_substring("a content filter kept refusing its turns"),
             ends_with(
@@ -165,7 +173,7 @@ fn a_fresh_session_with_no_question_carries_on() -> Result<()> {
 }
 
 /// A Claude delegate reads only its working directory unless granted more, so it is granted the
-/// old consultation's directory, where the transcript its brief names lives.
+/// directory of the transcript's copy its brief names, and nothing else of the old consultation.
 #[gtest]
 fn a_claude_delegate_may_read_the_old_transcript() -> Result<()> {
     let harness = harness([
@@ -183,13 +191,15 @@ fn a_claude_delegate_may_read_the_old_transcript() -> Result<()> {
     harness.store.continue_fresh(&old.run_id, Some("go on"))?;
 
     let launches = harness.launcher.launches();
-    let old_dir = old.transcript_path.parent().or_fail()?;
+    // Only the directory of the transcript's copy, not the rest of the old consultation's.
+    let copy_dir =
+        std::fs::canonicalize(old.transcript_path.with_file_name("successor")).or_fail()?;
     assert_that!(launches.first().or_fail()?.has_flag("--add-dir"), eq(false));
     assert_that!(
         launches
             .last()
             .or_fail()?
-            .has_flag_with("--add-dir", old_dir.to_string_lossy().as_ref()),
+            .has_flag_with("--add-dir", copy_dir.to_string_lossy().as_ref()),
         eq(true)
     );
     Ok(())
