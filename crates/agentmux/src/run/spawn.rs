@@ -1238,17 +1238,27 @@ impl RunStore {
                     cwd: meta.cwd.clone(),
                     billing: delegate.billing(),
                 },
-                auto_resume: self.auto_resume.map(|policy| AutoResumePlan {
-                    policy,
-                    supervisor: supervisor.to_path_buf(),
-                    // Named only when Codex turns are driven, the meaning an earlier agentmux
-                    // reading this plan gives it.
-                    codex_driver: self
-                        .driver
-                        .as_ref()
-                        .filter(|_| !self.codex_exec)
-                        .map(|driver| driver.path().to_path_buf()),
-                }),
+                // An opencode turn's resume would lose its account's configuration directory, and
+                // opencode's terminal error drops the overload code a resume is decided on
+                // (#137).
+                auto_resume: self
+                    .auto_resume
+                    .filter(|_| meta.delegate.vendor() != Vendor::Opencode)
+                    .map(|policy| AutoResumePlan {
+                        policy,
+                        supervisor: supervisor.to_path_buf(),
+                        // Named only when Codex turns are driven, the meaning an earlier agentmux
+                        // reading this plan gives it.
+                        codex_driver: self
+                            .driver
+                            .as_ref()
+                            .filter(|_| !self.codex_exec)
+                            .map(|driver| driver.path().to_path_buf()),
+                        driver: self
+                            .driver
+                            .as_ref()
+                            .map(|driver| driver.path().to_path_buf()),
+                    }),
             },
         )?;
         let mut invocation = delegate.clone();

@@ -199,9 +199,8 @@ fn an_overloaded_turn_is_scheduled_for_an_automatic_resume() -> Result<()> {
     Ok(())
 }
 
-/// pi and opencode give up on an overloaded provider within two minutes of their own retries, so a
-/// pi turn that said something, then found its provider still overloaded after them, is resumed as
-/// a Codex one is.
+/// pi gives up on an overloaded provider within seconds of its own retries, so a pi turn that said
+/// something, then found its provider still overloaded after them, is resumed as a Codex one is.
 #[gtest]
 fn an_overloaded_pi_turn_is_scheduled_for_an_automatic_resume() -> Result<()> {
     let overloaded = indoc::indoc! {r#"
