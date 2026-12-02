@@ -43,11 +43,12 @@ written to the new one's `continuation/` directory, which holds nothing else. So
 directory reads none of the old consultation's private state, such as an opencode delegate's
 database, and neither a later turn nor a later continuation of the old one changes what the new
 one reads. A Claude delegate reads only its working directory unless granted more, so every turn
-of a consultation that continues another is launched with `--add-dir` for that directory, as agy is
-with a read rule and opencode's session with an `external_directory` rule; Codex's sandboxes and pi
-read anywhere. The directory is named by its resolved path, as the CLIs resolve the paths they
-check. A consultation continued before successors kept a copy was pointed at the old one's
-directory, and its turns are still granted that.
+of a consultation that continues another is launched with `--add-dir` for that directory, as
+opencode's session is given an `external_directory` rule for it. The directory is named by its
+resolved path, as the CLIs resolve the paths they check, and on Windows without the `\\?\` prefix
+resolving adds. The copy keeps the old consultation's private state out of reach only for those
+two: agy reads the whole disk in every mode ([0043](0043-agy-reads-the-whole-disk.md)), as Codex's
+sandboxes and pi do.
 
 The new consultation's `meta.json` records `continues`, which its transcript header shows, and the
 old one's `continued-by.json` names the newest consultation that continued it. `status` reports
@@ -62,4 +63,8 @@ consultation, every reader points at the successor instead.
   a pointer to its successor.
 - The new consultation keeps its own copy of the transcript, so pruning or sweeping the old one
   does not take it away.
+- The brief names the copy by its absolute path, so a state directory moved elsewhere leaves the
+  brief naming the old place.
+- A consultation continued before successors kept a copy loses its grant of the old one's
+  directory on its next turn; it was briefed, and read the transcript, on its first.
 - Continuing the same consultation twice starts two successors, and the old one names the newer.

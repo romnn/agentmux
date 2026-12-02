@@ -1505,7 +1505,7 @@ fn locations(path: &Path) -> Vec<PathBuf> {
 ///
 /// Kept when a component ends in `.` or a space, which the ordinary spelling would drop and so
 /// name another directory.
-fn plain(path: PathBuf) -> PathBuf {
+pub(super) fn plain(path: PathBuf) -> PathBuf {
     if cfg!(windows)
         && let Some(disk) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\"))
         && disk.get(1..2) == Some(":")

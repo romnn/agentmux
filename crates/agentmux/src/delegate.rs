@@ -1279,10 +1279,10 @@ pub struct TurnPlan<'a> {
     pub billing: Option<Billing>,
     /// Directories outside the working directory the delegate must be able to read.
     ///
-    /// Claude, agy and opencode read only their working directory unless granted more, so each is
-    /// passed as `--add-dir`, as a read rule for an agy delegate that may write, or as an
-    /// `external_directory` rule of the opencode session; Codex's sandboxes and pi read everywhere
-    /// and need nothing.
+    /// Claude and opencode read only their working directory unless granted more, so each is
+    /// passed as `--add-dir` or as an `external_directory` rule of the opencode session. An agy
+    /// delegate that may write is given a read rule for it too, though agy reads the whole disk
+    /// in every mode, as Codex's sandboxes and pi do.
     pub read_dirs: &'a [PathBuf],
     /// The directory the delegate runs in, which an agy delegate that may write is allowed to
     /// write.

@@ -137,7 +137,7 @@ impl Continuation {
     /// The brief names it by its resolved path, as a delegate's CLI resolves the paths it checks.
     pub(super) fn brief_in(&self, dir: &Path, cwd: &Path) -> Result<String, RunError> {
         super::layout::create_private_dir(dir)?;
-        let dir = std::fs::canonicalize(dir)
+        let dir = super::layout::resolved(dir)
             .map_err(RunError::io(format!("resolving {}", dir.display())))?;
         let transcript = dir.join("transcript.md");
         crate::atomic_file::write_whole(&transcript, &self.transcript)

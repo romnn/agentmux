@@ -183,6 +183,7 @@ fn a_claude_delegate_may_read_the_old_transcript() -> Result<()> {
         Script::completed(fixtures::CLAUDE_HAPPY),
         Script::completed(fixtures::CLAUDE_HAPPY),
         Script::completed(fixtures::CLAUDE_HAPPY),
+        Script::completed(fixtures::CLAUDE_HAPPY),
     ])?;
     let claude = Delegate {
         model: ModelId::parse("claude-opus-5").or_fail()?,
@@ -214,6 +215,20 @@ fn a_claude_delegate_may_read_the_old_transcript() -> Result<()> {
     assert_that!(
         std::fs::read_to_string(copy_dir.join("transcript.md")).or_fail()?,
         eq(&copy)
+    );
+
+    // A copy gone missing is not made up for with the old consultation's directory.
+    std::fs::remove_dir_all(&copy_dir).or_fail()?;
+    harness.store.follow_up(&fresh.run_id, "still there?")?;
+    let old_dir = old.transcript_path.parent().or_fail()?;
+    assert_that!(
+        harness
+            .launcher
+            .launches()
+            .last()
+            .or_fail()?
+            .has_flag_with("--add-dir", old_dir.to_string_lossy().as_ref()),
+        eq(false)
     );
     Ok(())
 }

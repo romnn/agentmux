@@ -178,16 +178,14 @@ impl RunStore {
     }
 
     /// The directories a turn of `meta`'s consultation reads besides its working directory: for
-    /// one that continues another, the directory of the transcript its first question names.
-    ///
-    /// That is its own copy, by the resolved path the brief named it by; a consultation continued
-    /// before successors kept a copy was pointed at the other's directory, so it reads that.
+    /// one that continues another, its own copy of the other's transcript, by the path the brief
+    /// named it by.
     pub(super) fn read_dirs(&self, meta: &Meta) -> Vec<PathBuf> {
-        let Some(continued) = &meta.continues else {
+        if meta.continues.is_none() {
             return Vec::new();
-        };
-        let own = std::fs::canonicalize(self.continuation_dir(&meta.run_id));
-        vec![own.unwrap_or_else(|_| self.run_dir(continued))]
+        }
+        let dir = self.continuation_dir(&meta.run_id);
+        vec![resolved(&dir).unwrap_or(dir)]
     }
 
     pub(super) fn continued_by_path(&self, run_id: &RunId) -> PathBuf {
@@ -211,6 +209,13 @@ pub(super) fn reserve_dir(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir(path)?;
     restrict(path);
     Ok(())
+}
+
+/// The path of the directory `dir` by which a delegate's CLI checks what it may read: links and
+/// `..` resolved, and on Windows without the `\\?\` prefix resolving adds, which a CLI would not
+/// match the ordinary spelling of a path against.
+pub(super) fn resolved(dir: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(dir).map(super::spawn::plain)
 }
 
 pub(super) fn create_private_dir(path: &Path) -> Result<(), RunError> {
