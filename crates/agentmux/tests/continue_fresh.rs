@@ -2,7 +2,7 @@
 //! launcher.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agentmux::delegate::SandboxMode;
@@ -12,6 +12,18 @@ use agentmux::testing::{Script, ScriptedLauncher, fixtures};
 use agentmux::vendor::claude::ClaudePermissions;
 use agentmux::vendor::codex::CodexPermissions;
 use googletest::prelude::*;
+
+/// The directory of a successor's copy of the transcript it continues, by the path its brief and
+/// its grant name: resolved, and on Windows without the `\\?\` prefix resolving adds.
+fn copy_dir_of(transcript_path: &Path) -> Result<PathBuf> {
+    let dir = std::fs::canonicalize(transcript_path.with_file_name("continuation")).or_fail()?;
+    let plain = dir
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|_| cfg!(windows))
+        .map(PathBuf::from);
+    Ok(plain.unwrap_or(dir))
+}
 
 /// A Codex turn the content filter refused after the delegate had said something.
 const FLAGGED: &str = indoc::indoc! {r#"
@@ -109,9 +121,7 @@ fn a_session_the_filter_keeps_refusing_continues_afresh() -> Result<()> {
     // The transcript it names is a copy of the old one's, in a directory of its own.
     let launches = harness.launcher.launches();
     let brief = launches.last().or_fail()?;
-    let copy = std::fs::canonicalize(fresh.transcript_path.with_file_name("continuation"))
-        .or_fail()?
-        .join("transcript.md");
+    let copy = copy_dir_of(&fresh.transcript_path)?.join("transcript.md");
     assert_that!(
         std::fs::read_to_string(&copy).or_fail()?,
         eq(&std::fs::read_to_string(&old.transcript_path).or_fail()?)
@@ -194,8 +204,7 @@ fn a_claude_delegate_may_read_the_old_transcript() -> Result<()> {
     };
     let old = harness.store.start(&request(claude)?)?;
     let fresh = harness.store.continue_fresh(&old.run_id, Some("go on"))?;
-    let copy_dir =
-        std::fs::canonicalize(fresh.transcript_path.with_file_name("continuation")).or_fail()?;
+    let copy_dir = copy_dir_of(&fresh.transcript_path)?;
     let copy = std::fs::read_to_string(copy_dir.join("transcript.md")).or_fail()?;
 
     harness.store.follow_up(&old.run_id, "and more?")?;
