@@ -248,7 +248,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
         let Some((value, event)) = parsed(line, &mut turn.unrecognised) else {
             continue;
         };
-        if let Some(outcome) = outcome_of(&event, &usage.unwrap_or_default()) {
+        if let Some(outcome) = outcome_of(&event, &value, &usage.unwrap_or_default()) {
             ending = Some(outcome);
             continue;
         }
@@ -333,14 +333,14 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
 }
 
 /// How a turn ended, when `event` is its terminal event: `usage` is what it spent.
-fn outcome_of(event: &Event, usage: &Usage) -> Option<Outcome> {
+fn outcome_of(event: &Event, line: &Value, usage: &Usage) -> Option<Outcome> {
     Some(match event {
         Event::Succeeded {} => Outcome::Completed {
             usage: *usage,
             cost_usd: None,
         },
         Event::Failed { data } => Outcome::Failed {
-            kind: classify_reported(&data.error.message),
+            kind: failure_kind(&data.error.message, line),
             detail: data.error.message.clone(),
         },
         Event::Interrupted { data } => Outcome::Failed {
@@ -349,6 +349,25 @@ fn outcome_of(event: &Event, usage: &Usage) -> Option<Outcome> {
         },
         _ => return None,
     })
+}
+
+/// Classify a terminal error, where opencode may keep the provider's code in the response body.
+fn failure_kind(message: &str, line: &Value) -> FailureKind {
+    let kind = classify_reported(message);
+    if kind != FailureKind::Unclassified {
+        return kind;
+    }
+    let body = line
+        .pointer("/data/error/response/body")
+        .and_then(Value::as_str)
+        .and_then(|body| serde_json::from_str::<Value>(body).ok());
+    if body.is_some_and(|body| {
+        body.pointer("/error/type").and_then(Value::as_str) == Some("overloaded_error")
+    }) {
+        FailureKind::Overloaded
+    } else {
+        kind
+    }
 }
 
 /// The event `line` carries, with the JSON it was read from; a line that is no event is recorded

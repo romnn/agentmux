@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::delegate::{Isolation, Vendor};
 use crate::transcript::{FailureKind, Outcome, ResumeAttempt, ResumeReason, Turn};
+use crate::vendor::opencode::driver::OpencodePlan;
 
 use super::error::RunError;
 use super::id::RunId;
@@ -363,6 +364,24 @@ impl RunStore {
         // Checked again, as a caller's follow-up is: what the working directory holds may have
         // changed since the turn it continues was admitted.
         self.refuse_writable_policy(&delegate, &meta.cwd, meta.continues.as_ref())?;
+        let opencode_config_dir = if delegate.vendor() == Vendor::Opencode {
+            let path = dir.opencode_plan_path();
+            let previous = OpencodePlan::read(&path)
+                .map_err(RunError::io(format!("reading {}", path.display())))?;
+            if previous.user_config.is_some() != delegate.isolation.is_some_and(Isolation::inherits)
+            {
+                return Err(RunError::Io {
+                    context: format!("reading {}", path.display()),
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "opencode's configuration directory disagrees with the turn's isolation",
+                    ),
+                });
+            }
+            previous.user_config
+        } else {
+            None
+        };
         let next = NextTurn {
             delegate: &delegate,
             index: next_index,
@@ -380,6 +399,7 @@ impl RunStore {
                     attempts,
                     reason,
                 },
+                opencode_config_dir: opencode_config_dir.as_deref(),
             }),
         )?;
         Ok(Resumption::Resumed)

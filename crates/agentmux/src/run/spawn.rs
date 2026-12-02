@@ -121,7 +121,7 @@ pub(super) enum Resolution<'a> {
     /// That supervisor was started with the environment resolved for the turn it supervises,
     /// and holds neither the host environment nor the configuration it was resolved from, so
     /// the resumed turn runs in that environment unchanged.
-    Inherited(Inherited),
+    Inherited(Inherited<'a>),
 }
 
 impl Resolution<'_> {
@@ -144,14 +144,17 @@ impl Resolution<'_> {
             // Nothing is resolved again: the identity, the request's environment, the billing scrub
             // and the recursion marker are already in the environment the supervisor holds, and
             // the delegate is held to the limits the turn it continues was admitted under.
-            Self::Inherited(Inherited { billing, .. }) => Admitted {
+            Self::Inherited(Inherited {
+                billing,
+                opencode_config_dir,
+                ..
+            }) => Admitted {
                 delegate: delegate.clone(),
                 env: host_env.clone(),
                 billing,
                 // A record from before isolation was pinned could only have run isolated.
                 isolation: delegate.isolation.unwrap_or(Isolation::Isolated),
-                // Only opencode reads one, and an opencode turn is never resumed automatically.
-                opencode_config_dir: None,
+                opencode_config_dir: opencode_config_dir.map(Path::to_path_buf),
             },
         })
     }
@@ -159,11 +162,13 @@ impl Resolution<'_> {
 
 /// What an automatic resume carries over from the turn it continues.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Inherited {
+pub(super) struct Inherited<'a> {
     /// The pricing the environment was resolved for.
     pub(super) billing: Billing,
     /// Which automatic resume in a row this is.
     pub(super) attempt: ResumeAttempt,
+    /// The configuration the preceding opencode driver read.
+    pub(super) opencode_config_dir: Option<&'a Path>,
 }
 
 /// How a consultation comes to be started.
@@ -1248,27 +1253,21 @@ impl RunStore {
                     cwd: meta.cwd.clone(),
                     billing: delegate.billing(),
                 },
-                // An opencode turn's resume would lose its account's configuration directory, and
-                // opencode's terminal error drops the overload code a resume is decided on
-                // (#137).
-                auto_resume: self
-                    .auto_resume
-                    .filter(|_| meta.delegate.vendor() != Vendor::Opencode)
-                    .map(|policy| AutoResumePlan {
-                        policy,
-                        supervisor: supervisor.to_path_buf(),
-                        // Named only when Codex turns are driven, the meaning an earlier agentmux
-                        // reading this plan gives it.
-                        codex_driver: self
-                            .driver
-                            .as_ref()
-                            .filter(|_| !self.codex_exec)
-                            .map(|driver| driver.path().to_path_buf()),
-                        driver: self
-                            .driver
-                            .as_ref()
-                            .map(|driver| driver.path().to_path_buf()),
-                    }),
+                auto_resume: self.auto_resume.map(|policy| AutoResumePlan {
+                    policy,
+                    supervisor: supervisor.to_path_buf(),
+                    // Named only when Codex turns are driven, the meaning an earlier agentmux
+                    // reading this plan gives it.
+                    codex_driver: self
+                        .driver
+                        .as_ref()
+                        .filter(|_| !self.codex_exec)
+                        .map(|driver| driver.path().to_path_buf()),
+                    driver: self
+                        .driver
+                        .as_ref()
+                        .map(|driver| driver.path().to_path_buf()),
+                }),
             },
         )?;
         let mut invocation = delegate.clone();

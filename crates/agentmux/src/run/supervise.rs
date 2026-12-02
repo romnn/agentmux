@@ -393,16 +393,20 @@ mod tests {
     use googletest::prelude::*;
 
     use super::Admission;
-    use crate::delegate::{AccountChoice, Billing, Delegate, Isolation, ModelId, Permissions};
+    use crate::delegate::{
+        AccountAlias, AccountChoice, Billing, Delegate, Isolation, ModelId, Permissions,
+    };
     use crate::launch::Launched;
-    use crate::run::auto_resume::AutoResumeRecord;
+    use crate::run::auto_resume::{AutoResumePolicy, AutoResumeRecord};
     use crate::run::records::{
         ExitRecord, InvocationRecord, LaunchMode, ProducerCommand, SupervisorPhase, SupervisorPlan,
         SupervisorRecord, read_json, write_json,
     };
     use crate::run::{NotResumable, Retention, RunError, RunId, RunStore, StartRequest};
     use crate::testing::{Script, ScriptedLauncher};
+    use crate::transcript::{FailureKind, Outcome};
     use crate::vendor::codex::CodexPermissions;
+    use crate::vendor::opencode::driver::OpencodePlan;
 
     /// A supervisor that cannot read its consultation's record settles the turn as never started,
     /// before entering the phase that says a delegate may be running.
@@ -667,6 +671,98 @@ mod tests {
             read_json::<InvocationRecord>(&resumer.turn_dir(&run_id, 1).invocation())?.or_fail()?;
         assert_that!(resumed.launch_mode, eq(LaunchMode::Driven));
         assert_that!(resumed.auto_resume, some(anything()));
+        Ok(())
+    }
+
+    /// An overloaded opencode turn resumes its session with the configuration it ran with.
+    #[gtest]
+    #[tokio::test]
+    async fn an_overloaded_opencode_turn_resumes_with_its_account_config() -> Result<()> {
+        let overloaded = indoc::indoc! {r#"
+            {"type":"session","id":"ses_overloaded"}
+            {"type":"agentmux.question.taken"}
+            {"type":"session.text.ended","data":{"text":"Halfway through."}}
+            {"type":"session.execution.failed","data":{"error":{"type":"provider.internal","message":"Overloaded","status":529,"response":{"body":"{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}}}}
+            {"type":"agentmux.turn.ended"}
+        "#};
+        let root = tempfile::tempdir().or_fail()?;
+        let guarded = root.path().join("guarded");
+        std::fs::create_dir(&guarded).or_fail()?;
+        let config = root.path().join("agentmux.toml");
+        crate::testing::write_config_file(
+            &config,
+            indoc::formatdoc! {"
+                [accounts.opencode.guarded]
+                config_dir = {guarded:?}
+            "},
+        )
+        .or_fail()?;
+        let env = BTreeMap::from([(
+            crate::config::CONFIG_PATH_ENV.to_owned(),
+            config.display().to_string(),
+        )]);
+        let launcher = Arc::new(ScriptedLauncher::new([
+            Script::running(""),
+            Script::completed(overloaded),
+            Script::running(""),
+        ]));
+        let store = RunStore::open(root.path().join("state"), launcher, env)?
+            .with_driver("/opt/agentmux")
+            .with_supervisor("/opt/agentmux")
+            .with_auto_resume(Some(AutoResumePolicy {
+                first_delay: std::time::Duration::ZERO,
+                ..AutoResumePolicy::DEFAULT
+            }));
+        let run_id = store
+            .start(&StartRequest {
+                delegate: Delegate {
+                    model: ModelId::parse("ollama/test").or_fail()?,
+                    effort: None,
+                    account: AccountChoice::Named(AccountAlias::parse("guarded").or_fail()?),
+                    isolation: None,
+                    permissions: Permissions::Opencode,
+                },
+                question: "review this".to_owned(),
+                cwd: root.path().to_path_buf(),
+                retention: Retention::Ttl,
+                env: BTreeMap::new(),
+                billing: None,
+                force_codex_exec: false,
+                label: None,
+            })?
+            .run_id;
+
+        // Run the supervisor in this process against the scripted delegate.
+        let turn = store.turn_dir(&run_id, 0);
+        let plan = read_json::<SupervisorPlan>(&turn.supervisor_plan_path())?.or_fail()?;
+        let mut record = read_json::<SupervisorRecord>(&turn.supervisor())?.or_fail()?;
+        record.launched.pid = std::process::id();
+        write_json(&turn.supervisor(), &record)?;
+        let supervisor = store.launching_as(&plan);
+        assert_that!(
+            matches!(
+                supervisor.supervise_turn(&plan).await?,
+                super::Supervised::Settled
+            ),
+            eq(true)
+        );
+        assert_that!(
+            supervisor.status(&run_id)?.outcome,
+            matches_pattern!(Outcome::Failed {
+                kind: eq(&FailureKind::Overloaded),
+                detail: eq("Overloaded")
+            })
+        );
+        assert_that!(
+            supervisor.resume_when_due(&plan).await?,
+            eq(&super::Resumption::Resumed)
+        );
+
+        let resumed = supervisor.turn_dir(&run_id, 1);
+        let resumed = OpencodePlan::read(&resumed.opencode_plan_path()).or_fail()?;
+        assert_that!(resumed.user_config, some(eq(&guarded)));
+        assert_that!(resumed.session.id.as_str(), eq("ses_overloaded"));
+        assert_that!(resumed.session.continues, eq(true));
         Ok(())
     }
 }
