@@ -58,7 +58,8 @@ grace.
 The store never asks opencode its version, which would run it in the user's own home; the driver's
 release check below stands in for it.
 Its supervisor plan carries no automatic resume, because opencode retries a failed provider call
-itself.
+itself; [#137](https://github.com/romnn/agentmux/issues/137) tracks resuming it once its own retries
+give up, as [0054](0054-pi-turns-resume-after-an-overload.md) does for pi.
 
 That this refusal is absolute is superseded by
 [0052](0052-three-configuration-modes-and-model-cost-control.md): a delegate asked to reads the user's

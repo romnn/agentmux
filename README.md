@@ -430,7 +430,8 @@ cheerfully, and anything ranking on "least used" would route straight to the bro
 ### Overloaded models
 
 A long turn can fail because the vendor's model is at capacity for the moment — Codex's `Selected
-model is at capacity`, Claude's `overloaded_error` — and `status` reports it as `failed (model
+model is at capacity`, Claude's `overloaded_error`, or a provider's overload that pi passes on
+once its own short retries give up — and `status` reports it as `failed (model
 overloaded)`. The session is intact, so agentmux resumes it itself: the turn's supervisor waits 30
 seconds and sends `continue` in the same session, with the same model, as the next turn. Each
 further overload in a row doubles the wait, up to 15 minutes, and after 12 automatic resumes in a

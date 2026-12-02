@@ -111,6 +111,11 @@ pub(super) struct AutoResumePlan {
     ///
     /// `None` means that store ran every Codex turn with `codex exec`.
     pub(super) codex_driver: Option<PathBuf>,
+    /// The agentmux executable that drives a pi turn, which the store that launched this turn has
+    /// even when it runs Codex turns with `codex exec`; absent from a plan an earlier agentmux
+    /// wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) driver: Option<PathBuf>,
 }
 
 /// `auto-resume.json`: what was decided as a turn that failed overloaded or rate limited settled.

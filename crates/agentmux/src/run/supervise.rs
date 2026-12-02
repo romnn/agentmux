@@ -215,13 +215,16 @@ impl RunStore {
     fn launching_as(self, plan: &SupervisorPlan) -> Self {
         match &plan.auto_resume {
             Some(resume) => {
-                let configured = self
+                let mut configured = self
                     .with_supervisor(&resume.supervisor)
                     .with_auto_resume(Some(resume.policy));
-                match &resume.codex_driver {
-                    Some(driver) => configured.with_driver(driver),
-                    None => configured.with_codex_exec(),
+                if let Some(driver) = resume.driver.as_ref().or(resume.codex_driver.as_ref()) {
+                    configured = configured.with_driver(driver);
                 }
+                if resume.codex_driver.is_none() {
+                    configured = configured.with_codex_exec();
+                }
+                configured
             }
             None => self.with_auto_resume(None),
         }
@@ -452,6 +455,51 @@ mod tests {
             some(eq(SupervisorPhase::Prepared))
         );
         assert_that!(launcher.launches(), is_empty());
+        Ok(())
+    }
+
+    /// A resume runs as the store that launched the turn: one that runs Codex turns with
+    /// `codex exec` still drives a pi turn, while a plan an earlier agentmux wrote, which names no
+    /// driver beside Codex's, keeps meaning what it meant.
+    #[gtest]
+    fn a_resume_keeps_the_driver_of_a_store_that_runs_codex_with_exec() -> Result<()> {
+        let dir = tempfile::tempdir().or_fail()?;
+        let launcher = Arc::new(ScriptedLauncher::new([]));
+        let plan = |auto_resume: serde_json::Value| -> Result<SupervisorPlan> {
+            let filled = CODEX_PLAN.replace("<run_id>", "20261202T000000-00000000");
+            let mut plan: serde_json::Value = serde_json::from_str(&filled).or_fail()?;
+            *plan.get_mut("auto_resume").or_fail()? = auto_resume;
+            serde_json::from_value(plan).or_fail()
+        };
+        let policy = serde_json::json!({
+            "first_delay": {"secs": 0, "nanos": 0},
+            "longest_delay": {"secs": 0, "nanos": 0},
+            "attempts": 12,
+        });
+        for (written, driver) in [
+            (
+                serde_json::json!({
+                    "policy": policy, "supervisor": "/opt/agentmux", "driver": "/opt/agentmux",
+                }),
+                Some(PathBuf::from("/opt/agentmux")),
+            ),
+            (
+                serde_json::json!({"policy": policy, "supervisor": "/opt/agentmux"}),
+                None,
+            ),
+        ] {
+            let store = RunStore::open(dir.path(), launcher.clone(), BTreeMap::new())
+                .or_fail()?
+                .launching_as(&plan(written)?);
+            expect_that!(
+                store
+                    .driver
+                    .as_ref()
+                    .map(|driver| driver.path().to_path_buf()),
+                eq(&driver)
+            );
+            expect_that!(store.codex_exec, eq(true));
+        }
         Ok(())
     }
 

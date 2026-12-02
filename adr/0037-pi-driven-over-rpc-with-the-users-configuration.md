@@ -59,7 +59,7 @@ A store without a driver refuses a pi launch with `DelegateError::PiUndriven`.
 The command is `pi --mode rpc --no-extensions --offline --tools read,grep,find,ls`, to which the
 driver adds `--session-dir <run>/pi --session <run>/pi/session.jsonl` from the one session file its
 plan names: one per consultation, so `continue_fresh` starts a new one.
-Its supervisor plan carries no automatic resume, because pi retries an overloaded provider itself.
+Its supervisor plan carried no automatic resume, because pi retries an overloaded provider itself; [0054](0054-pi-turns-resume-after-an-overload.md) supersedes that, as pi's retries give up within seconds.
 
 **The driver checks what it is handed before it sends the question.**
 A follow-up whose `get_state` names another session than the consultation's fails before anything
