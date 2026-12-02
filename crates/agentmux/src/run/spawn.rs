@@ -152,9 +152,8 @@ impl Resolution<'_> {
                 delegate: delegate.clone(),
                 env: host_env.clone(),
                 billing,
-                // A record from before isolation was pinned could only have run isolated.
-                isolation: delegate.isolation.unwrap_or(Isolation::Isolated),
-                opencode_config_dir: opencode_config_dir.map(Path::to_path_buf),
+                isolation: delegate.recorded_isolation(),
+                account_config_dir: opencode_config_dir.map(Path::to_path_buf),
             },
         })
     }
@@ -570,10 +569,7 @@ impl RunStore {
         mut delegate: Delegate,
         overrides: PermissionOptions,
     ) -> Result<(Delegate, crate::config::Config), RunError> {
-        // A record from before isolation was pinned could only have run isolated.
-        if delegate.isolation.is_none() {
-            delegate.isolation = Some(Isolation::Isolated);
-        }
+        delegate.isolation = Some(delegate.recorded_isolation());
         // Re-read each turn rather than cached at `start`: a follow-up hours later should see the
         // configuration as it is now, not as it was.
         let config = crate::config::Config::load(&self.host_env, &meta.cwd)?;
@@ -778,26 +774,82 @@ impl RunStore {
         meta: &Meta,
         delegate: Delegate,
         session: &SessionRef,
+        previous: Option<u32>,
     ) -> Result<(), RunError> {
         let (delegate, config) =
             self.prepare_follow_up(meta, delegate, PermissionOptions::default())?;
         let Admitted {
             delegate,
-            mut env,
+            env,
             isolation,
+            account_config_dir,
             ..
         } = Resolution::Configured(&config).resolve(&delegate, meta, &self.host_env)?;
-        // An isolated agy delegate's directory is in the home this store keeps for it, named
-        // without being made.
-        if let Permissions::Agy { .. } = delegate.permissions {
-            agy::point_at_home(&mut env, isolation, Some(&self.root))?;
-        }
-        let config_dir = child_config_dir(delegate.vendor(), &env, &meta.cwd);
+        let config_dir = if delegate.vendor() == Vendor::Agy {
+            self.agy_follow_up_dir(
+                meta,
+                previous,
+                &env,
+                isolation,
+                account_config_dir.as_deref(),
+            )?
+        } else {
+            child_config_dir(delegate.vendor(), &env, &meta.cwd)
+        };
         Ok(Self::refuse_unheld_session(
             meta,
             config_dir.as_deref(),
             session,
         )?)
+    }
+
+    /// Resolve agy's configuration for a follow-up before preparing its home or login.
+    fn agy_follow_up_dir(
+        &self,
+        meta: &Meta,
+        previous: Option<u32>,
+        env: &BTreeMap<String, String>,
+        isolation: Isolation,
+        account_home: Option<&Path>,
+    ) -> Result<Option<PathBuf>, RunError> {
+        let directory = agy::planned_config_dir(env, isolation, Some(&self.root), account_home)?
+            .map(|dir| meta.cwd.join(dir));
+        if let Some(index) = previous
+            && let Some(previous_dir) =
+                read_json::<InvocationRecord>(&self.turn_dir(&meta.run_id, index).invocation())?
+                    .and_then(|record| record.config_dir)
+            && directory.as_ref() != Some(&previous_dir)
+        {
+            return Err(NotResumable::AgyHomeChanged {
+                run_id: meta.run_id.clone(),
+            }
+            .into());
+        }
+        Ok(directory)
+    }
+
+    /// Check the agy session before any login is written to its home.
+    fn check_agy_resume(
+        &self,
+        meta: &Meta,
+        next: &NextTurn<'_>,
+        admitted: &Admitted,
+    ) -> Result<Option<PathBuf>, RunError> {
+        let Some(session) = next
+            .resume
+            .filter(|_| admitted.delegate.vendor() == Vendor::Agy)
+        else {
+            return Ok(None);
+        };
+        let directory = self.agy_follow_up_dir(
+            meta,
+            next.index.checked_sub(1),
+            &admitted.env,
+            admitted.isolation,
+            admitted.account_config_dir.as_deref(),
+        )?;
+        Self::refuse_unheld_session(meta, directory.as_deref(), session)?;
+        Ok(directory)
     }
 
     /// Refuse a `delegate` that may write its working directory `cwd` when a directory it may
@@ -1033,14 +1085,6 @@ impl RunStore {
             })
     }
 
-    /// Everything between claiming a turn directory and recording the running child in it.
-    ///
-    /// The turn's delegate was held to the machine file's limits by the caller that admitted it;
-    /// [`Delegate::admitted`] holds it once more as it builds the launch's environment.
-    /// An automatic resume runs as the turn it continues ran, held to the limits that turn was
-    /// admitted under, because its supervisor has no configuration to hold it to.
-    /// Every vendor's CLI is built, marked, told this store and asked its version here alike, and
-    /// its vendor then decides how it runs.
     /// The temporary roots a Codex delegate that writes its working directory may write, decided
     /// from `env`, the environment the child gets, which `[launch.env]`, an account or the
     /// request may have changed from this process's; none for any other delegate.
@@ -1056,6 +1100,7 @@ impl RunStore {
         }
     }
 
+    /// Prepare a claimed turn and launch its delegate.
     pub(super) fn launch_into(
         &self,
         turn: &TurnDir,
@@ -1087,24 +1132,36 @@ impl RunStore {
             Resolution::Configured(_) => None,
             Resolution::Inherited(inherited) => Some(inherited.attempt),
         };
+        let admitted = resolution.resolve(delegate, meta, &self.host_env)?;
+        let agy_dir = self.check_agy_resume(meta, next, &admitted)?;
         let Admitted {
             delegate: admitted,
             env,
             billing,
             isolation,
-            opencode_config_dir,
-        } = resolution.resolve(delegate, meta, &self.host_env)?;
+            account_config_dir,
+        } = admitted;
 
-        let mut invocation = admitted.native(&plan, isolation, env, billing, Some(&self.root))?;
+        let mut invocation = admitted.native(
+            &plan,
+            isolation,
+            env,
+            billing,
+            Some(&self.root),
+            account_config_dir.as_deref(),
+        )?;
         // The store's own root, resolved, rather than whatever the host exported: an agentmux
         // started underneath this delegate has to open the same store to recognise the delegate
         // as its ancestor, and the platform default can differ between the two environments.
         invocation.set_state_dir_env(Self::STATE_DIR_ENV, &self.root);
         // Asked of the environment the child gets, before anything is spawned.
-        let config_dir = child_config_dir(admitted.vendor(), invocation.env(), &meta.cwd);
+        let config_dir =
+            agy_dir.or_else(|| child_config_dir(admitted.vendor(), invocation.env(), &meta.cwd));
         // A resume of a session the vendor no longer holds is refused before it is paid for; the
         // caller gives the claimed turn back.
-        if let Some(session) = resume {
+        if let Some(session) = resume
+            && admitted.vendor() != Vendor::Agy
+        {
             Self::refuse_unheld_session(meta, config_dir.as_deref(), session)?;
         }
         // Asked of the delegate's own CLI before its vendor can put a driver in its place.
@@ -1133,7 +1190,7 @@ impl RunStore {
                 driver: self.driver.as_ref().map(super::Executable::path),
                 codex_exec: meta.force_codex_exec || self.codex_exec,
                 opencode_provider: meta.opencode_provider.as_ref(),
-                opencode_config_dir: opencode_config_dir.as_deref(),
+                opencode_config_dir: account_config_dir.as_deref(),
                 codex_temp,
             },
         )?;
@@ -1144,28 +1201,36 @@ impl RunStore {
         let unsaved_session_store =
             unsaved_session_store(admitted.vendor(), config_dir.as_deref(), meta, index);
 
-        // Recorded before the spawn so a launch that fails still leaves evidence of what was
-        // tried, and so a later fold can tell whether a resume opened the session it asked for
-        // and whether the child could keep the session it opened.
-        write_json(
-            &turn.invocation(),
-            &InvocationRecord {
-                program: invocation.program().to_owned(),
-                args: invocation.args().to_vec(),
-                env_keys: invocation.env().keys().cloned().collect(),
-                cwd: meta.cwd.clone(),
-                resumed_from: resume.cloned(),
-                unsaved_session_store,
-                launch_mode,
-                billing: Some(invocation.billing()),
-                config_dir,
-                cli_version,
-                agentmux_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-                delegate: Some(delegate.clone()),
-                auto_resume,
-                label: label.cloned(),
-            },
-        )?;
+        let record = InvocationRecord {
+            program: invocation.program().to_owned(),
+            args: invocation.args().to_vec(),
+            env_keys: invocation.env().keys().cloned().collect(),
+            cwd: meta.cwd.clone(),
+            resumed_from: resume.cloned(),
+            unsaved_session_store,
+            launch_mode,
+            billing: Some(invocation.billing()),
+            config_dir,
+            cli_version,
+            agentmux_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            delegate: Some(delegate.clone()),
+            auto_resume,
+            label: label.cloned(),
+        };
+        self.start_child(turn, meta, index, &invocation, &record)
+    }
+
+    /// Record the invocation and start the delegate, using a supervisor where configured.
+    fn start_child(
+        &self,
+        turn: &TurnDir,
+        meta: &Meta,
+        index: u32,
+        invocation: &Invocation,
+        record: &InvocationRecord,
+    ) -> Result<(), RunError> {
+        // Even a failed launch retains the requested session and how the delegate was prepared.
+        write_json(&turn.invocation(), record)?;
 
         // Under `agentmux mcp` this is the only visible record of what was spawned, and the
         // argument vector is the thing most worth seeing when a delegate misbehaves.
@@ -1176,25 +1241,12 @@ impl RunStore {
             program = invocation.program(),
             args = ?invocation.args(),
             cwd = %meta.cwd.display(),
-            resumed = resume.is_some(),
-            automatic = auto_resume.is_some(),
-            mode = ?launch_mode,
+            resumed = record.resumed_from.is_some(),
+            automatic = record.auto_resume.is_some(),
+            mode = ?record.launch_mode,
             billing = %invocation.billing(),
             "launching delegate",
         );
-
-        self.start_child(turn, meta, index, &invocation)
-    }
-
-    /// Start turn `index`'s delegate as `invocation`, under its supervisor when this store
-    /// supervises its turns, and record it.
-    fn start_child(
-        &self,
-        turn: &TurnDir,
-        meta: &Meta,
-        index: u32,
-        invocation: &Invocation,
-    ) -> Result<(), RunError> {
         if let Some(supervisor) = &self.supervisor {
             return self.launch_supervisor(turn, meta, index, invocation, supervisor.path());
         }
@@ -1504,7 +1556,7 @@ fn locations(path: &Path) -> Vec<PathBuf> {
 ///
 /// Kept when a component ends in `.` or a space, which the ordinary spelling would drop and so
 /// name another directory.
-pub(super) fn plain(path: PathBuf) -> PathBuf {
+pub(crate) fn plain(path: PathBuf) -> PathBuf {
     if cfg!(windows)
         && let Some(disk) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\"))
         && disk.get(1..2) == Some(":")

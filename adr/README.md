@@ -60,6 +60,7 @@ A new decision gets a record with the next number.
   instead.
 - [0052](0052-three-configuration-modes-and-model-cost-control.md): A delegate runs in one of three
   configuration modes, and what it may cost is decided by its model.
+- [0057](0057-pi-and-agy-configuration-modes.md): pi and agy use the shared configuration modes.
 
 ## Quota observations
 

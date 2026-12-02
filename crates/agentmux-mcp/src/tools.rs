@@ -1037,8 +1037,10 @@ fn permissions(machine: &agentmux::config::Config, denied: &BTreeSet<Vendor>) ->
         under `workspace_write` runs its commands in agy's terminal sandbox, which keeps them to
         the working directory and agy's own temporary and cache directories, and needs
         `ignore_user_config: false` to find the toolchains in this machine's home; one under
-        `danger_full_access` runs every command outside any sandbox. A `pi` delegate takes none of them either, and always loads
-        this machine's pi configuration: its tools may only read, search and list files, and
+        `danger_full_access` runs every command outside any sandbox. A `pi` delegate may only
+        read, search and list files.
+        For pi and agy, `ignore_user_config: false` loads a named account's dedicated directory
+        when it has one.
         `enable_extensions` chooses whether it loads pi's extensions, which run as this machine's
         own code; a dialog one opens is declined. An `opencode`
         delegate takes none of them, loads this machine's opencode configuration, its plugins

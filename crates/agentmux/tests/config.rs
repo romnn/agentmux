@@ -1633,15 +1633,9 @@ fn a_project_file_that_blocks_a_model_is_refused() -> Result<()> {
     Ok(())
 }
 
-/// The ways an agy account could claim more than agy offers are refused at load, and the one
-/// shape it can take loads.
-///
-/// agy keeps one login itself and reads nothing an account could name,
-/// so an account only labels that login: two would report one window twice, one holding a key or
-/// a directory would claim a switch agy never makes, and one that is not the default would leave
-/// the login reported both under its label and unnamed.
+/// Agy permits one account for the machine's login and lets it choose a home.
 #[gtest]
-fn an_agy_account_only_labels_its_one_login() -> Result<()> {
+fn an_agy_account_selects_a_home_for_its_one_login() -> Result<()> {
     let refused = [
         (
             "two accounts",
@@ -1656,14 +1650,14 @@ fn an_agy_account_only_labels_its_one_login() -> Result<()> {
             "is a second agy account",
         ),
         (
-            "a directory",
+            "a relative directory",
             indoc::indoc! {r#"
                 [accounts.agy.personal]
-                config_dir = "/tmp"
+                config_dir = "guarded"
                 [defaults.agy]
                 account = "personal"
             "#},
-            "sets more than a `description`",
+            "relative `config_dir`",
         ),
         (
             "an environment",
@@ -1674,7 +1668,7 @@ fn an_agy_account_only_labels_its_one_login() -> Result<()> {
                 [defaults.agy]
                 account = "personal"
             "#},
-            "sets more than a `description`",
+            "sets more than a `config_dir`",
         ),
         (
             "not the default",
@@ -1714,6 +1708,37 @@ fn an_agy_account_only_labels_its_one_login() -> Result<()> {
         elements_are![eq("personal")]
     );
     assert_that!(config.unknown, is_empty());
+    Ok(())
+}
+
+/// A default dedicated Pi or agy account must fit the limits before a caller can rely on it.
+#[gtest]
+fn a_default_profile_respects_the_limits_of_its_vendor() -> Result<()> {
+    let home = tempfile::tempdir().or_fail()?;
+    for (vendor, can_load) in [("pi", false), ("agy", false), ("opencode", true)] {
+        agentmux::testing::write_config_file(
+            home.path().join("agentmux.toml"),
+            indoc::formatdoc! {r#"
+                [accounts.{vendor}.guarded]
+                config_dir = "~/guarded"
+                [defaults.{vendor}]
+                account = "guarded"
+                [{vendor}.limits]
+                allow_user_config = false
+            "#},
+        )
+        .or_fail()?;
+        let loaded = Config::load(&env(home.path()), home.path());
+        if can_load {
+            assert_that!(loaded, ok(anything()), "{vendor}");
+        } else {
+            assert_that!(
+                loaded,
+                err(displays_as(contains_substring("default account"))),
+                "{vendor}"
+            );
+        }
+    }
     Ok(())
 }
 

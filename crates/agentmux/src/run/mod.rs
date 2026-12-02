@@ -136,6 +136,7 @@ pub use label::{RunLabel, RunLabelError};
 pub use quota::QuotaReport;
 pub use records::{LaunchMode, Meta, SettledTurn};
 pub use retention::Retention;
+pub(crate) use spawn::plain;
 pub use spawn::{StartRequest, TURN_END_NOTICE};
 pub use status::{
     HookReopening, InvalidSince, ListFilter, RunStatus, RunSummary, TranscriptPage,
@@ -553,7 +554,7 @@ impl RunStore {
         // the turn's state, which status already reports.
         let follow_up = Self::resumable_session(run_id, &state)
             .ok()
-            .map(|session| self.refuse_follow_up(&meta, delegate.clone(), &session));
+            .map(|session| self.refuse_follow_up(&meta, delegate.clone(), &session, newest_index));
         let status = RunStatus {
             run_id: run_id.clone(),
             label: match newest_index {

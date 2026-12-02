@@ -637,38 +637,32 @@ sandbox, as in your own sessions. `ignore_user_config: true` does not drop the r
 
 ### Loading the user's configuration, or not
 
-Every delegate runs isolated, on your live configuration, or on a dedicated directory an account's
-`config_dir` names, and Claude, Codex and agy carry a billing promise that pi and opencode cannot;
-[ADR 0052](adr/0052-three-configuration-modes-and-model-cost-control.md) defines the modes, who
-pays, and `[blocked.<vendor>]` as the control over paid models, in one place.
+Set `ignore_user_config: true` for isolation or `false` to load a configuration.
+With `false`, the delegate reads the named account's `config_dir` when it has one.
+Without an account or a configured default, it reads your live configuration.
 
-`ignore_user_config` decides whether a delegate loads the user's own CLI configuration: settings,
-hooks and MCP servers. Every vendor loads it unless the machine file or the call says otherwise,
-because a delegate that runs as your own CLI runs with the providers, tools and rules you set up
-for it, while what it may *do* is held separately by the permissions above. The older spellings
-still work: `inherit_settings: true` on the MCP tools, `--inherit-settings` and `--isolated` on the
-command line, and `inherit_settings` on an account, which wins over the vendor's default; a call
-that spells the choice twice must agree with itself.
+| Delegate | Isolated | Live | Dedicated `config_dir` |
+| --- | --- | --- | --- |
+| Claude | Empty setting sources | Your settings | `CLAUDE_CONFIG_DIR` |
+| Codex | Isolated `codex exec` | Your settings | `CODEX_HOME` |
+| agy | Store-owned `agy-home` | Your agy home | An agy home, using the machine's login |
+| pi | Store-owned agent directory | Your pi agent directory | `PI_CODING_AGENT_DIR` and home |
+| opencode | Private home | Your settings | `OPENCODE_CONFIG_DIR` |
 
-Skipping it is what makes a consultation a second opinion rather than a second copy of your setup.
-An isolated delegate — `ignore_user_config: true` — has three guarantees a loading one does not. A
-blocking `Stop` hook cannot reopen the finished turn and blank its result; with your configuration
-loaded one can, and the transcript marks the reopened turn so the answer above it is still found.
-The delegate cannot re-enter `agentmux` through a configured MCP server. And what it saw depends
-far less on the machine it ran on, though an isolated Codex delegate still applies your own
-exec-policy rules (see [Permissions](#permissions-what-a-delegate-loads-and-may-do)).
+Use `[defaults.<vendor>] account` to select a dedicated profile by default.
+The vendor's `allow_user_config` limit applies to live and dedicated configurations.
+See [ADR 0052](adr/0052-three-configuration-modes-and-model-cost-control.md).
+
+Isolation skips the user configuration that supplies hooks and MCP servers.
+Codex still applies exec-policy rules, and agy still loads project tooling.
 
 ```bash
 agentmux ask --delegate claude --model opus --effort xhigh \
   --ignore-user-config "Review the diff against main for correctness bugs."
-
-agentmux ask ... --ignore-user-config=false   # load it, even where the machine's default skips it
 ```
 
-Isolation is imposed by *argument*, not by environment — no variable switches it on or off — except
-for agy, which has no such argument and is isolated by a home of its own (below). An account a
-checkout's own `agentmux.toml` selects runs isolated unless the call explicitly asks to load the
-configuration.
+An account selected by a checkout's `agentmux.toml` runs isolated unless the call explicitly
+asks to load the configuration.
 
 Every delegate is launched with `AGENTMUX_DELEGATE=1`, and `agentmux` refuses to launch a
 delegate — or to serve as an MCP server at all — when it finds itself inside one. An isolated
@@ -700,11 +694,8 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   too. It runs on your own agy login, the one `agentmux quota` reports unless your configuration
   sets agy's `HOME`: on Linux the login is in
   the operating system's keyring, and on macOS, where it is a file in the home, agentmux copies it
-  there from your home before each turn, so no second sign-in is needed. That keeps out your own
-  configuration only, which is narrower than Claude's isolation. With
-  `ignore_user_config: false` agy runs in your own home and loads all of it, as the other vendors
-  do, and its own sign-in decides what is billed. A follow-up cannot change which of the two a
-  consultation runs in, because its conversation is kept in that home.
+  there from your home before each turn. The same login is used in the dedicated home named by
+  an account. A follow-up keeps the home that holds the conversation.
   `[agy.defaults] ignore_user_config` and `[agy.limits] allow_user_config` work as they do for the
   other vendors.
 - **Its permissions are pinned per `sandbox` mode.** Every launch passes `--settings`, with deny
@@ -750,11 +741,8 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   since agy's terminal sandbox mounts a denied path read-only, so a call your other `ask` rules
   hold still ends the turn. agy takes none of the
   `network_access`, `permission_mode` or tool-list options.
-- **One login, so at most one account.** agy keeps its login in the operating system's keyring
-  on Linux and in its home on macOS, and reads no directory or credential an account could
-  name. An `[accounts.agy.<alias>]` table
-  may only label that login with a `description` and choose `inherit_settings`, there may be one,
-  and it must be the `[defaults.agy]` account.
+- **One login, so at most one account.** `[accounts.agy.<alias>]` can name a dedicated home with
+  `config_dir`, or label the machine's login as the default account. `quota` reports one login.
 - **A turn cannot be steered**: agy runs a message written to it mid-turn only as a new turn once
   the running one has finished ([ADR 0050](adr/0050-agy-turns-take-no-steer.md)).
 
@@ -774,12 +762,12 @@ names: `--model` is `provider/id`, exactly as one of the models `pi --list-model
 `ollama/qwen3.6:27b-64k` for a local Ollama model. Why it runs the way it does is in
 [ADR 0037](adr/0037-pi-driven-over-rpc-with-the-users-configuration.md):
 
-- **It always loads your configuration.** No flag of pi's skips its `settings.json` or the system
-  prompt files of its configuration directory, so a pi consultation runs with your login, models,
-  settings, skills, prompt templates and context files, and `ignore_user_config: true` is refused.
-  Every launch passes `--offline`, so pi installs nothing and refreshes no model catalog.
-  `PI_CODING_AGENT_DIR` is forwarded, so a relocated configuration is found.
-- **It loads your extensions**, so a guard you run as one sees the delegate's tool calls, unless
+- **Live configuration is the default.** A named `[accounts.pi.<alias>] config_dir` chooses a
+  dedicated agent directory. An isolated pi starts with a store-owned profile and skips
+  trust-gated project resources and context files. It can reach only models available to that
+  profile. Every launch uses `--offline`.
+- **It loads extensions from the selected profile**, so a guard you run as one sees the
+  delegate's tool calls, unless
   `enable_extensions` is `false`, from the caller or `[pi.defaults]`, or `[pi.limits]
   allow_extensions = false` rules them out; without them, every launch passes `--no-extensions`.
   With them, `--no-mcp` keeps pi's MCP servers out. An extension runs as your own code and can do
@@ -790,8 +778,7 @@ names: `--model` is `provider/id`, exactly as one of the models `pi --list-model
 - **Its tools only read.** They are `read`, `grep`, `find` and `ls`, which an extension cannot add
   to, though it can change what one of them does: pi itself runs no command and writes no file,
   and takes none of the `sandbox`, `network_access`, `permission_mode` or tool-list options.
-- **There are no pi accounts.** pi runs as your own login; an `[accounts.pi.<alias>]` table is
-  refused, and `quota` reports pi as unavailable, because pi reports no usage window.
+- **pi reports no usage window.** `quota` reports pi as unavailable.
 - **A turn can be steered** until it settles; agentmux drives every pi turn over `pi --mode rpc`,
   as it drives a Codex turn over its app-server.
 - **Its session is kept with the consultation**, in `pi/session.jsonl` of its directory, which a
@@ -882,8 +869,8 @@ reads, less the API keys [Billing safety](#billing-safety) removes — and nothi
 launching agent's session identity reaches it
 ([ADR 0022](adr/0022-delegate-env-from-allowlist.md)).
 
-What it loads besides depends on `ignore_user_config`. By default every vendor loads the user's own
-configuration, so its settings, hooks and MCP servers are part of the run. An isolated Claude
+What it loads besides depends on [the selected configuration mode](#loading-the-users-configuration-or-not).
+An isolated Claude
 delegate runs with `--setting-sources ""`, so no user, project or local settings load and no hook
 can reopen its finished turn, and with `--strict-mcp-config` and an empty MCP config so it cannot
 re-enter `agentmux`. An isolated Codex delegate runs with `--ignore-user-config`, which is what

@@ -28,37 +28,52 @@ const HOME_IN_STORE: &str = "agy-home";
 ///
 /// # Errors
 ///
-/// Returns [`DelegateError::AgyHomeUnknown`] for an isolated delegate without a run store,
-/// [`DelegateError::Environment`] when its home cannot be made or the user's login cannot be
-/// carried into it,
-/// [`DelegateError::AgySettingsUnreadable`] when agy's own settings file in the home the delegate
+/// Returns [`DelegateError::AgySettingsUnreadable`] when agy's settings file in the home the delegate
 /// runs in cannot be read, and [`DelegateError::AgyPathUnnameable`] when a delegate that may write
 /// would be granted a path agy's rules cannot name.
 pub(crate) fn native_args(
     model: &ModelId,
     effort: Option<&Effort>,
     plan: &TurnPlan<'_>,
-    isolation: Isolation,
     sandbox: SandboxMode,
-    env: &mut BTreeMap<String, String>,
-    store_root: Option<&Path>,
+    env: &BTreeMap<String, String>,
 ) -> Result<Vec<String>, DelegateError> {
-    let own_config = config_dir(env);
-    // Set over every other layer, so no account or request can move it; see ADR 0035.
-    if let Some(home) = point_at_home(env, isolation, store_root)? {
+    agy_args(model, effort, plan, sandbox, &agy_user_rules(env)?)
+}
+
+/// Prepare the chosen agy home with the machine's login.
+///
+/// # Errors
+///
+/// Returns [`DelegateError::AgyHomeUnknown`] without a store for an isolated delegate, or
+/// [`DelegateError::Environment`] when the home cannot be made or the login cannot be copied.
+pub(crate) fn configure_home(
+    env: &mut BTreeMap<String, String>,
+    isolation: Isolation,
+    store_root: Option<&Path>,
+    account_home: Option<&Path>,
+) -> Result<(), DelegateError> {
+    if let Some(home) = profile_home(isolation, store_root, account_home)? {
+        let own_config = config_dir(env);
         std::fs::create_dir_all(&home).map_err(|err| {
             DelegateError::Environment(format!(
-                "cannot create the home an isolated agy delegate runs in, {}: {err}",
+                "cannot create the agy delegate's home {}: {err}",
                 home.display()
             ))
         })?;
         // Without a home of the user's there is no login to follow, so the copy is left alone.
-        if let Some(own_config) = own_config {
-            carry_login(&own_config, &config_dir_in(&home))?;
+        let target_config = config_dir_in(&home);
+        if let Some(own_config) = own_config.filter(|own| *own != target_config) {
+            carry_login(&own_config, &target_config)?;
+        }
+        for name in ["HOME", "USERPROFILE"] {
+            env.insert(
+                crate::config::canonical_env_name(name),
+                home.to_string_lossy().into_owned(),
+            );
         }
     }
-    // Built from the complete environment, whose home is where agy reads its own settings.
-    agy_args(model, effort, plan, sandbox, &agy_user_rules(env)?)
+    Ok(())
 }
 
 /// The file in agy's configuration directory that holds its login where agy keeps it in the home,
@@ -455,34 +470,34 @@ fn agy_user_rules(env: &BTreeMap<String, String>) -> Result<AgyPermissionRules, 
         .map_err(|err| unreadable(err.to_string()))
 }
 
-/// Point `env` at the home an agy delegate under `isolation` runs in, and name that home when it
-/// is the one the run store at `store_root` keeps for an isolated delegate.
-///
-/// Only names it: the launch creates it, and a reader that only asks where the delegate's
-/// conversation is kept leaves it alone.
-/// Both spellings are set: `HOME`, and `USERPROFILE`, which is where agy looks on Windows.
+/// Where agy would look for its settings and conversations, without preparing the home.
 ///
 /// # Errors
 ///
 /// Returns [`DelegateError::AgyHomeUnknown`] for an isolated delegate without a store.
-pub(crate) fn point_at_home(
-    env: &mut BTreeMap<String, String>,
+pub(crate) fn planned_config_dir(
+    env: &BTreeMap<String, String>,
     isolation: Isolation,
     store_root: Option<&Path>,
+    account_home: Option<&Path>,
+) -> Result<Option<PathBuf>, DelegateError> {
+    Ok(profile_home(isolation, store_root, account_home)?
+        .as_deref()
+        .map(config_dir_in)
+        .or_else(|| config_dir(env)))
+}
+
+/// The home chosen by agentmux, if a dedicated or isolated profile applies.
+fn profile_home(
+    isolation: Isolation,
+    store_root: Option<&Path>,
+    account_home: Option<&Path>,
 ) -> Result<Option<PathBuf>, DelegateError> {
     if isolation.inherits() {
-        return Ok(None);
+        return Ok(account_home.map(Path::to_path_buf));
     }
-    let home = store_root
-        .ok_or(DelegateError::AgyHomeUnknown)?
-        .join(HOME_IN_STORE);
-    for name in ["HOME", "USERPROFILE"] {
-        env.insert(
-            crate::config::canonical_env_name(name),
-            home.to_string_lossy().into_owned(),
-        );
-    }
-    Ok(Some(home))
+    let root = store_root.ok_or(DelegateError::AgyHomeUnknown)?;
+    Ok(Some(root.join(HOME_IN_STORE)))
 }
 
 /// What an agy turn reads on stdin: its question as the one stream-json record agy takes.

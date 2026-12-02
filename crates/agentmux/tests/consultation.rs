@@ -769,6 +769,106 @@ fn an_isolated_agy_turn_runs_on_the_users_own_login() -> Result<()> {
     Ok(())
 }
 
+/// A dedicated agy home carries the machine login and keeps the conversation.
+#[gtest]
+fn an_agy_follow_up_cannot_move_to_another_account_home() -> Result<()> {
+    let harness = harness([
+        Script::completed(fixtures::AGY_TOOL_USE),
+        Script::completed(fixtures::AGY_RESUME),
+    ])?;
+    let root = harness.dir.path();
+    let guarded = root.join("guarded");
+    let other = root.join("other");
+    std::fs::create_dir(&guarded)?;
+    std::fs::create_dir(&other)?;
+    // The launcher matches its test directory lexically, while the profile resolves symlinks
+    // above it too, including the temporary directory on macOS.
+    let conversations = guarded.join(".gemini/antigravity-cli/conversations");
+    std::fs::create_dir_all(&conversations)?;
+    std::fs::write(
+        agentmux::testing::saved_session(
+            Vendor::Agy,
+            &conversations,
+            "e4c7ded7-2bf0-480b-9326-24191d51e4ba",
+        )
+        .or_fail()?,
+        "",
+    )?;
+    let login = PathBuf::from(".gemini/antigravity-cli/antigravity-oauth-token");
+    let own = root.join("home").join(&login);
+    std::fs::create_dir_all(own.parent().or_fail()?)?;
+    std::fs::write(&own, "the user's login")?;
+    let request_home = root.join("request-home");
+    let wrong_login = request_home.join(&login);
+    std::fs::create_dir_all(wrong_login.parent().or_fail()?)?;
+    std::fs::write(&wrong_login, "another login")?;
+    let configure = |home: &std::path::Path| {
+        agentmux::testing::write_config_file(
+            root.join("home/agentmux.toml"),
+            indoc::formatdoc! {r#"
+                [launch]
+                request_env = ["HOME"]
+
+                [accounts.agy.guarded]
+                config_dir = {home:?}
+            "#},
+        )
+    };
+    #[cfg(unix)]
+    let profile = {
+        let link = root.join("profile");
+        std::os::unix::fs::symlink(&guarded, &link)?;
+        link
+    };
+    #[cfg(not(unix))]
+    let profile = guarded.clone();
+    configure(&profile)?;
+    let agy = Delegate {
+        model: ModelId::parse("gemini-3.8-flash-low").or_fail()?,
+        effort: None,
+        account: AccountChoice::Named(AccountAlias::parse("guarded").or_fail()?),
+        isolation: None,
+        permissions: Permissions::Agy {
+            sandbox: SandboxMode::ReadOnly,
+        },
+    };
+    let mut launch = request(agy, "review this");
+    launch
+        .env
+        .insert("HOME".to_owned(), request_home.display().to_string());
+    let started = harness.store.start(&launch)?;
+    assert_that!(
+        std::fs::read_to_string(guarded.join(&login))?,
+        eq("the user's login")
+    );
+    harness.store.follow_up(&started.run_id, "Again?")?;
+    assert_that!(harness.store.status(&started.run_id)?.resumable, eq(true));
+
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&profile)?;
+        std::os::unix::fs::symlink(&other, &profile)?;
+    }
+    #[cfg(not(unix))]
+    configure(&other)?;
+    let status = harness.store.status(&started.run_id)?;
+    assert_that!(
+        status.follow_up_refused,
+        some(contains_substring("agy's home changed"))
+    );
+    assert_that!(
+        harness.store.follow_up(&started.run_id, "Again?"),
+        err(matches_pattern!(RunError::NotResumable(eq(
+            &NotResumable::AgyHomeChanged {
+                run_id: started.run_id,
+            }
+        ))))
+    );
+    assert_that!(other.join(login).exists(), eq(false));
+    assert_that!(harness.launcher.launches().len(), eq(2));
+    Ok(())
+}
+
 /// A label given at `start` names the consultation everywhere a caller looks, a follow-up's own
 /// label takes over from its turn on, and a follow-up that names none keeps the current one.
 #[gtest]

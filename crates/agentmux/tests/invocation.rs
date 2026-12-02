@@ -2354,6 +2354,92 @@ fn a_pi_turn_carries_no_credential_into_its_launch() -> Result<()> {
     Ok(())
 }
 
+/// Pi selects the live, dedicated or isolated settings and home before launching.
+#[gtest]
+fn a_pi_turn_uses_the_selected_configuration() -> Result<()> {
+    let state = tempfile::tempdir().or_fail()?;
+    let home = state.path().join("home");
+    let live = home.join("pi");
+    let guarded = state.path().join("guarded");
+    std::fs::create_dir(&guarded).or_fail()?;
+    let config = state.path().join("agentmux.toml");
+    agentmux::testing::write_config_file(
+        &config,
+        indoc::formatdoc! {"
+            [accounts.pi.guarded]
+            config_dir = {guarded:?}
+        "},
+    )?;
+    let env = BTreeMap::from([
+        ("HOME".to_owned(), home.display().to_string()),
+        ("PI_CODING_AGENT_DIR".to_owned(), live.display().to_string()),
+        (
+            agentmux::config::CONFIG_PATH_ENV.to_owned(),
+            config.display().to_string(),
+        ),
+    ]);
+    let launcher = Arc::new(ScriptedLauncher::default());
+    let root = state.path().join("state");
+    let store = RunStore::open(&root, launcher.clone(), env)?.with_driver("/opt/agentmux");
+    let guarded_account = AccountChoice::Named(AccountAlias::parse("guarded").or_fail()?);
+    for (account, isolation) in [
+        (AccountChoice::Default, None),
+        (guarded_account.clone(), None),
+        (guarded_account, Some(Isolation::Isolated)),
+    ] {
+        if isolation == Some(Isolation::Isolated) {
+            std::fs::remove_dir(&guarded).or_fail()?;
+        }
+        store.start(&StartRequest {
+            delegate: Delegate {
+                model: model("ollama/test")?,
+                effort: None,
+                account,
+                isolation,
+                permissions: Permissions::Pi { extensions: None },
+            },
+            question: "q".to_owned(),
+            cwd: state.path().to_path_buf(),
+            retention: Retention::Ttl,
+            env: BTreeMap::new(),
+            billing: None,
+            force_codex_exec: false,
+            label: None,
+        })?;
+    }
+
+    let launches = launcher.launches();
+    let isolated = store.root().join("pi-agent");
+    assert_that!(
+        launches
+            .iter()
+            .map(|launch| launch
+                .env
+                .get("PI_CODING_AGENT_DIR")
+                .map(std::path::PathBuf::from))
+            .collect::<Vec<_>>(),
+        elements_are![some(eq(&live)), some(eq(&guarded)), some(eq(&isolated))]
+    );
+    assert_that!(
+        launches
+            .iter()
+            .map(|launch| launch.env.get("HOME").map(std::path::PathBuf::from))
+            .collect::<Vec<_>>(),
+        elements_are![some(eq(&home)), some(eq(&guarded)), some(eq(&isolated))]
+    );
+    let launch = launches.last().or_fail()?;
+    let plan = PiPlan::read(Path::new(launch.args.get(1).or_fail()?)).or_fail()?;
+    assert_that!(
+        plan.args,
+        all![
+            contains(eq("--no-approve")),
+            contains(eq("--no-extensions")),
+            contains(eq("--no-context-files"))
+        ]
+    );
+    Ok(())
+}
+
 /// A pi consultation loads pi's extensions unless it asks not to, or the machine file says
 /// otherwise: with them, pi keeps its MCP servers out; without them, every extension.
 /// Under `allow_extensions = false` a consultation that names nothing runs without them, and one
