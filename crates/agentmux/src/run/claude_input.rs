@@ -6,8 +6,8 @@
 //!
 //! 1. A line the writer finished with is collected, and a steer it could not write is rejected.
 //! 2. Read completed capture lines, including any tool questions or replies Claude has taken.
-//! 3. Service control requests before ordinary steers. Close input once the result has had time
-//!    to be followed by a hook and there are no outstanding control requests.
+//! 3. Service control requests before ordinary steers. Close input when the session is idle after
+//!    its result, or at the result when Claude reports no session state.
 //!
 //! The writer is a thread of its own, which writes one line at a time, so a Claude that stops
 //! reading its input never keeps the supervisor from seeing a cancellation or Claude's exit.
@@ -29,7 +29,6 @@ use uuid::Uuid;
 
 use crate::driver::QUESTION_REPLY_TIMEOUT;
 use crate::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply, SteerRequest};
-use crate::vendor::claude::fold::InputBoundary;
 use crate::vendor::claude::questions::{
     ControlLifetime, Question, control_reply, decline, tool_results,
 };
@@ -48,8 +47,6 @@ pub(super) const CANCELLING: &str = "the turn is being cancelled";
 pub(super) const EXITED: &str = "Claude has exited";
 
 const CONTROL_WRITE_GRACE: Duration = Duration::from_secs(5);
-// The same between-turn ceiling as the Claude Agent SDK.
-const SESSION_IDLE_GRACE: Duration = Duration::from_mins(10);
 
 /// The input of one Claude turn, while its supervisor watches the turn.
 pub(super) struct ClaudeInput {
@@ -66,7 +63,6 @@ pub(super) struct ClaudeInput {
     controls: VecDeque<Value>,
     questions: BTreeMap<String, (Question, Instant)>,
     replies: BTreeMap<String, ClaimedSteer>,
-    last_result: Option<Instant>,
     lifetime: ControlLifetime,
     control_failed: bool,
 }
@@ -110,7 +106,6 @@ impl ClaudeInput {
             controls: VecDeque::new(),
             questions: BTreeMap::new(),
             replies: BTreeMap::new(),
-            last_result: None,
             lifetime: ControlLifetime::default(),
             control_failed: false,
         };
@@ -151,33 +146,26 @@ impl ClaudeInput {
             let line = decline(&id, "Timed out waiting for an answer from the caller.");
             self.send_control(&line, None);
         } else {
-            self.serve_mailbox(store, run_id)?;
+            self.serve_mailbox(store, run_id);
         }
         Ok(())
     }
 
-    fn serve_mailbox(&mut self, store: &RunStore, run_id: &RunId) -> Result<(), &'static str> {
+    fn serve_mailbox(&mut self, store: &RunStore, run_id: &RunId) {
         if self.lifetime.closed() {
             self.close(store, run_id, FINISHING);
-            return Ok(());
+            return;
         }
         if self.lifetime.saw_result() {
-            if self.questions.is_empty()
-                && self
-                    .last_result
-                    .is_some_and(|at| at.elapsed() >= SESSION_IDLE_GRACE)
-            {
-                return Err("Claude never became idle after reporting its result");
-            }
             if !self.questions.is_empty()
                 && let Some(claim) = self.mailbox.claim_answer()
             {
                 self.answer_question(claim);
             }
-            return Ok(());
+            return;
         }
         let Some(claim) = self.mailbox.claim_next() else {
-            return Ok(());
+            return;
         };
         match (claim.uuid(), &claim.request) {
             (Some(id), SteerRequest::Message { text }) => {
@@ -186,7 +174,6 @@ impl ClaudeInput {
             (_, SteerRequest::Answer { .. }) => self.answer_question(claim),
             (None, SteerRequest::Message { .. }) => self.reject(&claim, "its id is not a UUID"),
         }
-        Ok(())
     }
 
     fn send_control(&mut self, response: &Value, tool: Option<String>) {
@@ -222,9 +209,6 @@ impl ClaudeInput {
         };
         let tool = question.tool_use_id.clone();
         self.questions.remove(id);
-        if self.last_result.is_some() {
-            self.last_result = Some(Instant::now());
-        }
         self.replies.insert(tool.clone(), claim);
         self.send_control(&response, Some(tool));
     }
@@ -337,11 +321,6 @@ impl ClaudeInput {
 
     fn handle_capture(&mut self, line: &Value) {
         self.lifetime.observe(line);
-        match InputBoundary::of(line) {
-            Some(InputBoundary::Closes) => self.last_result = Some(Instant::now()),
-            Some(InputBoundary::Opens) => self.last_result = None,
-            None => {}
-        }
         let kind = line.get("type").and_then(Value::as_str);
         let id = line.get("request_id").and_then(Value::as_str);
         match (kind, id) {
@@ -495,7 +474,6 @@ mod tests {
             controls: VecDeque::new(),
             questions: BTreeMap::new(),
             replies: BTreeMap::new(),
-            last_result: None,
             lifetime: ControlLifetime::default(),
             control_failed: false,
         };
@@ -533,7 +511,6 @@ mod tests {
             controls: VecDeque::new(),
             questions: BTreeMap::new(),
             replies: BTreeMap::new(),
-            last_result: None,
             lifetime: ControlLifetime::default(),
             control_failed: false,
         };
