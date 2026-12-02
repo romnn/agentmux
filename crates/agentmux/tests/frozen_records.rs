@@ -392,7 +392,10 @@ fn a_frozen_agy_record_continues_isolated() -> Result<()> {
 
 #[gtest]
 fn a_frozen_pi_record_keeps_the_driver_and_its_session_file() -> Result<()> {
-    let mut machine = Machine::new([Script::completed(fixtures::PI_TOOL_USE)])?;
+    let mut machine = Machine::new([
+        Script::completed(fixtures::PI_TOOL_USE),
+        Script::completed(fixtures::PI_TOOL_USE),
+    ])?;
     machine.store = machine.store.with_driver("/opt/agentmux");
     let (meta, invocation) = records(Vendor::Pi)?;
     let run_id = machine.frozen(
@@ -421,6 +424,11 @@ fn a_frozen_pi_record_keeps_the_driver_and_its_session_file() -> Result<()> {
     assert_that!(plan.session.file, eq(&run.join("pi/session.jsonl")));
     assert_that!(plan.session.expect_id, none());
     assert_that!(plan.billing, eq(Billing::Subscription));
+
+    // Consultations recorded before pi enabled extensions keep them off on follow-up.
+    machine.store.follow_up(&run_id, "again")?;
+    let resumed = PiPlan::read(&run.join("turns/0002/pi-rpc.json")).or_fail()?;
+    assert_that!(resumed.args, contains(eq("--no-extensions")));
     Ok(())
 }
 
