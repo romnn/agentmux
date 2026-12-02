@@ -430,7 +430,8 @@ cheerfully, and anything ranking on "least used" would route straight to the bro
 ### Overloaded models
 
 A turn whose model is at capacity reports `failed (model overloaded)` in `status`.
-Its supervisor waits 30 seconds and sends `continue` with the same session and model. Each
+If its session can be resumed, the supervisor waits 30 seconds and sends `continue` with the same
+session and model. A session must have a reply or tool call to continue. Each
 further overload in a row doubles the wait, up to 15 minutes, and after 12 automatic resumes in a
 row that all failed again, overloaded or [rate limited](#rate-limits), agentmux stops and says so.
 A turn that ends any other way, or a follow-up of your own, ends the run.
@@ -796,7 +797,7 @@ names: `--model` is `provider/id`, exactly as one of the models `pi --list-model
 - **Its session is kept with the consultation**, in `pi/session.jsonl` of its directory, which a
   follow-up resumes; `continue_fresh` starts another.
 
-After pi's provider retries give up on an overload, agentmux [resumes the turn](#overloaded-models).
+After pi's provider retries give up on an overload, agentmux can [resume the turn](#overloaded-models).
 A turn's spend is every usage pi reported during it, with cache reads and writes counted beside the input;
 pi's price is an estimate from its model catalog and is not kept.
 
@@ -868,8 +869,8 @@ endpoint's `reasoning_effort` accepts, which `--effort` may then name; opencode 
 consultation that asks for `subscription`, and a follow-up is refused once its provider's
 `base_url` or `api_key_env` changes.
 
-After opencode's provider retries give up on an overload, agentmux [resumes the turn](#overloaded-models)
-with the same configuration directory.
+After opencode's provider retries give up on an overload, agentmux can
+[resume the turn](#overloaded-models) with the same configuration directory.
 A turn's spend is every step's and compaction's usage, with cache reads and writes counted beside
 the input; opencode's price is an estimate from its model catalog and is not kept.
 
