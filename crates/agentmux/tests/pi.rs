@@ -525,15 +525,17 @@ fn a_follow_up_into_another_session_fails() -> Result<()> {
     Ok(())
 }
 
-/// The model must name exactly one of pi's models as `provider/id`: one it does not name, and one
-/// two of them spell alike, both fail naming what pi offers, and no model is set.
+/// The model must name exactly one of pi's models as `provider/id`: one it does not name, which
+/// fails as a model not found, and one two of them spell alike, both fail naming what pi offers,
+/// and no model is set.
 #[gtest]
 fn a_model_must_name_exactly_one_of_pis() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
-    for (model, offered) in [
+    for (model, offered, said) in [
         (
             "ollama/llama",
             json!([{"provider": "ollama", "id": "qwen"}]),
+            "the model `ollama/llama` is not found among the models pi offers, which are: ",
         ),
         (
             "my/slashed/qwen",
@@ -541,6 +543,7 @@ fn a_model_must_name_exactly_one_of_pis() -> Result<()> {
                 {"provider": "my", "id": "slashed/qwen"},
                 {"provider": "my/slashed", "id": "qwen"},
             ]),
+            "names 2 of the models pi offers, which are: ",
         ),
     ] {
         let mut plan = plan(dir.path())?;
@@ -561,7 +564,7 @@ fn a_model_must_name_exactly_one_of_pis() -> Result<()> {
 
         expect_that!(
             driven.outcome,
-            matches_pattern!(DriverOutcome::Failed(contains_substring("which are: "))),
+            matches_pattern!(DriverOutcome::Failed(contains_substring(said))),
             "{model}"
         );
         expect_that!(

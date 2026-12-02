@@ -411,7 +411,10 @@ fn probing_a_missing_config_dir_creates_nothing() -> Result<()> {
         Observation::Unavailable { reason } => reason.clone(),
         Observation::Reported { .. } => panic!("a missing directory cannot report figures"),
     };
-    assert_that!(reason, contains_substring("is no existing absolute directory"));
+    assert_that!(
+        reason,
+        contains_substring("is no existing absolute directory")
+    );
     assert_that!(reason, contains_substring("not been logged in"));
     assert_that!(
         missing.exists(),

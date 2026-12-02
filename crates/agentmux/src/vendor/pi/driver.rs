@@ -650,13 +650,21 @@ impl TurnDriver<'_> {
             .iter()
             .filter(|model| named(model) == wanted)
             .collect();
+        let offered = || models.iter().map(named).collect::<Vec<_>>().join(", ");
         let [model] = matching.as_slice() else {
-            let offered: Vec<String> = models.iter().map(named).collect();
-            return Err(SetupExit::Failed(format!(
-                "`{wanted}` names {} of the models pi offers, which are: {}",
-                matching.len(),
-                offered.join(", ")
-            )));
+            // Worded as the turn's failure classifier reads a model that is unavailable.
+            return Err(SetupExit::Failed(if matching.is_empty() {
+                format!(
+                    "the model `{wanted}` is not found among the models pi offers, which are: {}",
+                    offered()
+                )
+            } else {
+                format!(
+                    "`{wanted}` names {} of the models pi offers, which are: {}",
+                    matching.len(),
+                    offered()
+                )
+            }));
         };
         self.call(json!({
             "type": "set_model",

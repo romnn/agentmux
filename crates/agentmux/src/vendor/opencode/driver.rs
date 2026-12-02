@@ -709,8 +709,9 @@ impl TurnDriver<'_> {
         })?;
         let Some(model) = model else {
             let offered: Vec<String> = models(&catalog).map(model_name).collect();
+            // Worded as the turn's failure classifier reads a model that is unavailable.
             return Err(Stop::Failed(format!(
-                "opencode does not offer `{wanted}`; it offers: {}",
+                "the model `{wanted}` is not found among those opencode offers: {}",
                 offered.join(", ")
             )));
         };
@@ -724,7 +725,8 @@ impl TurnDriver<'_> {
             }
             if !variants.contains(&effort.as_str()) {
                 return Err(Stop::Failed(format!(
-                    "`{wanted}` has no variant `{effort}`; it has `{}`",
+                    "the variant `{effort}` is not supported by the model `{wanted}`, which has \
+                     `{}`",
                     variants.join("`, `")
                 )));
             }
