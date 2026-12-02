@@ -56,9 +56,7 @@ use codex_app_server_protocol::{Method as _, RawParams, rollout, types as wire};
 use serde_json::Value;
 
 use super::protocol::{ThreadId, TurnId};
-use crate::vendor::codex::fold::{
-    CaptureEvent, CapturedQuestion, CapturedQuestions, UndecodedServerOutput,
-};
+use crate::vendor::codex::fold::{CaptureEvent, CapturedQuestions, UndecodedServerOutput};
 
 /// How the turn ended, as far as the stream says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,9 +155,10 @@ fn questions_event(
         asked_at: DateTime::from_timestamp_millis(completed_at_ms).unwrap_or_else(Utc::now),
         questions: questions
             .into_iter()
-            .map(|question| CapturedQuestion {
+            .map(|question| crate::transcript::QuestionPrompt {
                 title: question.title,
                 options: question.options.unwrap_or_default(),
+                multiple: false,
             })
             .collect(),
     })

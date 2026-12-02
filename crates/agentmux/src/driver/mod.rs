@@ -47,6 +47,9 @@
 mod leftovers;
 pub mod mailbox;
 
+/// How long a delegate may hold a turn for a reply.
+pub(crate) const QUESTION_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 use std::collections::BTreeMap;
 use std::io::{PipeWriter, Write};
 use std::path::Path;

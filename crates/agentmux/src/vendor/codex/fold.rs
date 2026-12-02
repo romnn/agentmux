@@ -43,7 +43,7 @@ use serde_json::Value;
 
 use crate::delegate::SessionRef;
 use crate::stream::{Fold, MALFORMED_LINE, TurnInput, classify_reported, complete_lines};
-use crate::transcript::{AskedQuestion, Message, Outcome, Role, SpendReport, Turn, Usage};
+use crate::transcript::{Message, Outcome, QuestionPrompt, Role, SpendReport, Turn, Usage};
 
 /// One line of a Codex capture: an event `codex exec --json` writes, or one agentmux adds.
 ///
@@ -103,17 +103,7 @@ pub struct CapturedQuestions {
     /// When codex completed the item.
     pub asked_at: DateTime<Utc>,
     /// The questions, in the order the delegate asked them.
-    pub questions: Vec<CapturedQuestion>,
-}
-
-/// One question the delegate asked.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CapturedQuestion {
-    /// The whole question, with the context the delegate gave for it.
-    pub title: String,
-    /// The answers it suggests, its recommendation first; empty for a free-text question.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub options: Vec<String>,
+    pub questions: Vec<QuestionPrompt>,
 }
 
 /// What the server said that could not be read.
@@ -208,29 +198,6 @@ fn complete(turn: &mut Turn, completed: &exec::TurnCompletedEvent) {
     });
 }
 
-/// Add the questions one call asked to `turn`, numbered on from those it asked before, and the
-/// message that shows them, in the text codex itself gives that item.
-fn record_questions(turn: &mut Turn, asked: CapturedQuestions) {
-    let mut shown = Vec::with_capacity(asked.questions.len());
-    for CapturedQuestion { title, options } in asked.questions {
-        let mut lines = vec![title.clone()];
-        lines.extend(options.iter().map(|option| format!("- {option}")));
-        shown.push(lines.join("\n"));
-        let number = u32::try_from(turn.delegate_questions.len())
-            .unwrap_or(u32::MAX)
-            .saturating_add(1);
-        turn.delegate_questions.push(AskedQuestion {
-            number,
-            title,
-            options,
-            asked_at: asked.asked_at,
-        });
-    }
-    if !shown.is_empty() {
-        turn.messages.push(Message::question(shown.join("\n\n")));
-    }
-}
-
 /// The reply the delegate is still writing: the deltas of an item the capture has not completed.
 #[derive(Debug)]
 struct StreamingReply {
@@ -259,13 +226,12 @@ fn record_own_event(
 ) {
     match event {
         CaptureEvent::Steer { text } => {
-            turn.messages.push(Message::steer(text));
-            turn.questions_before_last_steer = Some(turn.delegate_questions.len());
+            turn.record_steer(text);
         }
         // A reply that asks questions completes as them.
         CaptureEvent::Question(asked) => {
             complete_streaming(streaming, Some(&asked.id));
-            record_questions(turn, asked);
+            turn.record_questions(asked.questions, Some(asked.asked_at), None);
         }
         CaptureEvent::AgentMessageDelta { item_id, delta } => match streaming {
             Some(reply) if reply.item_id == item_id => reply.text.push_str(&delta),

@@ -249,9 +249,15 @@ impl TurnQuestion {
 
     /// The questions one turn asked.
     pub(crate) fn of_turn(turn: &crate::transcript::Turn) -> impl Iterator<Item = Self> + '_ {
-        turn.delegate_questions.iter().map(|question| Self {
-            turn: turn.index.saturating_add(1),
-            question: question.clone(),
+        turn.delegate_questions.iter().map(|question| {
+            let mut question = question.clone();
+            if turn.outcome.is_terminal() {
+                question.reply_to = None;
+            }
+            Self {
+                turn: turn.index.saturating_add(1),
+                question,
+            }
         })
     }
 }

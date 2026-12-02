@@ -985,24 +985,27 @@ have no deadline of their own:
   turn and exits 0 completed, 10 failed, 11 cancelled, 124 when `--timeout` passed first, 1 when
   agentmux itself failed and 2 for an id or a turn there is not.
 
-A Codex delegate can ask you a question mid-turn, through Codex's `request_user_input_async`, and
-carry on without waiting for the answer. The transcript shows each under `### assistant (question)`,
-`status` lists every one with its turn, number, options and age, and `list` counts those no steer
-or follow-up has followed since. agentmux does not track whether one was answered, only whether you
-sent something after it: reply with `steer` while the turn runs, or `follow_up` once it has
-settled. To hear of a question while a reply can still reach the turn, wait with
-`--or-delegate-question` (`or_delegate_question: true` on the tool), which also returns, exiting
-12, as soon as the running turn has asked more than `--delegate-questions-seen N` questions; rearm
-it with the number of the last question it returned:
+Delegate questions appear in the transcript under `### assistant (question)`. Use `status` for
+the turn number, prompt and choices. To hear a question while the turn runs, wait with
+`--or-delegate-question` (`or_delegate_question: true` in MCP). The CLI exits 12 on a question.
+Pass its last question number to `--delegate-questions-seen` when you wait again.
 
 ```bash
-# Exits 12 on question 1.
 agentmux wait <run-id> --or-delegate-question
-# Reply, if you want to.
-agentmux steer <run-id> 'Assume valid namespace names.'
-# The next question, or the settled turn.
+agentmux steer <run-id> --reply-to '1:<request-id>' --answers '["Staging"]'
 agentmux wait <run-id> --or-delegate-question --delegate-questions-seen 1
 ```
+
+- **Claude and opencode** can wait for an addressed reply. Use the `reply_to` value from
+  `status` or `wait` and give one answer per prompt in order. A multiple-choice prompt that
+  accepts several selections takes an array of strings. In MCP, send
+  `steer {"run_id":"…","reply_to":"…","answers":["…"]}`.
+  Use `--decline` or omit the MCP `answers` to decline. Agentmux declines an unanswered request
+  after two minutes. OpenCode enables the question tool on newly created sessions.
+- **Codex over its app-server** can carry on after asking. Reply with an ordinary `steer` while
+  it runs or a `follow-up` after settlement.
+- **Pi** reports extension dialogs and declines them automatically. **agy** reports questions from
+  its headless session log when the turn settles. Use a `follow-up` to continue the conversation.
 
 A wait is pinned to one turn — the newest when it starts, or `--turn N`, counted from 1 — and a
 follow-up started meanwhile is not returned in its place. `ask`, `result` with `wait_seconds`, and

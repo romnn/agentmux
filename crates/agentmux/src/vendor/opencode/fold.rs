@@ -34,6 +34,8 @@ use crate::stream::{
 };
 use crate::transcript::{FailureKind, Message, Outcome, Role, Turn, UnrecognisedEvents, Usage};
 
+use super::questions::{fold_close, fold_open};
+
 /// One line of the capture, by its `type`.
 ///
 /// Every session event opencode 2.4.1 sends is named, the ones with nothing to fold included;
@@ -84,6 +86,10 @@ enum Event {
     ToolFailed { data: ToolFailure },
     #[serde(rename = "session.retry.scheduled")]
     Retry { data: Retry },
+    #[serde(rename = "form.created")]
+    FormCreated {},
+    #[serde(rename = "form.replied", alias = "form.cancelled")]
+    FormClosed {},
     /// The events with nothing to fold.
     #[serde(
         rename = "session.created",
@@ -127,10 +133,7 @@ enum Event {
         alias = "session.revert.cleared",
         alias = "session.revert.committed",
         alias = "permission.asked",
-        alias = "permission.replied",
-        alias = "form.created",
-        alias = "form.replied",
-        alias = "form.cancelled"
+        alias = "permission.replied"
     )]
     Narration {},
     #[serde(other)]
@@ -259,7 +262,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                     input = TurnInput::Open;
                 }
             }
-            Event::Steer { text } => turn.messages.push(Message::steer(text)),
+            Event::Steer { text } => turn.record_steer(text),
             Event::TurnEnded {} => {
                 input = TurnInput::Closed;
                 if let Some(outcome) = ending.take() {
@@ -313,6 +316,8 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                 "delegate warning: opencode retries, attempt {}, after: {}",
                 data.attempt, data.error.message
             ))),
+            Event::FormCreated {} => fold_open(&mut turn, &value),
+            Event::FormClosed {} => fold_close(&mut turn, &value),
             Event::Succeeded {}
             | Event::Failed { .. }
             | Event::Interrupted { .. }

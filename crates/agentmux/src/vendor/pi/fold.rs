@@ -29,7 +29,9 @@ use crate::delegate::SessionRef;
 use crate::stream::{
     Fold, MALFORMED_LINE, TurnInput, classify_reported, complete_lines, report_spend,
 };
-use crate::transcript::{FailureKind, Message, Outcome, Role, Turn, UnrecognisedEvents, Usage};
+use crate::transcript::{
+    FailureKind, Message, Outcome, QuestionPrompt, Role, Turn, UnrecognisedEvents, Usage,
+};
 
 /// One line of the capture, by its `type`.
 ///
@@ -88,6 +90,8 @@ enum Event {
         title: Option<String>,
         #[serde(default)]
         message: Option<String>,
+        #[serde(default)]
+        options: Vec<String>,
     },
     #[serde(rename_all = "camelCase")]
     AutoRetryStart {
@@ -237,7 +241,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
             Event::Session { id } => session = SessionRef::parse(&id).ok().or(session),
             Event::Steer { text } => {
                 unclaimed = false;
-                turn.messages.push(Message::steer(text));
+                turn.record_steer(text);
             }
             Event::Warning { message } => turn.messages.push(Message::synthetic(message)),
             Event::AgentStart {} if input == TurnInput::Pending => input = TurnInput::Open,
@@ -268,11 +272,18 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
             }
             event @ (Event::ToolExecutionEnd { .. }
             | Event::AutoRetryStart { .. }
-            | Event::AutoRetryEnd { .. }
-            | Event::ExtensionUiRequest { .. }) => {
+            | Event::AutoRetryEnd { .. }) => {
                 turn.used_tools |= matches!(event, Event::ToolExecutionEnd { .. });
                 turn.messages
                     .extend(note_of(&event).map(Message::synthetic));
+            }
+            Event::ExtensionUiRequest {
+                method,
+                title,
+                message,
+                options,
+            } => {
+                fold_dialog(&mut turn, &method, title, message, options);
             }
             Event::CompactionEnd {
                 result: Some(Reported { usage: Some(spent) }),
@@ -320,6 +331,38 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
     }
 }
 
+fn fold_dialog(
+    turn: &mut Turn,
+    method: &str,
+    title: Option<String>,
+    message: Option<String>,
+    mut options: Vec<String>,
+) {
+    if !matches!(method, "select" | "confirm" | "input" | "editor") {
+        return;
+    }
+    let title = [title, message]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(": ");
+    if method == "confirm" {
+        options.extend(["Yes".to_owned(), "No".to_owned()]);
+    }
+    turn.record_questions(
+        vec![QuestionPrompt {
+            title,
+            options,
+            multiple: false,
+        }],
+        None,
+        None,
+    );
+    turn.messages.push(Message::synthetic(format!(
+        "a pi extension opened a `{method}` dialog. Pi dialogs are declined."
+    )));
+}
+
 /// What an extension added to the conversation, a user message no steer claimed or a custom one,
 /// as an injection, unless it is empty.
 fn injected(message: &PiMessage) -> Option<Message> {
@@ -327,7 +370,7 @@ fn injected(message: &PiMessage) -> Option<Message> {
     (!text.trim().is_empty()).then(|| Message::hook_context(text))
 }
 
-/// The note a failed tool call, one of pi's retries or an extension's dialog leaves in the turn, if
+/// The note a failed tool call or one of pi's retries leaves in the turn, if
 /// any.
 fn note_of(event: &Event) -> Option<String> {
     let reason =
@@ -356,21 +399,6 @@ fn note_of(event: &Event) -> Option<String> {
             "delegate warning: pi gave up retrying: {}",
             reason(final_error)
         )),
-        Event::ExtensionUiRequest {
-            method,
-            title,
-            message,
-        } if matches!(method.as_str(), "select" | "confirm" | "input" | "editor") => {
-            let asked: Vec<&str> = [title, message]
-                .into_iter()
-                .flatten()
-                .map(String::as_str)
-                .collect();
-            Some(format!(
-                "a pi extension opened a `{method}` dialog, which no one is there to answer: {}",
-                asked.join(": ")
-            ))
-        }
         _ => None,
     }
 }

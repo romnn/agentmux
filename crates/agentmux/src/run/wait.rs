@@ -14,8 +14,10 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::delegate::Vendor;
 use crate::stream::Fold;
 use crate::transcript::{Turn, turn_number};
+use crate::vendor::agy::questions as agy_questions;
 
 use super::RunStore;
 use super::error::RunError;
@@ -256,7 +258,12 @@ impl RunStore {
         let frozen_len =
             read_json::<SettledRecord>(&dir.settled())?.map(|record| record.events_len);
         let turn = self.fold_capture(&target, frozen_len)?;
-        Ok(TurnQuestion::of_turn(&turn).collect())
+        Ok(TurnQuestion::of_turn(&turn)
+            .map(|mut asked| {
+                asked.question.reply_to = None;
+                asked
+            })
+            .collect())
     }
 
     /// Fold one turn's capture, as far as `limit` bytes of it, with no side effect: nothing is
@@ -272,13 +279,18 @@ impl RunStore {
         let (events, _) = read_complete_records(&dir.events(), limit)?;
         let supervisor = read_json::<SupervisorRecord>(&dir.supervisor())?;
         let input = settle::stream_input(&dir, mode, supervisor.as_ref())?;
-        let Fold { turn, .. } = settle::fold_events(
+        let Fold { mut turn, .. } = settle::fold_events(
             vendor,
             target.turn_index,
             &question,
             &events,
             input.as_ref(),
         );
+        if vendor == Vendor::Agy
+            && let Some(recorded) = read_json(&dir.agy_questions())?
+        {
+            agy_questions::record(&mut turn, recorded);
+        }
         Ok(turn)
     }
 

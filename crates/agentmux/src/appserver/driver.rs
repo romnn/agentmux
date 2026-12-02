@@ -727,7 +727,16 @@ impl TurnDriver<'_> {
                 continue;
             }
             for claim in self.mailbox.claim_all() {
-                let params = protocol::turn_steer_params(target, &claim.text);
+                let Some(message) = claim.request.message() else {
+                    self.write_steer_reply(
+                        &claim,
+                        &SteerReply::Rejected {
+                            reason: "Codex takes replies as ordinary steers".to_owned(),
+                        },
+                    );
+                    continue;
+                };
+                let params = protocol::turn_steer_params(target, message);
                 let sent = self.enqueue_request::<methods::TurnSteer>(&params);
                 match sent {
                     Ok(id) => {
@@ -821,7 +830,9 @@ impl TurnDriver<'_> {
                 }
                 // Recorded before the sender hears of it, so a transcript read after a
                 // successful `steer` always holds the instruction.
-                if let Err(reason) = self.record(&[translate::accepted_steer_event(&claim.text)]) {
+                if let Some(message) = claim.request.message()
+                    && let Err(reason) = self.record(&[translate::accepted_steer_event(message)])
+                {
                     self.write_steer_reply(
                         &claim,
                         &SteerReply::Unconfirmed {

@@ -37,6 +37,7 @@
 //! Nothing about the turn's completion depends on it either: a supervisor that dies closes
 //! Claude's input, and Claude finishes what it has.
 
+use std::io::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -251,8 +252,16 @@ impl RunStore {
                 self.record_cancellation(&plan.run_id, &turn)?;
                 break;
             }
-            if let Some(input) = &mut input {
-                input.step(self, &plan.run_id);
+            if let Some(input) = &mut input
+                && let Err(reason) = input.step(self, &plan.run_id)
+            {
+                input.close(self, &plan.run_id, reason);
+                self.stop_delegate(&turn, delegate).await?;
+                if let Ok(mut stderr) = std::fs::OpenOptions::new().append(true).open(turn.stderr())
+                {
+                    let _ = writeln!(stderr, "agentmux: {reason}");
+                }
+                break;
             }
             tokio::time::sleep(POLL).await;
         }

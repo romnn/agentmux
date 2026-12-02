@@ -145,7 +145,7 @@ fn the_required_arguments_are_the_unguessable_ones() {
         eq(&set(&["delegate", "model", "question"]))
     );
     assert_that!(required("follow_up"), eq(&set(&["run_id", "question"])));
-    assert_that!(required("steer"), eq(&set(&["run_id", "message"])));
+    assert_that!(required("steer"), eq(&set(&["run_id"])));
     for name in ["status", "tail", "result", "wait", "cancel"] {
         assert_that!(required(name), eq(&set(&["run_id"])), "{name}");
     }

@@ -41,6 +41,10 @@ impl TurnDir {
     pub(super) fn events(&self) -> PathBuf {
         self.root.join("events.jsonl")
     }
+    /// The questions recovered from agy's transcript at settlement.
+    pub(super) fn agy_questions(&self) -> PathBuf {
+        self.root.join("agy-questions.json")
+    }
     pub(super) fn stderr(&self) -> PathBuf {
         self.root.join("stderr.log")
     }

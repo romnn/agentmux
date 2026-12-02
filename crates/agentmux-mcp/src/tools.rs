@@ -290,7 +290,19 @@ pub struct SteerParams {
     /// The delegate reads it before its next model call and carries on from where it is, so say
     /// what to change — a correction, a narrower scope, "stop and report what you have so far" —
     /// rather than restating the brief.
-    pub message: String,
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub message: Option<String>,
+
+    /// The reply target returned by `status` or `wait` for a blocking question.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub reply_to: Option<String>,
+
+    /// With `reply_to`, one string or list of choices per prompt, in order. Omit to decline.
+    #[serde(default)]
+    #[schemars(with = "Vec<serde_json::Value>")]
+    pub answers: Option<Vec<agentmux::driver::mailbox::QuestionAnswer>>,
 }
 
 /// Wrap rendered prose as a tool result.
@@ -486,7 +498,7 @@ impl AgentMux {
                        so there wait with the `agentmux wait` command in a shell instead. \
                        Cancelling the call stops the wait, never the consultation. With \
                        `or_delegate_question`, it also returns while the turn is still running, as \
-                       soon as a Codex delegate asks a question beyond `delegate_questions_seen`, \
+                       soon as a delegate asks a question beyond `delegate_questions_seen`, \
                        so a reply can still reach it through `steer`."
     )]
     async fn wait(
@@ -646,18 +658,41 @@ impl AgentMux {
                        `### user (steer)` section where it arrived; Claude takes one only \
                        between its model calls, so one it has not taken within 30 seconds is \
                        reported unconfirmed and may still arrive. It is also how to reply to a \
-                       question the delegate asked mid-turn, which `status` lists."
+                       question the delegate asked mid-turn, which `status` lists. With a reply \
+                       target, include `reply_to` and answers in prompt order. Omit the answers \
+                       to decline."
     )]
     async fn steer(
         &self,
         Parameters(params): Parameters<SteerParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let status = self
-            .store
-            .steer(&run_id(&params.run_id)?, &params.message)
-            .await
-            .map_err(|error| run_error(&error))?;
-        Ok(text(render::steer_confirmation(&status)))
+        let id = run_id(&params.run_id)?;
+        match (params.message, params.reply_to, params.answers) {
+            (Some(message), None, None) => {
+                let status = self
+                    .store
+                    .steer(&id, &message)
+                    .await
+                    .map_err(|error| run_error(&error))?;
+                Ok(text(render::steer_confirmation(&status)))
+            }
+            (None, Some(reply_to), answers) => {
+                let reply = agentmux::driver::mailbox::QuestionReply { reply_to, answers };
+                let status = self
+                    .store
+                    .answer_question(&id, reply)
+                    .await
+                    .map_err(|error| run_error(&error))?;
+                Ok(text(format!(
+                    "replied: the delegate accepted the question reply\n{}",
+                    render::status(&status)
+                )))
+            }
+            _ => Err(ErrorData::invalid_params(
+                "supply either message or reply_to. Use answers only with reply_to.",
+                None,
+            )),
+        }
     }
 
     #[tool(
@@ -1156,16 +1191,13 @@ calls, which on a slow model can take longer than `steer` waits: an unconfirmed 
 taken, so read the transcript before resending it. One that arrives after the turn has ended is
 refused.
 
-A `codex` delegate over the app-server can ask you a question mid-turn, and does not wait for the
-answer: it carries on under an assumption of its own, or polls for a reply. The
-transcript shows each as `### assistant (question)`, and `status`, `list` and `wait` say what was
-asked; `list` counts only those no steer or follow-up has followed. agentmux does not track whether
-a question was answered; reply with `steer` while the turn runs, or `follow_up` once it has
-settled. To hear of one while a reply can still reach the turn,
-pass `or_delegate_question: true` to `wait`, or `--or-delegate-question` to `agentmux wait`,
-which then also returns when the running turn asks something, exiting 12; rearm it with
-`delegate_questions_seen` (or `--delegate-questions-seen`) set to the number of the last question
-it returned.
+Delegate questions appear as `### assistant (question)` in the transcript and in `status`.
+Use `or_delegate_question: true` with `wait` to hear a question while the turn is running. Rearm
+the wait with `delegate_questions_seen` set to the last question number it returned.
+Claude and opencode questions with a `reply_to` target take an addressed `steer` reply
+with one answer per prompt. Omit the answers to decline. A request still waiting after two minutes
+is declined. Codex app-server questions take a regular `steer` or `follow_up`. Pi dialogs are
+reported and declined. Headless agy questions are reported at settlement and take a `follow_up`.
 
 A turn that fails because the vendor's model is overloaded is resumed by agentmux itself: after a
 short wait it sends "continue" in the same session as the next turn, waiting longer each time the
@@ -1196,9 +1228,8 @@ how an expensive question reaches a cheap model. Pin the effort too for anything
 out, the machine's configured default for that model is used, or the CLI's own when it has none, and
 the result says which effort ran.
 
-Write the question for a stranger. The delegate shares no conversation with you, and a question it
-asks you mid-turn goes on without your answer: name the paths it should read and the shape of the
-answer you want. It reads your project
+Write the question for a stranger. The delegate shares no conversation with you. Name the paths
+it should read and the shape of the answer you want. It reads your project
 from `cwd`, is offered no editing tools unless its permissions say otherwise, and never inherits
 your session's identity. Unless this machine's agentmux.toml or your request says otherwise, it
 does load this machine's own CLI settings, hooks and MCP servers; `quota` reports what this machine
@@ -1668,7 +1699,7 @@ mod tests {
             while Instant::now() < deadline {
                 if let Some(claim) = mailbox.claim_all().into_iter().next() {
                     mailbox.write_reply(&claim, &reply)?;
-                    return Ok(Some(claim.text));
+                    return Ok(claim.request.message().map(str::to_owned));
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -1685,7 +1716,9 @@ mod tests {
     fn steer_params(run_id: &str, message: &str) -> Parameters<SteerParams> {
         Parameters(SteerParams {
             run_id: run_id.to_owned(),
-            message: message.to_owned(),
+            message: Some(message.to_owned()),
+            reply_to: None,
+            answers: None,
         })
     }
 

@@ -368,6 +368,13 @@ pub enum SteerError {
     #[error("the steer message is empty. Say what the delegate should do differently.")]
     Empty,
 
+    /// The addressed question is absent from the current turn or has already resolved.
+    #[error("no question in the running turn is waiting for reply `{reply_to}`. Check status.")]
+    NoQuestion {
+        /// The target supplied by the caller.
+        reply_to: String,
+    },
+
     /// No turn is running.
     #[error(
         "consultation {run_id} is not running ({state}), so there is no turn to steer. {}",

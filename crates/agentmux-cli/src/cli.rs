@@ -99,11 +99,9 @@ pub enum Command {
     #[command(name = "continue-fresh")]
     ContinueFresh(ContinueFreshArgs),
 
-    /// Add an instruction to a consultation's running turn, which the delegate sees before its
-    /// next model call.
+    /// Send an instruction or answer a pending question in a consultation's running turn.
     ///
-    /// A Codex turn launched over `codex app-server` takes one, and a Claude turn until it has
-    /// reported its result; `status` says whether the running turn is steerable.
+    /// Status shows which turns take instructions and which questions have a reply target.
     Steer(SteerArgs),
 
     /// Block until consultations' turns have settled, then print them.
@@ -703,6 +701,18 @@ pub struct SteerArgs {
     /// Read the instruction from a file instead.
     #[arg(long, short = 'f', conflicts_with = "message")]
     pub file: Option<PathBuf>,
+
+    /// Answer a delegate question using the target given by status or wait.
+    #[arg(long, conflicts_with_all = ["message", "file"])]
+    pub reply_to: Option<String>,
+
+    /// A JSON array with one answer per prompt. Use strings or lists of choices.
+    #[arg(long, requires = "reply_to", conflicts_with = "decline")]
+    pub answers: Option<String>,
+
+    /// Decline the whole request.
+    #[arg(long, requires = "reply_to")]
+    pub decline: bool,
 }
 
 impl SteerArgs {

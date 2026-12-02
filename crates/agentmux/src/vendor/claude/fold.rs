@@ -62,6 +62,8 @@ use crate::transcript::{
 ///
 /// Used only to *name* the injection in the transcript.
 /// Detection does not depend on it: see [`classify_injection`].
+use super::questions::QuestionFold;
+
 /// If the CLI rewords this, the injection is still caught and still marked, and only the wording
 /// of the note changes.
 const HOOK_FEEDBACK_MARKER: &str = "hook feedback:";
@@ -89,6 +91,8 @@ enum Event {
     CommandLifecycle {},
     RateLimitEvent(RateLimitEvent),
     Result(ResultEvent),
+    #[serde(rename = "control_request", alias = "control_cancel_request")]
+    Control {},
     /// One event of the model's response as it streams.
     StreamEvent(StreamEvent),
     #[serde(other)]
@@ -157,6 +161,7 @@ enum SystemEvent {
     /// A status patch and a task list; still nothing a reader of the answer needs.
     TaskUpdated {},
     BackgroundTasksChanged {},
+    SessionStateChanged {},
     /// That the CLI is requesting a model call, written beside the streamed response.
     Status {},
     #[serde(other)]
@@ -519,7 +524,8 @@ fn fold_system(
         | SystemEvent::TaskNotification {}
         | SystemEvent::TaskUpdated {}
         | SystemEvent::BackgroundTasksChanged {}
-        | SystemEvent::Status {} => return,
+        | SystemEvent::Status {}
+        | SystemEvent::SessionStateChanged {} => return,
     };
     let first = !std::mem::replace(announced, true);
     if let Some(parsed) = init
@@ -600,6 +606,7 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
     let mut input = TurnInput::Pending;
     let mut last_result = None;
     let mut steers_taken = Vec::new();
+    let mut questions = QuestionFold::default();
     // The text of the reply under way, until the CLI writes it as an `assistant` event.
     let mut streaming = String::new();
 
@@ -631,6 +638,7 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
             continue;
         };
 
+        questions.step(&mut turn, &value);
         match event {
             Event::System(event) => {
                 if matches!(event, SystemEvent::Init(_)) {
@@ -669,7 +677,7 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
             Event::StreamEvent(event) => {
                 fold_partial(event, &value, reopened, &mut turn, &mut streaming);
             }
-            Event::ToolProgress {} | Event::CommandLifecycle {} => {}
+            Event::ToolProgress {} | Event::CommandLifecycle {} | Event::Control {} => {}
             Event::RateLimitEvent(event) => fold_rate_limit(&mut turn, event),
             Event::Result(event) => {
                 let outcome =
@@ -813,7 +821,7 @@ fn fold_user(
         Some(EchoedInput::Steer(id)) => {
             let text = content_summary.texts.join("\n\n");
             if !text.trim().is_empty() {
-                turn.messages.push(Message::steer(text));
+                turn.record_steer(text);
                 steers_taken.push(id);
             }
         }

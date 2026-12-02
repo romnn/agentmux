@@ -2,6 +2,7 @@
 //! isolated one runs in, and the arguments and input it runs with.
 
 pub mod fold;
+pub(crate) mod questions;
 pub mod quota;
 
 use std::collections::BTreeMap;
