@@ -1,0 +1,34 @@
+{
+  "program": "/opt/agentmux",
+  "args": [
+    "opencode-serve",
+    "<root>/runs/<run_id>/turns/0001/opencode-serve.json"
+  ],
+  "env_keys": [
+    "AGENTMUX_DELEGATE",
+    "AGENTMUX_STATE_DIR",
+    "CI",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LOGNAME",
+    "NO_COLOR",
+    "PATH",
+    "SHELL",
+    "TERM",
+    "USER"
+  ],
+  "cwd": "<cwd>",
+  "mode": "app_server",
+  "billing": "subscription",
+  "agentmux_version": "0.4.0",
+  "delegate": {
+    "model": "ollama/qwen3.5:9b-128k",
+    "account": {
+      "kind": "cli_login"
+    },
+    "isolation": "isolated",
+    "vendor": "opencode"
+  }
+}

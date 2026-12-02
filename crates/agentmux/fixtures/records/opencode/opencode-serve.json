@@ -1,0 +1,19 @@
+{
+  "program": "opencode",
+  "args": [
+    "serve",
+    "--stdio",
+    "--hostname",
+    "127.0.0.1",
+    "--port",
+    "0"
+  ],
+  "model": "ollama/qwen3.5:9b-128k",
+  "session": {
+    "id": "ses_agentmux_01234567890123456789012345678901",
+    "continues": false
+  },
+  "home": "<root>/runs/<run_id>/opencode",
+  "cwd": "<cwd>",
+  "turn_dir": "<root>/runs/<run_id>/turns/0001"
+}

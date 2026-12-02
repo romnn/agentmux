@@ -1,0 +1,18 @@
+{
+  "program": "pi",
+  "args": [
+    "--mode",
+    "rpc",
+    "--no-extensions",
+    "--offline",
+    "--tools",
+    "read,grep,find,ls"
+  ],
+  "model": "ollama/qwen3.5:9b-128k",
+  "session": {
+    "file": "<root>/runs/<run_id>/pi/session.jsonl"
+  },
+  "cwd": "<cwd>",
+  "billing": "subscription",
+  "turn_dir": "<root>/runs/<run_id>/turns/0001"
+}

@@ -1,9 +1,10 @@
 //! Records exactly as an earlier agentmux wrote them, read back through the public entry points.
 //!
-//! Each consultation here is started through the scripted launcher, and its `meta.json` and first
-//! `invocation.json` are then replaced with a pair under `fixtures/records/`.
-//! Each pair is one agentmux wrote at commit 944b80d, before any change to the delegate's shape,
-//! with the recording machine's paths replaced by placeholders and nothing else changed.
+//! Each consultation here is started through the scripted launcher, then its `meta.json`, first
+//! `invocation.json` and any driver plan are replaced with records under `fixtures/records/`.
+//! The Claude, Codex and agy records come from commit `944b80d`.
+//! The pi and opencode records come from agentmux 0.4.0.
+//! Machine-specific paths and identifiers are scrubbed.
 //! Where a test needs an edge none of them has, it edits a copy and says what it changed and why.
 //! A change that reads any of them differently fails here rather than on a machine with
 //! consultations already on disk.
@@ -14,18 +15,20 @@ use std::sync::Arc;
 
 use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{
-    AccountAlias, AccountChoice, Delegate, Effort, Isolation, ModelId, PermissionOptions,
+    AccountAlias, AccountChoice, Billing, Delegate, Effort, Isolation, ModelId, PermissionOptions,
     Permissions, Vendor,
 };
 use agentmux::run::{Retention, RunId, RunStore, StartRequest};
 use agentmux::testing::{RecordedLaunch, Script, ScriptedLauncher, fixtures};
 use agentmux::vendor::claude::{ClaudePermissionMode, ClaudePermissions, ClaudeTool};
 use agentmux::vendor::codex::CodexPermissions;
+use agentmux::vendor::opencode::driver::OpencodePlan;
+use agentmux::vendor::pi::driver::PiPlan;
 use googletest::prelude::*;
 use serde_json::{Value, json};
 
 /// A machine with the accounts the frozen records name, Claude's `work` and Codex's `personal`,
-/// and a store that launches every turn directly, so each turn settles when it is next read.
+/// and a scripted store that settles each turn when it is next read.
 struct Machine {
     store: RunStore,
     launcher: Arc<ScriptedLauncher>,
@@ -118,7 +121,7 @@ impl Machine {
             .start(&StartRequest {
                 delegate,
                 question: "q".to_owned(),
-                cwd: cwd.clone(),
+                cwd,
                 retention: Retention::Ttl,
                 env: BTreeMap::new(),
                 billing: None,
@@ -126,18 +129,28 @@ impl Machine {
                 label: None,
             })?
             .run_id;
-        let fill = |record: &Value| -> Result<String> {
-            Ok(serde_json::to_string(record)
-                .or_fail()?
-                .replace("<run_id>", run_id.as_str())
-                .replace("<cwd>", &json_path(&cwd)?)
-                .replace("<home>", &json_path(self.home.path())?)
-                .replace("<root>", &json_path(self.state.path())?))
-        };
-        let run = self.state.path().join("runs").join(run_id.as_str());
-        std::fs::write(run.join("meta.json"), fill(meta)?).or_fail()?;
-        std::fs::write(run.join("turns/0001/invocation.json"), fill(invocation)?).or_fail()?;
+        self.write_frozen_record(&run_id, "meta.json", meta)?;
+        self.write_frozen_record(&run_id, "turns/0001/invocation.json", invocation)?;
         Ok(run_id)
+    }
+
+    /// Fill the path placeholders and write a record at its path within the consultation.
+    fn write_frozen_record(&self, run_id: &RunId, name: &str, record: &Value) -> Result<PathBuf> {
+        let cwd = self.home.path().join("project");
+        let text = serde_json::to_string(record)
+            .or_fail()?
+            .replace("<run_id>", run_id.as_str())
+            .replace("<cwd>", &json_path(&cwd)?)
+            .replace("<home>", &json_path(self.home.path())?)
+            .replace("<root>", &json_path(self.state.path())?);
+        let path = self
+            .state
+            .path()
+            .join("runs")
+            .join(run_id.as_str())
+            .join(name);
+        std::fs::write(&path, text).or_fail()?;
+        Ok(path)
     }
 
     /// The `index`th launch, counting from zero.
@@ -152,14 +165,19 @@ impl Machine {
 /// - Claude: a named account, the user's settings loaded, and every permission chosen.
 /// - Codex: a named account, forced onto `codex exec`, read-only and offline.
 /// - agy: the CLI's own login, isolated.
+/// - pi and opencode: a local Ollama model, driven through agentmux.
 fn records(vendor: Vendor) -> Result<(Value, Value)> {
+    Ok((
+        read_record(vendor, "meta.json")?,
+        read_record(vendor, "invocation.json")?,
+    ))
+}
+
+fn read_record(vendor: Vendor, name: &str) -> Result<Value> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures/records")
         .join(vendor.program());
-    let read = |name: &str| -> Result<Value> {
-        serde_json::from_str(&std::fs::read_to_string(dir.join(name)).or_fail()?).or_fail()
-    };
-    Ok((read("meta.json")?, read("invocation.json")?))
+    serde_json::from_str(&std::fs::read_to_string(dir.join(name)).or_fail()?).or_fail()
 }
 
 /// A path as a TOML basic string.
@@ -369,5 +387,69 @@ fn a_frozen_agy_record_continues_isolated() -> Result<()> {
         machine.launch(3)?.env.get("HOME").map(PathBuf::from),
         some(eq(&agy_home))
     );
+    Ok(())
+}
+
+#[gtest]
+fn a_frozen_pi_record_keeps_the_driver_and_its_session_file() -> Result<()> {
+    let mut machine = Machine::new([Script::completed(fixtures::PI_TOOL_USE)])?;
+    machine.store = machine.store.with_driver("/opt/agentmux");
+    let (meta, invocation) = records(Vendor::Pi)?;
+    let run_id = machine.frozen(
+        delegate("ollama/test", Permissions::Pi { extensions: None })?,
+        &meta,
+        &invocation,
+    )?;
+    let path = machine.write_frozen_record(
+        &run_id,
+        "turns/0001/pi-rpc.json",
+        &read_record(Vendor::Pi, "pi-rpc.json")?,
+    )?;
+
+    let status = machine.store.status(&run_id)?;
+    assert_that!(status.delegate.model.as_str(), eq("ollama/qwen3.5:9b-128k"));
+    assert_that!(status.delegate.isolation, some(eq(Isolation::Inherit)));
+    assert_that!(
+        status.delegate.permissions,
+        eq(&Permissions::Pi { extensions: None })
+    );
+    assert_that!(status.billing, some(eq(Billing::Subscription)));
+
+    let plan = PiPlan::read(&path).or_fail()?;
+    let run = machine.state.path().join("runs").join(run_id.as_str());
+    assert_that!(plan.model, eq(&status.delegate.model));
+    assert_that!(plan.session.file, eq(&run.join("pi/session.jsonl")));
+    assert_that!(plan.session.expect_id, none());
+    assert_that!(plan.billing, eq(Billing::Subscription));
+    Ok(())
+}
+
+#[gtest]
+fn a_frozen_opencode_record_keeps_the_driver_and_its_private_home() -> Result<()> {
+    let mut machine = Machine::new([Script::completed(fixtures::OPENCODE_TOOL_USE)])?;
+    machine.store = machine.store.with_driver("/opt/agentmux");
+    let (meta, invocation) = records(Vendor::Opencode)?;
+    let run_id = machine.frozen(
+        delegate("ollama/test", Permissions::Opencode)?,
+        &meta,
+        &invocation,
+    )?;
+    let path = machine.write_frozen_record(
+        &run_id,
+        "turns/0001/opencode-serve.json",
+        &read_record(Vendor::Opencode, "opencode-serve.json")?,
+    )?;
+
+    let status = machine.store.status(&run_id)?;
+    assert_that!(status.delegate.model.as_str(), eq("ollama/qwen3.5:9b-128k"));
+    assert_that!(status.delegate.isolation, some(eq(Isolation::Isolated)));
+    assert_that!(status.billing, some(eq(Billing::Subscription)));
+
+    let plan = OpencodePlan::read(&path).or_fail()?;
+    let run = machine.state.path().join("runs").join(run_id.as_str());
+    assert_that!(plan.model, eq(&status.delegate.model));
+    assert_that!(plan.home, eq(&run.join("opencode")));
+    assert_that!(plan.user_config, none());
+    assert_that!(plan.session.continues, eq(false));
     Ok(())
 }

@@ -1,0 +1,37 @@
+{
+  "program": "/opt/agentmux",
+  "args": [
+    "pi-rpc",
+    "<root>/runs/<run_id>/turns/0001/pi-rpc.json"
+  ],
+  "env_keys": [
+    "AGENTMUX_DELEGATE",
+    "AGENTMUX_STATE_DIR",
+    "CI",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LOGNAME",
+    "NO_COLOR",
+    "PATH",
+    "PI_CODING_AGENT_DIR",
+    "SHELL",
+    "TERM",
+    "USER"
+  ],
+  "cwd": "<cwd>",
+  "mode": "app_server",
+  "billing": "subscription",
+  "config_dir": "<home>/pi-agent",
+  "cli_version": "1.7.0",
+  "agentmux_version": "0.4.0",
+  "delegate": {
+    "model": "ollama/qwen3.5:9b-128k",
+    "account": {
+      "kind": "cli_login"
+    },
+    "isolation": "inherit",
+    "vendor": "pi"
+  }
+}
