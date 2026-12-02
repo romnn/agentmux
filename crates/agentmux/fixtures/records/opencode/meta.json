@@ -1,0 +1,16 @@
+{
+  "run_id": "<run_id>",
+  "delegate": {
+    "model": "ollama/qwen3.5:9b-128k",
+    "account": {
+      "kind": "cli_login"
+    },
+    "isolation": "isolated",
+    "vendor": "opencode"
+  },
+  "cwd": "<cwd>",
+  "retention": "ttl",
+  "created_at": "2026-12-02T14:12:07.164637234Z",
+  "env": {},
+  "billing": "subscription"
+}
