@@ -324,7 +324,7 @@ impl AgyPolicy {
     }
 }
 
-/// `[pi]` in a machine file: whether a pi consultation loads pi's extensions by default, and may.
+/// `[pi]` in a machine file: configuration and extension defaults and limits.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PiPolicy {
     /// What a consultation gets when its caller names nothing.
@@ -338,8 +338,11 @@ pub struct PiPolicy {
 /// `[pi.defaults]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PiDefaults {
+    /// Whether a consultation starts with an empty pi agent directory by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignore_user_config: Option<bool>,
     /// Whether pi loads extensions, the user's and its own built-in ones; when unset, it does
-    /// wherever the limits allow, as pi always loads the rest of the user's configuration.
+    /// wherever the limits allow on a consultation that inherits settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enable_extensions: Option<bool>,
 }
@@ -347,6 +350,9 @@ pub struct PiDefaults {
 /// `[pi.limits]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PiLimits {
+    /// Whether a delegate may load a live or dedicated pi agent directory; `true` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_user_config: Option<bool>,
     /// Whether a delegate may load pi's extensions; `true` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_extensions: Option<bool>,

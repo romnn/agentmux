@@ -188,7 +188,7 @@ impl ProbeTarget {
             Vendor::Codex => codex::quota::probe_target(&env, host_env),
             // agy reads no key or endpoint an account could set, and its gateway variables are
             // withheld from a subscription identity, so its one login is all there is to read;
-            // pi and opencode have no account, and their probes say they read no window.
+            // agy probes the machine login; pi and opencode report no usage window.
             Vendor::Agy | Vendor::Pi | Vendor::Opencode => Self::Window { config_dir: None },
         })
     }
@@ -285,7 +285,8 @@ pub fn probe_vendor(
     let default_is_defined = config
         .default_account(vendor)
         .is_some_and(|default| config.account(vendor, default.alias).is_some());
-    if !default_is_defined {
+    // agy's profile and live home share the machine's one login.
+    if !(default_is_defined || vendor == Vendor::Agy && !accounts.is_empty()) {
         accounts.push(ProbeAccount::Default);
     }
 

@@ -1633,15 +1633,9 @@ fn a_project_file_that_blocks_a_model_is_refused() -> Result<()> {
     Ok(())
 }
 
-/// The ways an agy account could claim more than agy offers are refused at load, and the one
-/// shape it can take loads.
-///
-/// agy keeps one login itself and reads nothing an account could name,
-/// so an account only labels that login: two would report one window twice, one holding a key or
-/// a directory would claim a switch agy never makes, and one that is not the default would leave
-/// the login reported both under its label and unnamed.
+/// Agy permits one account for the machine's login and lets it choose a home.
 #[gtest]
-fn an_agy_account_only_labels_its_one_login() -> Result<()> {
+fn an_agy_account_selects_a_home_for_its_one_login() -> Result<()> {
     let refused = [
         (
             "two accounts",
@@ -1656,14 +1650,14 @@ fn an_agy_account_only_labels_its_one_login() -> Result<()> {
             "is a second agy account",
         ),
         (
-            "a directory",
+            "a relative directory",
             indoc::indoc! {r#"
                 [accounts.agy.personal]
-                config_dir = "/tmp"
+                config_dir = "guarded"
                 [defaults.agy]
                 account = "personal"
             "#},
-            "sets more than a `description`",
+            "relative `config_dir`",
         ),
         (
             "an environment",
@@ -1674,7 +1668,7 @@ fn an_agy_account_only_labels_its_one_login() -> Result<()> {
                 [defaults.agy]
                 account = "personal"
             "#},
-            "sets more than a `description`",
+            "sets more than a `config_dir`",
         ),
         (
             "not the default",

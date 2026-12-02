@@ -358,9 +358,7 @@ impl RunStore {
         // environment resolves.
         let session = Self::resumable_session(&plan.run_id, &state)?;
         let mut delegate = self.current_delegate(&meta, Some(plan.turn_index))?;
-        if delegate.isolation.is_none() {
-            delegate.isolation = Some(Isolation::Isolated);
-        }
+        delegate.isolation = Some(delegate.recorded_isolation());
         // Checked again, as a caller's follow-up is: what the working directory holds may have
         // changed since the turn it continues was admitted.
         self.refuse_writable_policy(&delegate, &meta.cwd, meta.continues.as_ref())?;

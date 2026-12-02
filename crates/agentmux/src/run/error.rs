@@ -292,6 +292,15 @@ pub enum NotResumable {
         run_id: RunId,
     },
 
+    /// A follow-up would resolve agy's home to a different directory.
+    #[error(
+        "consultation {run_id} cannot resume because agy's home changed. Restore the previous home +         or start a fresh consultation."
+    )]
+    AgyHomeChanged {
+        /// Which consultation.
+        run_id: RunId,
+    },
+
     /// The machine file no longer lets an opencode consultation reach the provider its first turn
     /// ran on.
     #[error(

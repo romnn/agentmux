@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **pi and agy can run on a dedicated configuration directory.** pi also supports
+  `ignore_user_config: true` for an isolated profile.
 - **A Claude or Codex turn cancelled or failed mid-reply keeps the part of the reply it had
   written,** as agy, pi and opencode turns do; Claude runs with `--include-partial-messages`, and a
   Codex turn keeps it only when driven over `codex app-server`.

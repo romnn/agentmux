@@ -277,7 +277,8 @@ pub struct PermissionArgs {
     /// user's configuration only: agy runs the project's own hooks, MCP servers and plugins in
     /// both modes, so do not point it at a checkout you do not trust.
     /// A follow-up cannot change it for an agy consultation.
-    /// `--delegate pi` refuses `true`: pi always loads the user's configuration.
+    /// An isolated pi delegate reads an agent directory owned by the run store.
+    /// A named pi or agy account may load a dedicated directory with `false`.
     /// `--delegate opencode` with `false` reads the user's opencode configuration, its plugins
     /// included, while its database stays the consultation's own.
     #[arg(

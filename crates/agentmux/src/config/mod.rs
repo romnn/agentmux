@@ -1199,45 +1199,34 @@ impl Config {
             }
         }
         self.validate_agy_accounts(path)?;
-        // pi runs with the user's own login and configuration, which no account can choose.
-        if let Some(alias) = self.accounts(Vendor::Pi).keys().next() {
-            return Err(ConfigError::InvalidName {
-                path: path.to_path_buf(),
-                what: "the account",
-                value: format!("{}.{alias}", Vendor::Pi),
-                reason: "is a pi account, but pi always runs with the user's own login and \
-                         configuration, which no account can choose",
-            });
-        }
-        // An opencode account names only the configuration an inheriting consultation reads: the
-        // providers it reaches, and their keys, are `[opencode.providers]`'s.
-        for (alias, account) in self.accounts(Vendor::Opencode) {
-            let directory_only = Account {
-                config_dir: account.config_dir.clone(),
-                description: account.description.clone(),
-                inherit_settings: account.inherit_settings,
-                ..Account::default()
-            };
-            let reason = if *account != directory_only {
-                "sets more than a `config_dir`, a `description` and `inherit_settings`, but an \
-                 opencode consultation reaches the providers `[opencode.providers]` defines, with \
-                 their own keys"
-            } else if account
-                .config_dir
-                .as_deref()
-                .is_some_and(|dir| !(dir.is_absolute() || dir.starts_with("~")))
-            {
-                "has a relative `config_dir`, which opencode would resolve against the \
-                 consultation's working directory, so a checkout could supply it"
-            } else {
-                continue;
-            };
-            return Err(ConfigError::InvalidName {
-                path: path.to_path_buf(),
-                what: "the account",
-                value: format!("{}.{alias}", Vendor::Opencode),
-                reason,
-            });
+        for vendor in [Vendor::Agy, Vendor::Pi, Vendor::Opencode] {
+            for (alias, account) in self.accounts(vendor) {
+                let directory_only = Account {
+                    config_dir: account.config_dir.clone(),
+                    description: account.description.clone(),
+                    inherit_settings: account.inherit_settings,
+                    ..Account::default()
+                };
+                let reason = if *account != directory_only {
+                    "sets more than a `config_dir`, a `description` and `inherit_settings`"
+                } else if vendor == Vendor::Pi && account.config_dir.is_none() {
+                    "needs a `config_dir` for the pi profile"
+                } else if account
+                    .config_dir
+                    .as_deref()
+                    .is_some_and(|dir| !(dir.is_absolute() || dir.starts_with("~")))
+                {
+                    "has a relative `config_dir`, which a checkout could supply"
+                } else {
+                    continue;
+                };
+                return Err(ConfigError::InvalidName {
+                    path: path.to_path_buf(),
+                    what: "the account",
+                    value: format!("{vendor}.{alias}"),
+                    reason,
+                });
+            }
         }
         for &vendor in Vendor::VARIANTS {
             self.model_rules(vendor).validate(path)?;
@@ -1246,14 +1235,10 @@ impl Config {
         self.launch.validate(path)
     }
 
-    /// Refuse an agy account that could not do what it reads as.
+    /// Validate agy's one account for the machine's login.
     ///
-    /// agy keeps its one login itself, in the operating system's keyring or in its home, and reads
-    /// no credential, directory or environment an account could name, so an agy account can only
-    /// label that login.
-    /// There is at most one, it holds only a `description` and `inherit_settings`, and it is the
-    /// file's own default, so a consultation naming no account runs as it and `quota` reports the
-    /// login once.
+    /// An account with a home directory can be selected explicitly.
+    /// An account that only labels the login must be the default.
     fn validate_agy_accounts(&self, path: &Path) -> Result<(), ConfigError> {
         let accounts = self.accounts(Vendor::Agy);
         let default = self
@@ -1261,19 +1246,10 @@ impl Config {
             .get(&Vendor::Agy)
             .and_then(|defaults| defaults.account.as_ref());
         for (index, (alias, account)) in accounts.iter().enumerate() {
-            let label_only = Account {
-                description: account.description.clone(),
-                inherit_settings: account.inherit_settings,
-                ..Account::default()
-            };
             let reason = if index > 0 {
                 "is a second agy account, but agy has one login per machine, which only one \
                  account may label"
-            } else if *account != label_only {
-                "sets more than a `description` and `inherit_settings`, but agy keeps its one \
-                 login itself and reads no credential, directory or environment an account could \
-                 name"
-            } else if default != Some(alias) {
+            } else if account.config_dir.is_none() && default != Some(alias) {
                 "is not the `[defaults.agy]` account, but agy has one login, which a \
                  consultation naming no account runs as too, so the account labelling it must be \
                  the default"
@@ -1341,8 +1317,10 @@ impl Config {
                 self.agy.defaults.ignore_user_config,
                 self.agy.limits.allow_user_config,
             ),
-            // pi always loads the user's configuration, which nothing in the file can change.
-            Vendor::Pi => (None, None),
+            Vendor::Pi => (
+                self.pi.defaults.ignore_user_config,
+                self.pi.limits.allow_user_config,
+            ),
             // opencode runs isolated unless the file says otherwise: loading the user's
             // configuration is the exception for it, as its database stays the consultation's own.
             Vendor::Opencode => (

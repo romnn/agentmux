@@ -4,7 +4,6 @@ use std::path::Path;
 
 use chrono::Utc;
 
-use crate::delegate::Isolation;
 use crate::transcript::{FailureKind, Outcome};
 
 use super::RunStore;
@@ -73,10 +72,7 @@ impl RunStore {
             });
         }
         let mut delegate = self.current_delegate(&meta, Some(newest.index))?;
-        // A record from before isolation was pinned could only have run isolated.
-        if delegate.isolation.is_none() {
-            delegate.isolation = Some(Isolation::Isolated);
-        }
+        delegate.isolation = Some(delegate.recorded_isolation());
         if let Some(asked_for) = &meta.rewritten_from {
             delegate.model.clone_from(asked_for);
         }

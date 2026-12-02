@@ -9,7 +9,7 @@ pub mod driver;
 pub mod fold;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::accounting::{ReadSpend, Scope, Tokens};
 use crate::delegate::{
@@ -32,32 +32,65 @@ use driver::{PiPlan, PiSession};
 /// - `--tools read,grep,find,ls`: a consultation reads, and runs and writes nothing.
 ///   It limits the tools an extension registers or switches on too.
 ///
-/// # Errors
-///
-/// Returns [`DelegateError::PiIsolated`] for an isolated delegate: no flag of pi's skips its
-/// `settings.json` or its system prompt files.
-pub(crate) fn native_args(
-    isolation: Isolation,
-    extensions: bool,
-) -> Result<Vec<String>, DelegateError> {
-    if !isolation.inherits() {
-        return Err(DelegateError::PiIsolated);
-    }
+/// - `--no-approve` and `--no-context-files` keep project configuration and ancestor context out
+///   of an isolated turn.
+pub(crate) fn native_args(isolation: Isolation, extensions: bool) -> Vec<String> {
     let extensions = if extensions {
         "--no-mcp"
     } else {
         "--no-extensions"
     };
-    Ok([
-        "--mode",
-        "rpc",
-        extensions,
-        "--offline",
-        "--tools",
-        "read,grep,find,ls",
-    ]
-    .map(str::to_owned)
-    .into())
+    let mut args = Vec::from(
+        [
+            "--mode",
+            "rpc",
+            extensions,
+            "--offline",
+            "--tools",
+            "read,grep,find,ls",
+        ]
+        .map(str::to_owned),
+    );
+    if !isolation.inherits() {
+        args.extend(["--no-approve", "--no-context-files"].map(str::to_owned));
+    }
+    args
+}
+
+/// Point pi's settings and home-level skills at the selected profile.
+///
+/// # Errors
+///
+/// Returns [`DelegateError::PiHomeUnknown`] without a store for an isolated delegate, or
+/// [`DelegateError::Environment`] when that profile directory cannot be created.
+pub(crate) fn configure_home(
+    env: &mut BTreeMap<String, String>,
+    isolation: Isolation,
+    store_root: Option<&Path>,
+    account_dir: Option<&Path>,
+) -> Result<(), DelegateError> {
+    let isolated;
+    let profile = if isolation.inherits() {
+        account_dir
+    } else {
+        isolated = store_root
+            .ok_or(DelegateError::PiHomeUnknown)?
+            .join("pi-agent");
+        std::fs::create_dir_all(&isolated).map_err(|error| {
+            DelegateError::Environment(format!(
+                "cannot create pi's isolated agent directory {}: {error}",
+                isolated.display()
+            ))
+        })?;
+        Some(isolated.as_path())
+    };
+    if let Some(profile) = profile {
+        let path = profile.to_string_lossy();
+        for name in ["HOME", "USERPROFILE", "PI_CODING_AGENT_DIR"] {
+            env.insert(crate::config::canonical_env_name(name), path.to_string());
+        }
+    }
+    Ok(())
 }
 
 /// How a run store launches `invocation`, pi's own command for one turn of `delegate`: always

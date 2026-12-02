@@ -553,7 +553,7 @@ impl RunStore {
         // the turn's state, which status already reports.
         let follow_up = Self::resumable_session(run_id, &state)
             .ok()
-            .map(|session| self.refuse_follow_up(&meta, delegate.clone(), &session));
+            .map(|session| self.refuse_follow_up(&meta, delegate.clone(), &session, newest_index));
         let status = RunStatus {
             run_id: run_id.clone(),
             label: match newest_index {
