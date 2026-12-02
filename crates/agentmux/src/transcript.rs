@@ -97,31 +97,38 @@ pub enum MessageSource {
     /// A genuine user instruction, unlike a hook's, but not the question the turn opened with:
     /// it arrived part-way through, so what the delegate said above it was said without it.
     Steer,
-    /// Questions the delegate asked the caller without stopping.
-    ///
-    /// The delegate's own words, so part of the report, but it carried on once it had asked:
-    /// what it said after them, up to any reply, was said without an answer.
+    /// Questions the delegate asked the caller while the turn ran.
     Question,
     /// Written by agentmux to record something the event stream implied but did not say.
     Synthetic,
 }
 
-/// A question the delegate asked the caller in the middle of a turn, without waiting for an
-/// answer.
-///
-/// agentmux records that it was asked, never whether it was answered: a reply arrives as an
-/// ordinary steer or follow-up, which names no question.
+/// The wording and suggested answers of one prompt in a delegate's request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionPrompt {
+    /// The whole question, with the context the delegate gave for it.
+    pub title: String,
+    /// Its suggested answers, in display order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+}
+
+/// A question the delegate asked the caller in the middle of a turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskedQuestion {
     /// Its position among the questions its turn asked, counted from 1.
     pub number: u32,
     /// The whole question, with the context the delegate gave for it.
     pub title: String,
-    /// The answers it suggests, its recommendation first; empty for a free-text question.
+    /// Its suggested answers, in display order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
-    /// When the delegate asked it, by the delegate CLI's clock.
-    pub asked_at: DateTime<Utc>,
+    /// When the delegate asked it, if the capture has a timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_at: Option<DateTime<Utc>>,
+    /// The target of a live reply, shared by every prompt in the same request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
 }
 
 /// One message in a consultation.
@@ -186,7 +193,7 @@ impl Message {
         }
     }
 
-    /// Questions the delegate asked the caller without waiting for an answer.
+    /// Questions the delegate asked the caller.
     #[must_use]
     pub fn question(text: impl Into<String>) -> Self {
         Self {
@@ -732,6 +739,48 @@ impl Turn {
             spend_report: None,
             running_usage: None,
         }
+    }
+
+    /// Record the prompts of one request together in the transcript.
+    pub(crate) fn record_questions(
+        &mut self,
+        prompts: Vec<QuestionPrompt>,
+        asked_at: Option<DateTime<Utc>>,
+        request_id: Option<&str>,
+    ) {
+        let reply_to = request_id.map(|id| format!("{}:{id}", self.index.saturating_add(1)));
+        let mut shown = Vec::with_capacity(prompts.len());
+        for QuestionPrompt { title, options } in prompts {
+            let mut lines = vec![title.clone()];
+            lines.extend(options.iter().map(|option| format!("- {option}")));
+            shown.push(lines.join("\n"));
+            let number = u32::try_from(self.delegate_questions.len())
+                .unwrap_or(u32::MAX)
+                .saturating_add(1);
+            self.delegate_questions.push(AskedQuestion {
+                number,
+                title,
+                options,
+                asked_at,
+                reply_to: reply_to.clone(),
+            });
+        }
+        if !shown.is_empty() {
+            self.messages.push(Message::question(shown.join("\n\n")));
+        }
+    }
+
+    /// Close the reply target while keeping the questions it asked.
+    pub(crate) fn close_question(&mut self, request_id: &str) -> bool {
+        let reply_to = format!("{}:{request_id}", self.index.saturating_add(1));
+        let mut closed = false;
+        for question in &mut self.delegate_questions {
+            if question.reply_to.as_ref() == Some(&reply_to) {
+                question.reply_to = None;
+                closed = true;
+            }
+        }
+        closed
     }
 
     /// Whether a hook reopened this turn after the delegate had finished speaking.

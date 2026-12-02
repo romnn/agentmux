@@ -3157,3 +3157,41 @@ fn a_follow_up_continues_a_consultation_whose_model_was_blocked_later() -> Resul
     );
     Ok(())
 }
+
+/// Only questions from the captured agy turn are recovered, and they survive loss of agy's log.
+#[gtest]
+fn agy_questions_are_frozen_with_the_turn() -> Result<()> {
+    let Harness { store, dir, .. } = harness([Script::completed(fixtures::AGY_TOOL_USE)])?;
+    let log_dir = dir.path().join(
+        "home/.gemini/antigravity-cli/brain/e4c7ded7-2bf0-480b-9326-24191d51e4ba/.system_generated/logs",
+    );
+    std::fs::create_dir_all(&log_dir)?;
+    let source = log_dir.join("transcript.jsonl");
+    std::fs::write(
+        &source,
+        indoc::indoc! {r#"
+        {"step_index":1,"created_at":"2026-12-01T10:00:00Z","tool_calls":[{"name":"ask_question","args":{"questions":"[{\"question\":\"Which direction?\",\"options\":[\"Left\",\"Right\"]}]"}}]}
+        {"step_index":97,"tool_calls":[{"name":"ask_question","args":{"questions":"[{\"question\":\"Another turn?\",\"options\":[\"Yes\"]}]"}}]}
+    "#},
+    )?;
+    let agy = Delegate {
+        model: ModelId::parse("gemini-3.8-flash-low").or_fail()?,
+        effort: None,
+        account: AccountChoice::Default,
+        isolation: None,
+        permissions: Permissions::Agy {
+            sandbox: SandboxMode::ReadOnly,
+        },
+    };
+    let started = store.start(&request(agy, "review this"))?;
+    std::fs::remove_file(source)?;
+    let status = store.status(&started.run_id)?;
+    assert_that!(status.settled, eq(true));
+    let titles: Vec<&str> = status
+        .delegate_questions
+        .iter()
+        .map(|question| question.question.title.as_str())
+        .collect();
+    assert_that!(titles, elements_are![eq(&"Which direction?")]);
+    Ok(())
+}

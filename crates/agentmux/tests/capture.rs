@@ -833,7 +833,7 @@ fn a_codex_question_is_numbered_kept_in_the_report_and_rendered() -> Result<()> 
     assert_that!(
         turn.delegate_questions
             .first()
-            .map(|question| question.asked_at.to_rfc3339()),
+            .and_then(|question| question.asked_at.map(|at| at.to_rfc3339())),
         some(eq("2026-11-05T03:06:13+00:00"))
     );
 
@@ -1724,16 +1724,19 @@ fn a_pi_extensions_messages_and_dialogs_are_in_the_turn() {
             .map(|message| format!("{:?}: {}", message.source, message.text))
             .collect::<Vec<_>>(),
         elements_are![
-            all![
-                starts_with("Synthetic: a pi extension opened a `confirm` dialog"),
-                ends_with("Guard: Allow `read`?")
-            ],
+            starts_with("Question: Guard: Allow `read`?"),
+            eq("Synthetic: a pi extension opened a `confirm` dialog. Pi dialogs are declined."),
             eq("HookContext: Keep it short."),
             eq("Steer: Also B."),
             eq("HookContext: policy reminder"),
             eq("Delegate: B")
         ]
     );
+    let [asked] = turn.delegate_questions.as_slice() else {
+        panic!("one Pi dialog should be reported");
+    };
+    assert_that!(asked.title, eq("Guard: Allow `read`?"));
+    assert_that!(asked.reply_to, none());
     assert_that!(turn.unrecognised.is_empty(), eq(true));
 }
 

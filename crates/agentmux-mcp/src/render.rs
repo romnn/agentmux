@@ -314,10 +314,14 @@ enum QuestionDetail {
 
 /// The warning that the delegate asked questions, and how a reply reaches it.
 ///
-/// It never says whether a question was answered, because agentmux cannot tell: the delegate went
-/// on without waiting, and a reply is an ordinary steer or follow-up.
 fn asked_warning(questions: &[TurnQuestion], reply: ReplyPath, detail: QuestionDetail) -> String {
+    let has_target = questions
+        .iter()
+        .any(|asked| asked.question.reply_to.is_some());
     let reply = match reply {
+        _ if has_target => {
+            "Use `steer` with the reply_to target and one answer per prompt. Omit the answers to decline."
+        }
         ReplyPath::Steer => {
             "Reply with `steer` while the turn runs; the delegate reads it before its next model \
              call."
@@ -334,8 +338,7 @@ fn asked_warning(questions: &[TurnQuestion], reply: ReplyPath, detail: QuestionD
         ReplyPath::Nowhere => "",
     };
     let mut out = format!(
-        "asked:      the delegate asked {} question(s) without waiting for an answer, carrying on\n\
-         \x20           meanwhile. agentmux does not track whether one was answered.\n",
+        "asked:      the delegate asked {} question(s)\n",
         questions.len()
     );
     if !reply.is_empty() {
@@ -866,8 +869,18 @@ pub fn asked(asked: &Asked) -> String {
         ReplyPath::Steer,
         QuestionDetail::Full,
     ));
+    if let Some(reply_to) = asked
+        .delegate_questions
+        .iter()
+        .find_map(|asked| asked.question.reply_to.as_deref())
+    {
+        let call = serde_json::json!({"run_id": id, "reply_to": reply_to, "answers": ["…"]});
+        let _ = writeln!(out, "next:       steer {call} — reply to the question");
+    } else {
+        let call = serde_json::json!({"run_id": id, "message": "…"});
+        let _ = writeln!(out, "next:       steer {call} — reply in the conversation");
+    }
     out.push_str(&indoc::formatdoc! {r#"
-        next:       steer {{"run_id": "{id}", "message": "…"}} — reply to the question
                     wait {{"run_id": "{id}", "turn": {turn}, "or_delegate_question": true, "delegate_questions_seen": {seen}}} — keep waiting, and hear of the next question
                     tail {{"run_id": "{id}", "from_end": true}} — what the delegate said around it
     "#});

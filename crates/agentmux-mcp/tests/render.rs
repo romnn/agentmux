@@ -1093,11 +1093,7 @@ fn questions_the_delegate_asked_are_said_above_the_transcript() -> Result<()> {
     let warnings = agentmux_mcp::render::warnings(&status);
     assert_that!(
         warnings,
-        contains_substring("asked:      the delegate asked 3 question(s) without waiting")
-    );
-    assert_that!(
-        warnings,
-        contains_substring("agentmux does not track whether one was answered")
+        contains_substring("asked:      the delegate asked 3 question(s)")
     );
     assert_that!(warnings, contains_substring("turn 1 question 1, asked"));
     assert_that!(

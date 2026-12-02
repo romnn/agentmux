@@ -11,6 +11,8 @@
   turn's does, rather than as its final figure.
 - **A pi turn that fails because its provider stayed overloaded is resumed automatically,** as
   Claude and Codex turns are, once pi's own short retries give up.
+- **Claude, opencode, pi and agy surface delegate questions in their transcripts and status.**
+  Use an addressed `steer` to answer a live Claude or opencode question.
 - **Opencode turns resume automatically after their provider's overload outlasts opencode's
   retries.** The resume keeps the configuration directory from the previous turn.
 - **`continue_fresh` on an opencode consultation can read the old transcript,** which opencode

@@ -62,6 +62,7 @@ use crate::launch::{ExitStatus, Liveness};
 use crate::left_running::LeftRunning;
 use crate::stream::{self, Fold, StreamInput, TurnInput};
 use crate::transcript::{FailureKind, Message, Outcome, Role, Transcript, Turn, UsageWindow};
+use crate::vendor::agy::questions as agy_questions;
 
 /// How many bytes of a departed child's stderr are kept with its exit record.
 const STDERR_TAIL: usize = 2000;
@@ -600,6 +601,11 @@ impl LockedRun<'_> {
             },
         )?;
 
+        if vendor == Vendor::Agy {
+            let source = invocation.config_dir.as_deref().zip(turn_session.as_ref());
+            record_agy_questions(&mut turn, dir, &finality, source)?;
+        }
+
         Ok(FoldedTurn {
             delegate_gone,
             turn,
@@ -613,6 +619,28 @@ impl LockedRun<'_> {
             finality,
         })
     }
+}
+
+/// Keep the question batch with the settled turn, even if agy later compacts the session.
+fn record_agy_questions(
+    turn: &mut Turn,
+    dir: &TurnDir,
+    finality: &Finality,
+    source: Option<(&Path, &SessionRef)>,
+) -> Result<(), RunError> {
+    let path = dir.agy_questions();
+    if let Some(recorded) = read_json(&path)? {
+        agy_questions::record(turn, recorded);
+    } else if let Finality::Ready(frozen) = finality
+        && let Some((config_dir, session)) = source
+    {
+        let (events, _) = read_complete_records(&dir.events(), Some(frozen.events_len))?;
+        let questions = agy_questions::read(config_dir, session, &events);
+        if !questions.is_empty() {
+            agy_questions::record(turn, write_json_once(&path, &questions)?);
+        }
+    }
+    Ok(())
 }
 
 impl LockedRun<'_> {

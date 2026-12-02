@@ -947,7 +947,11 @@ fn claude_permissions_reach_the_cli() -> Result<()> {
     let args = defaulted.args();
     assert_that!(has_pair(args, "--permission-mode", "plan"), eq(true));
     assert_that!(
-        has_pair(args, "--tools", "Bash,Read,Grep,Glob,WebFetch,WebSearch"),
+        has_pair(
+            args,
+            "--tools",
+            "Bash,Read,Grep,Glob,WebFetch,WebSearch,AskUserQuestion"
+        ),
         eq(true)
     );
     assert_that!(has(args, "--allowedTools"), eq(false));
@@ -1770,7 +1774,11 @@ fn a_record_without_the_new_fields_follows_up_as_it_ran() -> Result<()> {
     assert_that!(has_pair(&args, "--setting-sources", ""), eq(true));
     assert_that!(has_pair(&args, "--permission-mode", "plan"), eq(true));
     assert_that!(
-        has_pair(&args, "--tools", "Bash,Read,Grep,Glob,WebFetch,WebSearch"),
+        has_pair(
+            &args,
+            "--tools",
+            "Bash,Read,Grep,Glob,WebFetch,WebSearch,AskUserQuestion"
+        ),
         eq(true)
     );
     Ok(())

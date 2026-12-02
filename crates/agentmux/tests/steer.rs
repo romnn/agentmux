@@ -153,7 +153,7 @@ fn spawn_steer_responder(
         while Instant::now() < deadline {
             if let Some(claim) = mailbox.claim_all().into_iter().next() {
                 let _ = mailbox.write_reply(&claim, &reply);
-                return Some(claim.text);
+                return claim.request.message().map(str::to_owned);
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -1044,7 +1044,7 @@ impl ClaudeTurn {
                         "type": "user",
                         "message": {
                             "role": "user",
-                            "content": [{"type": "text", "text": claim.text}],
+                            "content": [{"type": "text", "text": claim.request.message()}],
                         },
                         "parent_tool_use_id": null,
                         "uuid": claim.uuid().or_fail()?.hyphenated().to_string(),

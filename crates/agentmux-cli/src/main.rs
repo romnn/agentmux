@@ -10,13 +10,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agentmux::delegate::Vendor;
+use agentmux::driver::mailbox::QuestionReply;
 use agentmux::launch::ProcessLauncher;
 use agentmux::run::{AutoResumePolicy, RunStore, StartRequest};
 use clap::Parser as _;
 use color_eyre::eyre::{Result, WrapErr as _, bail};
 use strum::VariantArray as _;
 
-use crate::cli::{Cli, CodexLaunchArg, Command, DelegateArgs, McpArgs, QuestionArgs};
+use crate::cli::{Cli, CodexLaunchArg, Command, DelegateArgs, McpArgs, QuestionArgs, SteerArgs};
 
 /// musl's allocator serialises enough under the multi-threaded runtime to show up in wall-clock
 /// time, and the Linux release is built against musl so that it runs on any host's glibc.
@@ -39,6 +40,37 @@ fn start_request(delegate: &DelegateArgs, question: &QuestionArgs) -> Result<Sta
         force_codex_exec: false,
         label: question.label.clone(),
     })
+}
+
+async fn steer(store: &RunStore, args: &SteerArgs, json: bool) -> Result<()> {
+    let (status, confirmation) = if let Some(reply_to) = &args.reply_to {
+        let answers = match (&args.answers, args.decline) {
+            (Some(values), false) => Some(
+                serde_json::from_str(values)
+                    .wrap_err("reading the question reply as a JSON array")?,
+            ),
+            (None, true) => None,
+            _ => bail!("supply --answers or --decline with --reply-to"),
+        };
+        let reply = QuestionReply {
+            reply_to: reply_to.clone(),
+            answers,
+        };
+        (
+            store.answer_question(args.run_id.id(), reply).await?,
+            "the delegate accepted the question reply",
+        )
+    } else {
+        (
+            store.steer(args.run_id.id(), &args.text()?).await?,
+            "the delegate accepted the message into its running turn; the transcript \
+             records it as `### user (steer)`",
+        )
+    };
+    if !json {
+        println!("steered: {confirmation}");
+    }
+    report::status(&status, json)
 }
 
 #[tokio::main]
@@ -114,16 +146,7 @@ async fn main() -> Result<()> {
             let status = store.continue_fresh(args.run_id.id(), args.text()?.as_deref())?;
             report::status(&status, cli.json)
         }
-        Command::Steer(args) => {
-            let status = store.steer(args.run_id.id(), &args.text()?).await?;
-            if !cli.json {
-                println!(
-                    "steered: the delegate accepted the message into its running turn; the \
-                     transcript records it as `### user (steer)`"
-                );
-            }
-            report::status(&status, cli.json)
-        }
+        Command::Steer(args) => steer(&store, &args, cli.json).await,
         Command::Wait(args) => {
             let waited = report::wait(&store, &args, cli.json).await?;
             if waited != report::WaitStatus::Completed {

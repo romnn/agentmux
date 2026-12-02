@@ -543,7 +543,7 @@ impl TurnDriver<'_> {
             }
             return Ok(());
         };
-        let steer = json!({"type": "agentmux.steer", "text": claim.text}).to_string();
+        let steer = json!({"type": "agentmux.steer", "text": claim.request.message()}).to_string();
         if let Err(reason) = self.record(&steer) {
             self.write_steer_reply(
                 &claim,
@@ -577,9 +577,14 @@ impl TurnDriver<'_> {
                 },
             );
         } else if response.get("success") == Some(&Value::Bool(true)) {
-            let delivered = in_flight
-                .delivered
-                .unwrap_or_else(|| in_flight.claim.text.clone());
+            let delivered = in_flight.delivered.unwrap_or_else(|| {
+                in_flight
+                    .claim
+                    .request
+                    .message()
+                    .unwrap_or_default()
+                    .to_owned()
+            });
             self.queued.push_back(Queued {
                 claim: in_flight.claim,
                 delivered,
@@ -754,7 +759,16 @@ impl TurnDriver<'_> {
                 && self.in_flight.is_none()
                 && let Some(claim) = self.mailbox.claim_next()
             {
-                match self.send(json!({"type": "steer", "message": claim.text})) {
+                let Some(message) = claim.request.message() else {
+                    self.write_steer_reply(
+                        &claim,
+                        &SteerReply::Rejected {
+                            reason: "pi takes replies as ordinary steers".to_owned(),
+                        },
+                    );
+                    continue;
+                };
+                match self.send(json!({"type": "steer", "message": message})) {
                     Ok(id) => {
                         self.in_flight = Some(InFlight {
                             id,

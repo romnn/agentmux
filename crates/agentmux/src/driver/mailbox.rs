@@ -53,8 +53,8 @@ impl SteerId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimedSteer {
     stem: String,
-    /// The instruction to deliver.
-    pub text: String,
+    /// The message or addressed reply to deliver.
+    pub request: SteerRequest,
 }
 
 impl ClaimedSteer {
@@ -90,9 +90,58 @@ pub enum SteerReply {
     },
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct Request {
-    text: String,
+/// A steer either joins the conversation or answers a specific blocking request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SteerRequest {
+    /// An answer or decline for a native question.
+    Answer {
+        /// The question and what the caller supplied for it.
+        reply: QuestionReply,
+    },
+    /// A message to deliver to the model.
+    Message {
+        /// The instruction, kept under its original mailbox field name.
+        text: String,
+    },
+}
+
+impl SteerRequest {
+    /// The text of an ordinary steer.
+    #[must_use]
+    pub fn message(&self) -> Option<&str> {
+        match self {
+            Self::Message { text } => Some(text),
+            Self::Answer { .. } => None,
+        }
+    }
+}
+
+/// A reply to a question currently held by a delegate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionReply {
+    /// The target reported by status or wait.
+    pub reply_to: String,
+    /// Values in prompt order. An absent list declines the request.
+    pub answers: Option<Vec<QuestionAnswer>>,
+}
+
+impl QuestionReply {
+    /// The delegate's request id after the turn number. Submission checks the full target.
+    #[must_use]
+    pub fn request_id(&self) -> Option<&str> {
+        self.reply_to.split_once(':').map(|(_, id)| id)
+    }
+}
+
+/// One answer, in the shape the question's native form takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum QuestionAnswer {
+    /// Free text or one choice by its displayed value.
+    Text(String),
+    /// Multiple choices.
+    Choices(Vec<String>),
 }
 
 /// Who took a message out of the request state.
@@ -122,15 +171,23 @@ impl Mailbox {
     ///
     /// Returns an error when the mailbox cannot be created or written.
     pub fn submit(&self, text: &str) -> std::io::Result<SteerId> {
+        self.submit_request(&SteerRequest::Message {
+            text: text.to_owned(),
+        })
+    }
+
+    /// Submit a steer message or an addressed reply.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the mailbox cannot be created or written.
+    pub fn submit_request(&self, request: &SteerRequest) -> std::io::Result<SteerId> {
         std::fs::create_dir_all(&self.dir)?;
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
         let stem = format!("{nanos:024}-{}", Uuid::new_v4().simple());
-        let body = serde_json::to_string(&Request {
-            text: text.to_owned(),
-        })
-        .map_err(std::io::Error::other)?;
+        let body = serde_json::to_string(request).map_err(std::io::Error::other)?;
         // Only its sender writes a request, and only the driver a reply, so neither rename has
         // anything to arbitrate.
         crate::atomic_file::write_whole(&self.path(&stem, REQUEST), body.as_bytes())?;
@@ -228,18 +285,24 @@ impl Mailbox {
     /// so its sender is not left waiting on a message nobody will send.
     #[must_use]
     pub fn claim_all(&self) -> Vec<ClaimedSteer> {
-        self.claim_oldest(usize::MAX)
+        self.claim_oldest(usize::MAX, false)
     }
 
     /// Claim the oldest waiting request, for a driver that hands its CLI one message at a time
     /// and leaves the rest waiting, where their senders can still withdraw them.
     #[must_use]
     pub fn claim_next(&self) -> Option<ClaimedSteer> {
-        self.claim_oldest(1).into_iter().next()
+        self.claim_oldest(1, false).into_iter().next()
+    }
+
+    /// Claim the oldest addressed reply while ordinary instructions remain queued.
+    #[must_use]
+    pub fn claim_answer(&self) -> Option<ClaimedSteer> {
+        self.claim_oldest(1, true).into_iter().next()
     }
 
     /// Claim up to `limit` waiting requests, oldest first.
-    fn claim_oldest(&self, limit: usize) -> Vec<ClaimedSteer> {
+    fn claim_oldest(&self, limit: usize, answers_only: bool) -> Vec<ClaimedSteer> {
         let mut claims = Vec::new();
         for stem in self.request_stems().unwrap_or_default() {
             if claims.len() >= limit {
@@ -247,6 +310,14 @@ impl Mailbox {
             }
             // Decided already, by an earlier claim or by its sender.
             if self.path(&stem, DECISION).exists() {
+                continue;
+            }
+            let request = std::fs::read_to_string(self.path(&stem, REQUEST))
+                .map_err(|error| error.to_string())
+                .and_then(|text| {
+                    serde_json::from_str::<SteerRequest>(&text).map_err(|error| error.to_string())
+                });
+            if answers_only && matches!(request, Ok(SteerRequest::Message { .. })) {
                 continue;
             }
             match self.decide(&stem, Decision::Claimed) {
@@ -258,16 +329,8 @@ impl Mailbox {
                     continue;
                 }
             }
-            let request = std::fs::read_to_string(self.path(&stem, REQUEST))
-                .map_err(|error| error.to_string())
-                .and_then(|text| {
-                    serde_json::from_str::<Request>(&text).map_err(|error| error.to_string())
-                });
             match request {
-                Ok(request) => claims.push(ClaimedSteer {
-                    stem,
-                    text: request.text,
-                }),
+                Ok(request) => claims.push(ClaimedSteer { stem, request }),
                 // Its sender waits for a reply until it gives up on the driver, so one that
                 // cannot be written leaves it waiting that long, and says why here.
                 Err(reason) => {
@@ -316,7 +379,7 @@ mod tests {
         let claims = mailbox.claim_all();
         assert_that!(claims.len(), eq(1));
         let claim = claims.first().or_fail()?;
-        assert_that!(claim.text, eq("narrow it to auth"));
+        assert_that!(claim.request.message(), some(eq("narrow it to auth")));
         assert_that!(mailbox.is_claimed(&steer_id), eq(true));
 
         mailbox
@@ -400,7 +463,7 @@ mod tests {
         let texts: Vec<String> = mailbox
             .claim_all()
             .into_iter()
-            .map(|claim| claim.text)
+            .filter_map(|claim| claim.request.message().map(str::to_owned))
             .collect();
         assert_that!(texts, elements_are![eq("one"), eq("two"), eq("three")]);
         Ok(())

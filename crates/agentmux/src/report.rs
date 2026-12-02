@@ -11,6 +11,7 @@
 //! The lines below are facts with one phrasing, which both front ends print verbatim.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::Path;
 
 use chrono::Utc;
@@ -44,7 +45,7 @@ pub enum Warning<'a> {
     AutoResume(&'a AutoResume),
     /// Turns before the newest failed, whatever the newest is doing.
     EarlierFailures(&'a [EarlierFailure]),
-    /// The delegate asked the caller questions, each without waiting for an answer.
+    /// The delegate asked the caller questions.
     Asked {
         /// Every question, oldest first.
         questions: &'a [TurnQuestion],
@@ -186,6 +187,19 @@ pub fn left_running_line(left_running: &TurnLeftRunning) -> String {
 /// How many questions [`asked_summary_lines`] shows at most, newest kept.
 const MAX_SUMMARISED_QUESTIONS: usize = 3;
 
+fn asked_heading(
+    turn: u32,
+    question: &crate::transcript::AskedQuestion,
+    now: chrono::DateTime<Utc>,
+) -> String {
+    let mut heading = format!("turn {turn} question {}", question.number);
+    if let Some(at) = question.asked_at {
+        let age = duration((now - at).to_std().unwrap_or_default());
+        let _ = write!(heading, ", asked {age} ago");
+    }
+    heading
+}
+
 /// Every one of `questions`, whole and exactly as the delegate wrote it.
 ///
 /// For handing questions over, as a wait that returned on them does: the caller acknowledges
@@ -198,12 +212,8 @@ pub fn asked_lines(questions: &[TurnQuestion]) -> Vec<String> {
     let now = Utc::now();
     let mut lines = Vec::new();
     for TurnQuestion { turn, question } in questions {
-        let age = (now - question.asked_at).to_std().unwrap_or_default();
-        lines.push(format!(
-            "turn {turn} question {}, asked {} ago:",
-            question.number,
-            duration(age),
-        ));
+        let heading = asked_heading(*turn, question, now);
+        lines.push(format!("{heading}:"));
         lines.extend(question.title.lines().map(|line| format!("  {line}")));
         if !question.options.is_empty() {
             lines.push("  options:".to_owned());
@@ -212,6 +222,9 @@ pub fn asked_lines(questions: &[TurnQuestion]) -> Vec<String> {
                 lines.push(format!("  - {}", option_lines.next().unwrap_or_default()));
                 lines.extend(option_lines.map(|line| format!("    {line}")));
             }
+        }
+        if let Some(reply_to) = &question.reply_to {
+            lines.push(format!("  reply_to: {reply_to}"));
         }
     }
     lines
@@ -237,13 +250,8 @@ pub fn asked_summary_lines(questions: &[TurnQuestion], replied: usize) -> Vec<St
     let now = Utc::now();
     let shown = questions.iter().enumerate().skip(earlier);
     for (position, TurnQuestion { turn, question }) in shown {
-        let age = (now - question.asked_at).to_std().unwrap_or_default();
-        lines.push(format!(
-            "turn {turn} question {}, asked {} ago: {}",
-            question.number,
-            duration(age),
-            summarise(&question.title, 600),
-        ));
+        let heading = asked_heading(*turn, question, now);
+        lines.push(format!("{heading}: {}", summarise(&question.title, 600)));
         if !question.options.is_empty() {
             let options: Vec<String> = question
                 .options
@@ -251,6 +259,9 @@ pub fn asked_summary_lines(questions: &[TurnQuestion], replied: usize) -> Vec<St
                 .map(|option| summarise(option, 200))
                 .collect();
             lines.push(format!("  options: {}", options.join(" | ")));
+        }
+        if let Some(reply_to) = &question.reply_to {
+            lines.push(format!("  reply_to: {reply_to}"));
         }
         if position < replied {
             lines.push("  a steer or follow-up has followed it".to_owned());

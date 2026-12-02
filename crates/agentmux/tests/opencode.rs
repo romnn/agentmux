@@ -1377,3 +1377,68 @@ fn a_key_the_driver_cannot_find_is_refused() -> Result<()> {
     }
     Ok(())
 }
+
+/// A native question is routed by its form's session and answered by field key.
+#[gtest]
+fn an_opencode_question_takes_an_addressed_reply() -> Result<()> {
+    use agentmux::driver::mailbox::{QuestionAnswer, QuestionReply, SteerRequest};
+
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let mailbox = Mailbox::new(dir.path().join("steer"));
+    let reply = mailbox.submit_request(&SteerRequest::Answer {
+        reply: QuestionReply {
+            reply_to: "1:frm_probe".to_owned(),
+            answers: Some(vec![QuestionAnswer::Text("Left".to_owned())]),
+        },
+    })?;
+    let mut setup = set_up_then(|request, events| {
+        if request.is(
+            "POST",
+            &format!("/api/session/{SESSION}/form/frm_probe/reply"),
+        ) {
+            let _ = events.send(event(
+                "form.replied",
+                &json!({
+                    "id": "frm_probe", "answer": request.body["answer"]
+                }),
+            ));
+            let _ = events.send(event("session.execution.succeeded", &json!({})));
+            (204, Value::Null)
+        } else {
+            (404, Value::Null)
+        }
+    });
+    let script = Box::new(move |request: &Request, events: &Sender<Value>| {
+        let response = setup(request, events);
+        if request.is("POST", &format!("/api/session/{SESSION}/prompt")) {
+            let form = |session| {
+                json!({"type": "form.created", "created": 1_796_225_522_333_i64, "data": {"form": {
+                    "id": "frm_probe", "sessionID": session, "metadata": {"kind": "question"},
+                    "fields": [{
+                        "key": "q0", "type": "string", "description": "Which direction?",
+                        "options": [{"label": "Left", "value": "left"}],
+                    }],
+                }}})
+            };
+            let _ = events.send(form("another-session"));
+            let _ = events.send(form(SESSION));
+        }
+        response
+    });
+    let driven = run(&plan, script)?;
+    assert_that!(driven.outcome, eq(&DriverOutcome::TurnEnded));
+    assert_that!(driven.captured("form.created").len(), eq(1));
+    let native = driven
+        .requests
+        .iter()
+        .find(|request| request.path.ends_with("/reply"))
+        .or_fail()?;
+    assert_that!(native.body, eq(&json!({"answer": {"q0": "left"}})));
+    assert_that!(mailbox.reply(&reply)?, some(eq(&SteerReply::Accepted)));
+    let fold = stream::fold(Vendor::Opencode, 0, "q", &driven.capture);
+    let asked = fold.turn.delegate_questions.first().or_fail()?;
+    assert_that!(asked.title, eq("Which direction?"));
+    assert_that!(asked.reply_to, none());
+    Ok(())
+}

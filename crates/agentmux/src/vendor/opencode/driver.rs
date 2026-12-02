@@ -43,13 +43,15 @@ use serde_json::{Value, json};
 
 use crate::config::NamedProvider;
 use crate::delegate::{Billing, Effort, ModelId, SessionRef};
-use crate::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply};
+use crate::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply, SteerRequest};
 use crate::driver::{
-    DescendantMonitor, DriverOutcome, DriverTimeouts, LAUNCH_RECORD_WAIT, POLL_INTERVAL, Server,
-    adopt_orphans, confirm_launch, contain_descendants, copy_stderr_redacted, drain_stderr,
-    keep_left_running, spawn_server, stop_server,
+    DescendantMonitor, DriverOutcome, DriverTimeouts, LAUNCH_RECORD_WAIT, POLL_INTERVAL,
+    QUESTION_REPLY_TIMEOUT, Server, adopt_orphans, confirm_launch, contain_descendants,
+    copy_stderr_redacted, drain_stderr, keep_left_running, spawn_server, stop_server,
 };
 use crate::run::layout::TurnDir;
+
+use super::questions::{QuestionForm, form_id};
 
 /// The subcommand of the `agentmux` executable that runs [`drive`].
 ///
@@ -389,6 +391,7 @@ pub fn drive_with(
         delivered: false,
         ended: false,
         steers: Vec::new(),
+        forms: BTreeMap::new(),
     };
     let outcome = match driver
         .set_up(&announced)
@@ -513,6 +516,7 @@ struct TurnDriver<'a> {
     /// Whether the session's terminal event arrived.
     ended: bool,
     steers: Vec<IssuedSteer>,
+    forms: BTreeMap<String, (QuestionForm, Instant)>,
 }
 
 impl TurnDriver<'_> {
@@ -785,6 +789,7 @@ impl TurnDriver<'_> {
                 json!({"action": "read", "resource": "*", "effect": "allow"}),
                 json!({"action": "grep", "resource": "*", "effect": "allow"}),
                 json!({"action": "glob", "resource": "*", "effect": "allow"}),
+                json!({"action": "question", "resource": "*", "effect": "allow"}),
             ];
             rules.extend(self.plan.read_dirs.iter().map(|dir| {
                 json!({
@@ -930,10 +935,14 @@ impl TurnDriver<'_> {
                     self.timeouts.setup_response
                 )));
             }
+            self.expire_forms()?;
             if self.delivered
                 && let Some(claim) = self.mailbox.claim_next()
             {
-                self.steer(claim);
+                match &claim.request {
+                    SteerRequest::Message { .. } => self.steer(claim),
+                    SteerRequest::Answer { .. } => self.answer_form(&claim),
+                }
             }
         }
     }
@@ -951,7 +960,12 @@ impl TurnDriver<'_> {
         let Some(kind) = event.get("type").and_then(Value::as_str) else {
             return Err(lost("an event without a type"));
         };
-        let owner = event.pointer("/data/sessionID").and_then(Value::as_str);
+        let owner_path = if kind == "form.created" {
+            "/data/form/sessionID"
+        } else {
+            "/data/sessionID"
+        };
+        let owner = event.pointer(owner_path).and_then(Value::as_str);
         // Every `session.*` event of `/api/event` names its session, so one that does not could be
         // the turn's; a plugin's `rpc.*` event carries whatever its plugin put there.
         if kind.starts_with("session.") && owner.is_none() {
@@ -980,6 +994,12 @@ impl TurnDriver<'_> {
                 {
                     let IssuedSteer { claim, .. } = self.steers.remove(at);
                     self.deliver(&claim)?;
+                }
+            }
+            "form.created" => self.open_form(&event)?,
+            "form.replied" | "form.cancelled" => {
+                if let Some(id) = event.pointer("/data/id").and_then(Value::as_str) {
+                    self.forms.remove(id);
                 }
             }
             // With every tool allowed or denied by a rule, only a plugin can ask.
@@ -1019,9 +1039,95 @@ impl TurnDriver<'_> {
         Ok(None)
     }
 
+    fn form_path(&self, id: &str) -> String {
+        format!("/api/session/{}/form/{id}", self.plan.session.id.as_str())
+    }
+
+    fn open_form(&mut self, event: &Value) -> Result<(), Stop> {
+        if let Some(form) = QuestionForm::from_event(event) {
+            self.forms
+                .entry(form.id.clone())
+                .or_insert_with(|| (form, Instant::now() + QUESTION_REPLY_TIMEOUT));
+        } else if let Some(id) = form_id(event) {
+            self.decline_form(id)?;
+        } else {
+            return Err(Stop::Failed(
+                "opencode created a form without a usable id".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn decline_form(&mut self, id: &str) -> Result<u16, Stop> {
+        let path = self.form_path(id);
+        let Reply { status, .. } = self.request("DELETE", &path, None)?;
+        if status != 204 && status != 404 {
+            return Err(Stop::Failed(format!(
+                "opencode could not decline form `{id}` ({status})"
+            )));
+        }
+        self.forms.remove(id);
+        Ok(status)
+    }
+
+    fn expire_forms(&mut self) -> Result<(), Stop> {
+        while let Some(id) = self
+            .forms
+            .iter()
+            .find_map(|(id, (_, deadline))| (Instant::now() >= *deadline).then(|| id.clone()))
+        {
+            self.decline_form(&id)?;
+        }
+        Ok(())
+    }
+
+    fn answer_form(&mut self, claim: &ClaimedSteer) {
+        let reply = self.send_form_answer(claim);
+        self.write_steer_reply(claim, &reply);
+    }
+
+    fn send_form_answer(&mut self, claim: &ClaimedSteer) -> SteerReply {
+        let reject = |reason: &str| SteerReply::Rejected {
+            reason: reason.to_owned(),
+        };
+        let SteerRequest::Answer { reply } = &claim.request else {
+            return reject("no question reply was supplied");
+        };
+        let Some(id) = reply.request_id() else {
+            return reject("the reply target is missing");
+        };
+        let Some((form, _)) = self.forms.get(id) else {
+            return reject("that question is no longer waiting");
+        };
+        let sent = if let Some(values) = &reply.answers {
+            let Some(answer) = form.answer(values) else {
+                return reject("supply one answer of the requested type per question");
+            };
+            let path = format!("{}/reply", self.form_path(id));
+            self.request("POST", &path, Some(&json!({"answer": answer})))
+                .map(|response| response.status)
+        } else {
+            self.decline_form(id)
+        };
+        match sent {
+            Ok(204) => {
+                self.forms.remove(id);
+                SteerReply::Accepted
+            }
+            Ok(404) => {
+                self.forms.remove(id);
+                reject("that question is no longer waiting")
+            }
+            Ok(status) => reject(&format!("opencode refused the form reply ({status})")),
+            Err(_) => SteerReply::Unconfirmed {
+                reason: "opencode did not confirm the form reply".to_owned(),
+            },
+        }
+    }
+
     /// Record a steer opencode took, then tell its sender.
     fn deliver(&mut self, claim: &ClaimedSteer) -> Result<(), String> {
-        let steer = json!({"type": "agentmux.steer", "text": claim.text}).to_string();
+        let steer = json!({"type": "agentmux.steer", "text": claim.request.message()}).to_string();
         if let Err(reason) = self.record(&steer) {
             self.write_steer_reply(
                 claim,
@@ -1042,7 +1148,9 @@ impl TurnDriver<'_> {
     fn steer(&mut self, claim: ClaimedSteer) {
         let id = message_id();
         let path = format!("/api/session/{}/prompt", self.plan.session.id.as_str());
-        let body = json!({"id": id, "text": claim.text, "delivery": "steer", "resume": false});
+        let body = json!({
+            "id": id, "text": claim.request.message(), "delivery": "steer", "resume": false,
+        });
         match self.request("POST", &path, Some(&body)) {
             Ok(Reply { status: 200, .. }) | Err(_) => self.steers.push(IssuedSteer { id, claim }),
             Ok(Reply { status, body }) => self.write_steer_reply(

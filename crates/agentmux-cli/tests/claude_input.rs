@@ -342,3 +342,71 @@ async fn an_automatic_resume_of_a_claude_turn_reads_its_input_as_stream_json() -
     );
     Ok(())
 }
+
+/// Only the question can be answered. Other permission requests are denied by the supervisor.
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_question_takes_an_addressed_reply() -> Result<()> {
+    use agentmux::driver::mailbox::{QuestionAnswer, QuestionReply};
+    use agentmux::run::SettledOrAsked;
+
+    let machine = Machine::new(
+        &indoc::formatdoc! {r#"
+            read -r question
+            echo '{{"type":"system","subtype":"init","session_id":"{SESSION}"}}'
+            echo_input "$question"
+            echo '{{"type":"control_request","request_id":"guard","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{}}}}}}'
+            read -r reply
+            case "$reply" in *'"request_id":"guard"'*'"behavior":"deny"'*) ;; *) exit 1 ;; esac
+            echo '{{"type":"control_request","request_id":"ask","request":{{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"tool-ask","input":{{"questions":[{{"question":"Which direction?","options":[{{"label":"Left"}},{{"label":"Right"}}]}}]}}}}}}'
+            read -r reply
+            case "$reply" in *'"request_id":"ask"'*'"Which direction?":"Left"'*) ;; *) exit 1 ;; esac
+            echo '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"tool-ask","content":"Left"}}]}},"tool_use_result":{{"answers":{{"Which direction?":"Left"}}}}}}'
+            echo '{{"type":"result","subtype":"success","is_error":false,"result":"Left, then.","session_id":"{SESSION}","usage":{{"input_tokens":1,"output_tokens":1}}}}'
+            while read -r more; do :; done
+            "#,
+        },
+        None,
+    )?;
+    let id = machine.start("Choose a direction.")?;
+    let target = machine.store.pin_turn(&id, None)?;
+    let result = machine
+        .store
+        .wait_for_settlement_or_delegate_question(
+            &target,
+            0,
+            Some(tokio::time::Instant::now() + Duration::from_secs(20)),
+        )
+        .await?
+        .or_fail()?;
+    let SettledOrAsked::Asked(asked) = result else {
+        return fail!("Claude should ask before settling");
+    };
+    let question = &asked.delegate_questions.first().or_fail()?.question;
+    assert_that!(question.title, eq("Which direction?"));
+    let status = machine
+        .store
+        .answer_question(
+            &id,
+            QuestionReply {
+                reply_to: question.reply_to.clone().or_fail()?,
+                answers: Some(vec![QuestionAnswer::Text("Left".to_owned())]),
+            },
+        )
+        .await?;
+    assert_that!(
+        status
+            .delegate_questions
+            .first()
+            .or_fail()?
+            .question
+            .reply_to,
+        none()
+    );
+    machine
+        .until(&id, "the question turn should settle", |status| {
+            status.settled
+        })
+        .await?;
+    Ok(())
+}

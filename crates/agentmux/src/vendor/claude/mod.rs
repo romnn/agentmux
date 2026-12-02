@@ -1,6 +1,7 @@
 //! Anthropic's `claude` CLI: its permission mode and tool lists, and the arguments it runs with.
 
 pub mod fold;
+pub(crate) mod questions;
 pub mod quota;
 
 use std::collections::BTreeMap;
@@ -24,14 +25,14 @@ use crate::transcript::Usage;
 ///   for as long as stdin is open.
 /// - `--replay-user-messages`: Claude echoes each input line as it takes it, with the id it was
 ///   sent under, which is what places a steer in the transcript and proves it arrived.
-/// - `--permission-prompts none`: nobody is there to answer a permission prompt over the open
-///   input, so anything that would prompt is denied rather than waited for.
+/// - `--permission-prompt-tool stdio`: the supervisor can answer `AskUserQuestion`. It denies
+///   any other tool approval that Claude asks it to decide.
 const CLAUDE_STREAM_INPUT_ARGS: [&str; 5] = [
     "--input-format",
     "stream-json",
     "--replay-user-messages",
-    "--permission-prompts",
-    "none",
+    "--permission-prompt-tool",
+    "stdio",
 ];
 
 /// How a run store launches `invocation`, Claude's own CLI for one turn.
@@ -363,7 +364,7 @@ const EMPTY_MCP_CONFIG: &str = r#"{"mcpServers":{}}"#;
 /// in prose rather than structurally.
 /// Treat a Claude delegate as read-only by cooperation, and a Codex delegate under
 /// [`SandboxMode::ReadOnly`] as read-only by enforcement.
-const CLAUDE_READ_ONLY_TOOLS: &str = "Bash,Read,Grep,Glob,WebFetch,WebSearch";
+const CLAUDE_READ_ONLY_TOOLS: &str = "Bash,Read,Grep,Glob,WebFetch,WebSearch,AskUserQuestion";
 
 /// Argument vector for the Claude CLI.
 ///

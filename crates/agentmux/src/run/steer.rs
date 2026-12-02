@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use crate::delegate::{Delegate, Isolation, Permissions};
-use crate::driver::mailbox::{Mailbox, SteerId, SteerReply};
+use crate::driver::mailbox::{Mailbox, QuestionReply, SteerId, SteerReply, SteerRequest};
 use crate::launch::{Launched, Liveness};
 use crate::stream::TurnInput;
 use crate::transcript::Outcome;
@@ -50,14 +50,41 @@ impl RunStore {
         if message.trim().is_empty() {
             return Err(SteerError::Empty.into());
         }
+        let request = SteerRequest::Message {
+            text: message.to_owned(),
+        };
+        self.send_steer(run_id, &request).await
+    }
+
+    /// Answer or decline a question that is waiting for a native reply in the current turn.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same delivery errors as [`RunStore::steer`], and refuses a reply if its
+    /// question is no longer waiting.
+    pub async fn answer_question(
+        &self,
+        run_id: &RunId,
+        reply: QuestionReply,
+    ) -> Result<RunStatus, RunError> {
+        self.send_steer(run_id, &SteerRequest::Answer { reply })
+            .await
+    }
+
+    async fn send_steer(
+        &self,
+        run_id: &RunId,
+        request: &SteerRequest,
+    ) -> Result<RunStatus, RunError> {
         let SubmittedSteer {
             mailbox,
             steer_id,
             server,
             turn_index,
             launch_mode,
-        } = self.submit_steer(run_id, message)?;
+        } = self.submit_steer(run_id, request)?;
         let claude = launch_mode == LaunchMode::ClaudeStreamInput;
+        let claude_echo = claude && matches!(request, SteerRequest::Message { .. });
         let server_name = if claude { "supervisor" } else { "driver" };
         let submitted = tokio::time::Instant::now();
         let mut claimed_at: Option<tokio::time::Instant> = None;
@@ -82,7 +109,7 @@ impl RunStore {
             }
             // A Claude turn's supervisor answers only a message it could not write: whether
             // Claude took one is what the turn's capture says.
-            let ended = match (claude, steer_id.uuid()) {
+            let ended = match (claude_echo, steer_id.uuid()) {
                 (true, Some(id)) => match self.claude_progress(run_id, turn_index, id)? {
                     ClaudeProgress::Took => return self.status(run_id),
                     ClaudeProgress::Waiting => false,
@@ -106,12 +133,14 @@ impl RunStore {
                 }
                 // Claimed and then never answered: the driver went, or the CLI is silent.
                 // Claude can still take a message its supervisor wrote before it went.
-                Some(at) if (gone && !claude) || at.elapsed() >= Self::STEER_CONFIRM_TIMEOUT => {
+                Some(at)
+                    if (gone && !claude_echo) || at.elapsed() >= Self::STEER_CONFIRM_TIMEOUT =>
+                {
                     return Err(SteerError::Unconfirmed {
                         run_id: run_id.clone(),
-                        why: if gone && !claude {
-                            "the turn's driver left without answering".to_owned()
-                        } else if claude {
+                        why: if gone && !claude_echo {
+                            format!("the turn's {server_name} left without answering")
+                        } else if claude_echo {
                             format!(
                                 "Claude has not taken it within {waited}s, which it does only \
                                  between its model calls, and it may still arrive"
@@ -186,7 +215,11 @@ impl RunStore {
     /// check and the write, which would leave a mailbox behind in a run that is gone.
     /// A Claude turn's supervisor closes its input under the same lock, so a message submitted
     /// here is one it will write or reject.
-    fn submit_steer(&self, run_id: &RunId, message: &str) -> Result<SubmittedSteer, RunError> {
+    fn submit_steer(
+        &self,
+        run_id: &RunId,
+        request: &SteerRequest,
+    ) -> Result<SubmittedSteer, RunError> {
         let meta = self.meta(run_id)?;
         let not_running = |state| SteerError::NotRunning {
             run_id: run_id.clone(),
@@ -197,7 +230,23 @@ impl RunStore {
             return Err(not_running(NotRunningReason::NotLaunched).into());
         };
         let folded = run.fold_turn(&meta, &files)?;
-        let newest = NewestTurn::of(&files, &folded);
+        let mut newest = NewestTurn::of(&files, &folded);
+        if let SteerRequest::Answer { reply } = request {
+            if !folded
+                .turn
+                .delegate_questions
+                .iter()
+                .any(|question| question.reply_to.as_ref() == Some(&reply.reply_to))
+            {
+                return Err(SteerError::NoQuestion {
+                    reply_to: reply.reply_to.clone(),
+                }
+                .into());
+            }
+            if newest.launch_mode == LaunchMode::ClaudeStreamInput {
+                newest.input = TurnInput::Open;
+            }
+        }
         let server = match self.steer_server(&folded.turn.outcome, &newest, &files.dir) {
             Ok(server) => server,
             Err(Refusal::NotRunning(state)) => return Err(not_running(state).into()),
@@ -229,7 +278,7 @@ impl RunStore {
         };
         let mailbox = files.dir.mailbox();
         let steer_id = mailbox
-            .submit(message)
+            .submit_request(request)
             .map_err(RunError::io("submitting the steered message"))?;
         Ok(SubmittedSteer {
             mailbox,

@@ -140,6 +140,9 @@ A new decision gets a record with the next number.
 - [0055](0055-a-turn-ended-mid-reply-keeps-what-it-wrote.md): A turn that ends mid-reply keeps the
   reply it was writing, at the cost of larger captures.
 
+- [0058](0058-native-delegate-questions.md) reports questions across vendors and lets `steer`
+  answer the ones waiting for a native reply.
+
 ## Codex integration
 
 - [0018](0018-codex-app-server-driver.md): A Codex turn that loads the user's configuration is

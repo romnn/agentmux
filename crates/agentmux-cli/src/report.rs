@@ -123,11 +123,7 @@ fn warning_lines(warning: &Warning<'_>) -> Vec<String> {
         Warning::Asked {
             questions, replied, ..
         } => {
-            let mut lines = vec![format!(
-                "  ASKED       {} question(s), each asked without waiting for an answer; agentmux \
-                 cannot tell whether one was answered",
-                questions.len()
-            )];
+            let mut lines = vec![format!("  ASKED       {} question(s)", questions.len())];
             lines.extend(
                 report::asked_summary_lines(questions, *replied)
                     .into_iter()
@@ -443,13 +439,20 @@ fn print_asked(asked: &Asked) {
         .delegate_questions
         .last()
         .map_or(0, |question| question.question.number);
-    println!(
-        "{id}  turn {turn} asked a question; it is still running and did not wait for an answer"
-    );
+    println!("{id}  turn {turn} asked a question and is still running");
     for line in report::asked_lines(&asked.delegate_questions) {
         println!("  {line}");
     }
-    println!("  reply       agentmux steer {id} '…'");
+    if let Some(reply_to) = asked
+        .delegate_questions
+        .iter()
+        .find_map(|asked| asked.question.reply_to.as_deref())
+    {
+        println!(r#"  reply       agentmux steer {id} --reply-to '{reply_to}' --answers '["…"]'"#);
+        println!("  decline     agentmux steer {id} --reply-to '{reply_to}' --decline");
+    } else {
+        println!("  reply       agentmux steer {id} '…' or follow up after the turn settles");
+    }
     println!(
         "  keep going  agentmux wait {id} --turn {turn} --or-delegate-question \
          --delegate-questions-seen {seen}"
@@ -577,8 +580,7 @@ fn print_settled(settled_report: &SettledJson<'_>) -> Result<()> {
     if !settled_report.delegate_questions.is_empty() {
         writeln!(
             asked,
-            "  asked       {} question(s), each asked without waiting for an answer; only a \
-             follow-up can reply now, where `agentmux status {}` says one is possible",
+            "  asked       {} question(s). Reply with a follow-up when `agentmux status {}` says one is possible",
             settled_report.delegate_questions.len(),
             settled.run_id()
         )?;
