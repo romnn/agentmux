@@ -109,7 +109,7 @@ fn a_session_the_filter_keeps_refusing_continues_afresh() -> Result<()> {
     // The transcript it names is a copy of the old one's, in a directory of its own.
     let launches = harness.launcher.launches();
     let brief = launches.last().or_fail()?;
-    let copy = std::fs::canonicalize(old.transcript_path.with_file_name("successor"))
+    let copy = std::fs::canonicalize(fresh.transcript_path.with_file_name("continuation"))
         .or_fail()?
         .join("transcript.md");
     assert_that!(
@@ -172,11 +172,15 @@ fn a_fresh_session_with_no_question_carries_on() -> Result<()> {
     Ok(())
 }
 
-/// A Claude delegate reads only its working directory unless granted more, so it is granted the
-/// directory of the transcript's copy its brief names, and nothing else of the old consultation.
+/// A Claude delegate reads only its working directory unless granted more, so every turn of its
+/// consultation is granted the directory of the transcript's copy its brief names, which is the
+/// successor's own: nothing else of the old consultation, and a copy the old one's later turns do
+/// not change.
 #[gtest]
 fn a_claude_delegate_may_read_the_old_transcript() -> Result<()> {
     let harness = harness([
+        Script::completed(fixtures::CLAUDE_HAPPY),
+        Script::completed(fixtures::CLAUDE_HAPPY),
         Script::completed(fixtures::CLAUDE_HAPPY),
         Script::completed(fixtures::CLAUDE_HAPPY),
     ])?;
@@ -188,19 +192,28 @@ fn a_claude_delegate_may_read_the_old_transcript() -> Result<()> {
         permissions: Permissions::Claude(ClaudePermissions::default()),
     };
     let old = harness.store.start(&request(claude)?)?;
-    harness.store.continue_fresh(&old.run_id, Some("go on"))?;
+    let fresh = harness.store.continue_fresh(&old.run_id, Some("go on"))?;
+    let copy_dir =
+        std::fs::canonicalize(fresh.transcript_path.with_file_name("continuation")).or_fail()?;
+    let copy = std::fs::read_to_string(copy_dir.join("transcript.md")).or_fail()?;
+
+    harness.store.follow_up(&old.run_id, "and more?")?;
+    harness.store.follow_up(&fresh.run_id, "and now?")?;
 
     let launches = harness.launcher.launches();
-    // Only the directory of the transcript's copy, not the rest of the old consultation's.
-    let copy_dir =
-        std::fs::canonicalize(old.transcript_path.with_file_name("successor")).or_fail()?;
     assert_that!(launches.first().or_fail()?.has_flag("--add-dir"), eq(false));
+    for successor_turn in [1, 3] {
+        assert_that!(
+            launches
+                .get(successor_turn)
+                .or_fail()?
+                .has_flag_with("--add-dir", copy_dir.to_string_lossy().as_ref()),
+            eq(true)
+        );
+    }
     assert_that!(
-        launches
-            .last()
-            .or_fail()?
-            .has_flag_with("--add-dir", copy_dir.to_string_lossy().as_ref()),
-        eq(true)
+        std::fs::read_to_string(copy_dir.join("transcript.md")).or_fail()?,
+        eq(&copy)
     );
     Ok(())
 }

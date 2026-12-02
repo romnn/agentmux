@@ -16,6 +16,7 @@ use crate::transcript::{Outcome, ResumeAttempt};
 use crate::vendor::agy;
 
 use super::auto_resume::AutoResumePlan;
+use super::continue_fresh::Continuation;
 use super::error::{NotResumable, RunError};
 use super::id::RunId;
 use super::label::RunLabel;
@@ -170,8 +171,9 @@ pub(super) struct Inherited {
 pub(super) enum Admission<'a> {
     /// By a caller's `start`, which takes the machine file's defaults for whatever it leaves out.
     New,
-    /// By [`RunStore::continue_fresh`], continuing this consultation as its newest turn ran.
-    Continuing(&'a RunId),
+    /// By [`RunStore::continue_fresh`], continuing a consultation as its newest turn ran, with a
+    /// first question of its own.
+    Continuing(&'a Continuation),
 }
 
 /// What the machine's configuration decided about a requested delegate.
@@ -301,7 +303,7 @@ impl RunStore {
         } = Self::pin_defaults(&request.delegate, &config, admission)?;
         let continues = match admission {
             Admission::New => None,
-            Admission::Continuing(id) => Some(id),
+            Admission::Continuing(continuation) => Some(&continuation.from),
         };
         self.refuse_writable_policy(&delegate, &cwd, continues)?;
         let opencode_provider = config.opencode.selected_by(&delegate)?;
@@ -344,22 +346,30 @@ impl RunStore {
             created_at: Utc::now(),
             continues: match admission {
                 Admission::New => None,
-                Admission::Continuing(run_id) => Some(run_id.clone()),
+                Admission::Continuing(continuation) => Some(continuation.from.clone()),
             },
         };
-        let question = with_turn_end_notice(&request.question);
-        let started = write_json(&dir.join("meta.json"), &meta)
-            .and_then(|()| self.lock(&run_id))
-            .and_then(|run| {
-                let first = NextTurn {
-                    delegate: &meta.delegate,
-                    index: 0,
-                    question: &question,
-                    resume: None,
-                    label: request.label.as_ref(),
-                };
-                run.launch_turn(&meta, &first, Resolution::Configured(&config))
-            });
+        let question = match admission {
+            Admission::New => Ok(request.question.clone()),
+            Admission::Continuing(continuation) => {
+                continuation.brief_in(&self.continuation_dir(&run_id), &meta.cwd)
+            }
+        };
+        let started = question.and_then(|question| {
+            let question = with_turn_end_notice(&question);
+            write_json(&dir.join("meta.json"), &meta)
+                .and_then(|()| self.lock(&run_id))
+                .and_then(|run| {
+                    let first = NextTurn {
+                        delegate: &meta.delegate,
+                        index: 0,
+                        question: &question,
+                        resume: None,
+                        label: request.label.as_ref(),
+                    };
+                    run.launch_turn(&meta, &first, Resolution::Configured(&config))
+                })
+        });
         if let Err(error) = started {
             std::fs::remove_dir_all(&dir)
                 .inspect_err(|err| {

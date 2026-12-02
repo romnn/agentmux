@@ -80,26 +80,19 @@ impl RunStore {
         if let Some(asked_for) = &meta.rewritten_from {
             delegate.model.clone_from(asked_for);
         }
-        // A copy of the transcript as it stands, in a directory of its own: the successor may read
-        // it, but not the rest of the consultation's directory, such as an opencode database.
-        let successor = self.successor_dir(run_id);
-        std::fs::create_dir_all(&successor)
-            .map_err(RunError::io(format!("creating {}", successor.display())))?;
+        // The transcript as it stands now, read under the lock, which the successor keeps a copy of.
         let published = self.transcript_path(run_id);
-        let text = std::fs::read(&published)
-            .map_err(RunError::io(format!("reading {}", published.display())))?;
-        let transcript = self.successor_dir(run_id).join("transcript.md");
-        crate::atomic_file::write_whole(&transcript, &text)
-            .map_err(RunError::io(format!("writing {}", transcript.display())))?;
+        let continuation = Continuation {
+            from: run_id.clone(),
+            transcript: std::fs::read(&published)
+                .map_err(RunError::io(format!("reading {}", published.display())))?,
+            outcome: state.transcript.outcome(),
+            task: question.map(ToOwned::to_owned),
+        };
         let request = StartRequest {
             delegate,
-            question: brief(
-                run_id,
-                &transcript,
-                &meta.cwd,
-                &state.transcript.outcome(),
-                question,
-            ),
+            // The brief, which names the successor's copy, is written once its directory exists.
+            question: String::new(),
             cwd: meta.cwd.clone(),
             retention: meta.retention,
             env: meta.env.clone(),
@@ -107,7 +100,7 @@ impl RunStore {
             force_codex_exec: meta.force_codex_exec,
             label: self.label_of_turn(run_id, newest.index)?,
         };
-        let status = self.begin(&request, Admission::Continuing(run_id))?;
+        let status = self.begin(&request, Admission::Continuing(&continuation))?;
         tracing::info!(%run_id, continued_by = %status.run_id, "continued a consultation afresh");
         write_json(
             &self.continued_by_path(run_id),
@@ -118,6 +111,44 @@ impl RunStore {
         )?;
         drop(run);
         Ok(status)
+    }
+}
+
+/// What a consultation that continues another starts from: the one it continues, that one's
+/// transcript as it stood, and what the brief says besides.
+#[derive(Debug)]
+pub(super) struct Continuation {
+    /// The consultation it continues.
+    pub(super) from: RunId,
+    /// That consultation's published transcript, as it stood when it was continued.
+    transcript: Vec<u8>,
+    /// How that consultation's newest turn ended.
+    outcome: Outcome,
+    /// What to do now, when the caller said.
+    task: Option<String>,
+}
+
+impl Continuation {
+    /// Write the transcript into `dir`, the successor's own directory for it, which holds nothing
+    /// else, and return the brief that names the copy.
+    ///
+    /// The copy is the successor's, so neither a later turn nor a later continuation of the old
+    /// consultation changes what it reads, and pruning that consultation does not take it away.
+    /// The brief names it by its resolved path, as a delegate's CLI resolves the paths it checks.
+    pub(super) fn brief_in(&self, dir: &Path, cwd: &Path) -> Result<String, RunError> {
+        super::layout::create_private_dir(dir)?;
+        let dir = std::fs::canonicalize(dir)
+            .map_err(RunError::io(format!("resolving {}", dir.display())))?;
+        let transcript = dir.join("transcript.md");
+        crate::atomic_file::write_whole(&transcript, &self.transcript)
+            .map_err(RunError::io(format!("writing {}", transcript.display())))?;
+        Ok(brief(
+            &self.from,
+            &transcript,
+            cwd,
+            &self.outcome,
+            self.task.as_deref(),
+        ))
     }
 }
 
