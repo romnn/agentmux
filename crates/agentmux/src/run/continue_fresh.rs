@@ -80,15 +80,19 @@ impl RunStore {
         if let Some(asked_for) = &meta.rewritten_from {
             delegate.model.clone_from(asked_for);
         }
+        // The transcript as it stands now, read under the lock, which the successor keeps a copy of.
+        let published = self.transcript_path(run_id);
+        let continuation = Continuation {
+            from: run_id.clone(),
+            transcript: std::fs::read(&published)
+                .map_err(RunError::io(format!("reading {}", published.display())))?,
+            outcome: state.transcript.outcome(),
+            task: question.map(ToOwned::to_owned),
+        };
         let request = StartRequest {
             delegate,
-            question: brief(
-                run_id,
-                &self.transcript_path(run_id),
-                &meta.cwd,
-                &state.transcript.outcome(),
-                question,
-            ),
+            // The brief, which names the successor's copy, is written once its directory exists.
+            question: String::new(),
             cwd: meta.cwd.clone(),
             retention: meta.retention,
             env: meta.env.clone(),
@@ -96,7 +100,7 @@ impl RunStore {
             force_codex_exec: meta.force_codex_exec,
             label: self.label_of_turn(run_id, newest.index)?,
         };
-        let status = self.begin(&request, Admission::Continuing(run_id))?;
+        let status = self.begin(&request, Admission::Continuing(&continuation))?;
         tracing::info!(%run_id, continued_by = %status.run_id, "continued a consultation afresh");
         write_json(
             &self.continued_by_path(run_id),
@@ -107,6 +111,44 @@ impl RunStore {
         )?;
         drop(run);
         Ok(status)
+    }
+}
+
+/// What a consultation that continues another starts from: the one it continues, that one's
+/// transcript as it stood, and what the brief says besides.
+#[derive(Debug)]
+pub(super) struct Continuation {
+    /// The consultation it continues.
+    pub(super) from: RunId,
+    /// That consultation's published transcript, as it stood when it was continued.
+    transcript: Vec<u8>,
+    /// How that consultation's newest turn ended.
+    outcome: Outcome,
+    /// What to do now, when the caller said.
+    task: Option<String>,
+}
+
+impl Continuation {
+    /// Write the transcript into `dir`, the successor's own directory for it, which holds nothing
+    /// else, and return the brief that names the copy.
+    ///
+    /// The copy is the successor's, so neither a later turn nor a later continuation of the old
+    /// consultation changes what it reads, and pruning that consultation does not take it away.
+    /// The brief names it by its resolved path, as a delegate's CLI resolves the paths it checks.
+    pub(super) fn brief_in(&self, dir: &Path, cwd: &Path) -> Result<String, RunError> {
+        super::layout::create_private_dir(dir)?;
+        let dir = super::layout::resolved(dir)
+            .map_err(RunError::io(format!("resolving {}", dir.display())))?;
+        let transcript = dir.join("transcript.md");
+        crate::atomic_file::write_whole(&transcript, &self.transcript)
+            .map_err(RunError::io(format!("writing {}", transcript.display())))?;
+        Ok(brief(
+            &self.from,
+            &transcript,
+            cwd,
+            &self.outcome,
+            self.task.as_deref(),
+        ))
     }
 }
 
@@ -149,8 +191,8 @@ fn brief(
         earlier ones as you need them.
 
         The working directory, {cwd}, may hold uncommitted work from that consultation. Look at it \
-        first, with `git status` and `git diff` in a git checkout, and build on that work rather \
-        than starting over.
+        first, with `git status` and `git diff` in a git checkout if you can run commands, and \
+        build on that work rather than starting over.
 
         ## What to do now
 

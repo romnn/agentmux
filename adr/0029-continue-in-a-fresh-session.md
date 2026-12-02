@@ -37,9 +37,18 @@ working directory may hold its uncommitted work, and ends with the caller's ques
 carrying on.
 
 The transcript is pointed at, not copied into the question: a long review's transcript can be
-larger than a prompt should be, and the delegate reads what it needs. A Claude delegate reads only
-its working directory unless granted more, so every turn of a consultation that continues another
-is launched with `--add-dir` for the old consultation's directory; Codex's sandboxes read anywhere.
+larger than a prompt should be, and the delegate reads what it needs. It points at the new
+consultation's own copy of the old one's published transcript, taken under the old one's lock and
+written to the new one's `continuation/` directory, which holds nothing else. So a grant of that
+directory reads none of the old consultation's private state, such as an opencode delegate's
+database, and neither a later turn nor a later continuation of the old one changes what the new
+one reads. A Claude delegate reads only its working directory unless granted more, so every turn
+of a consultation that continues another is launched with `--add-dir` for that directory, as
+opencode's session is given an `external_directory` rule for it. The directory is named by its
+resolved path, as the CLIs resolve the paths they check, and on Windows without the `\\?\` prefix
+resolving adds. The copy keeps the old consultation's private state out of reach only for those
+two: agy reads the whole disk in every mode ([0043](0043-agy-reads-the-whole-disk.md)), as Codex's
+sandboxes and pi do.
 
 The new consultation's `meta.json` records `continues`, which its transcript header shows, and the
 old one's `continued-by.json` names the newest consultation that continued it. `status` reports
@@ -52,6 +61,10 @@ consultation, every reader points at the successor instead.
 
 - The old consultation is unchanged and can still be followed up; continuing it afresh only adds
   a pointer to its successor.
-- The new consultation depends on the old one's directory: if the old consultation is pruned or
-  swept first, the brief names a transcript that is no longer there.
+- The new consultation keeps its own copy of the transcript, so pruning or sweeping the old one
+  does not take it away.
+- The brief names the copy by its absolute path, so a state directory moved elsewhere leaves the
+  brief naming the old place.
+- A consultation continued before successors kept a copy loses its grant of the old one's
+  directory on its next turn; it was briefed, and read the transcript, on its first.
 - Continuing the same consultation twice starts two successors, and the old one names the newer.

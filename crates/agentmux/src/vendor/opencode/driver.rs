@@ -103,6 +103,10 @@ pub struct OpencodePlan {
     pub user_config: Option<PathBuf>,
     /// The directory the delegate reads the project from.
     pub cwd: PathBuf,
+    /// The directories outside `cwd` the delegate may read too, such as the transcript a
+    /// `continue_fresh` points at.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_dirs: Vec<PathBuf>,
     /// The turn's directory, which holds every file the driver reads or writes besides its
     /// capture.
     pub turn_dir: PathBuf,
@@ -773,13 +777,22 @@ impl TurnDriver<'_> {
             body
         } else {
             // Read-only: the last matching rule wins, and a tool every rule denies is not even
-            // offered to the model. A title spares opencode the model call that would name it.
-            let rules = json!([
-                {"action": "*", "resource": "*", "effect": "deny"},
-                {"action": "read", "resource": "*", "effect": "allow"},
-                {"action": "grep", "resource": "*", "effect": "allow"},
-                {"action": "glob", "resource": "*", "effect": "allow"},
-            ]);
+            // offered to the model. A read outside `cwd` needs `external_directory` too, which
+            // opencode grants a directory with this same rule. A title spares opencode the model
+            // call that would name it.
+            let mut rules = vec![
+                json!({"action": "*", "resource": "*", "effect": "deny"}),
+                json!({"action": "read", "resource": "*", "effect": "allow"}),
+                json!({"action": "grep", "resource": "*", "effect": "allow"}),
+                json!({"action": "glob", "resource": "*", "effect": "allow"}),
+            ];
+            rules.extend(self.plan.read_dirs.iter().map(|dir| {
+                json!({
+                    "action": "external_directory",
+                    "resource": dir.join("*"),
+                    "effect": "allow",
+                })
+            }));
             let create = json!({
                 "id": id,
                 "title": "agentmux consultation",
@@ -1223,6 +1236,7 @@ mod tests {
             home: "home".into(),
             user_config: None,
             cwd: ".".into(),
+            read_dirs: Vec::new(),
             turn_dir: "turn".into(),
             provider: Some(NamedProvider {
                 id: "local".to_owned(),

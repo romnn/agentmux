@@ -10,7 +10,7 @@
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -94,6 +94,7 @@ fn plan(dir: &Path) -> Result<OpencodePlan> {
         home: dir.join("home"),
         user_config: None,
         cwd: dir.to_path_buf(),
+        read_dirs: Vec::new(),
         turn_dir: dir.to_path_buf(),
         provider: None,
     })
@@ -734,6 +735,40 @@ fn a_release_outside_the_audited_line_is_refused() -> Result<()> {
             ))))
         );
     }
+    Ok(())
+}
+
+/// A directory outside the working directory that the turn may read, such as the transcript a
+/// `continue_fresh` points at, is granted to the session as opencode grants one itself.
+#[gtest]
+fn a_session_may_read_the_directories_its_plan_names() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let mut plan = plan(dir.path())?;
+    plan.read_dirs = vec![PathBuf::from("/state/runs/old")];
+    let mut set_up = set_up_then(|_, _| (404, Value::Null));
+    let script: Script = Box::new(move |request, events| {
+        let answer = set_up(request, events);
+        if request.path.ends_with("/prompt") {
+            let _ = events.send(event("session.execution.succeeded", &json!({})));
+        }
+        answer
+    });
+
+    let driven = run(&plan, script)?;
+
+    let create = driven
+        .requests
+        .iter()
+        .find(|request| request.is("POST", "/api/session"))
+        .or_fail()?;
+    expect_that!(
+        create.body["permissions"].as_array().or_fail()?,
+        contains(eq(&json!({
+            "action": "external_directory",
+            "resource": Path::new("/state/runs/old").join("*"),
+            "effect": "allow",
+        })))
+    );
     Ok(())
 }
 

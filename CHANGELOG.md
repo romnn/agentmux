@@ -8,6 +8,8 @@
   turn's does, rather than as its final figure.
 - **A pi turn that fails because its provider stayed overloaded is resumed automatically,** as
   Claude and Codex turns are, once pi's own short retries give up.
+- **`continue_fresh` on an opencode consultation can read the old transcript,** which opencode
+  refused as outside its working directory.
 - **Under `danger_full_access`, an agy write or command that one of your `ask` rules holds is
   refused without ending the turn,** since a consultation has nobody to ask: those rules reach
   agy's `--settings` as `deny` rules.

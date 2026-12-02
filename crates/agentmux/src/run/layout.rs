@@ -9,7 +9,7 @@ use crate::launch::Launched;
 use super::RunStore;
 use super::error::RunError;
 use super::id::RunId;
-use super::records::{LaunchRecord, read_json};
+use super::records::{LaunchRecord, Meta, read_json};
 
 /// Where one turn's files live, and what agentmux knows about its child.
 ///
@@ -171,6 +171,23 @@ impl RunStore {
         self.run_dir(run_id).join("transcript.md")
     }
 
+    /// The directory of a consultation that continues another that holds only its copy of the
+    /// other's transcript, so a grant of it grants nothing else.
+    pub(super) fn continuation_dir(&self, run_id: &RunId) -> PathBuf {
+        self.run_dir(run_id).join("continuation")
+    }
+
+    /// The directories a turn of `meta`'s consultation reads besides its working directory: for
+    /// one that continues another, its own copy of the other's transcript, by the path the brief
+    /// named it by.
+    pub(super) fn read_dirs(&self, meta: &Meta) -> Vec<PathBuf> {
+        if meta.continues.is_none() {
+            return Vec::new();
+        }
+        let dir = self.continuation_dir(&meta.run_id);
+        vec![resolved(&dir).unwrap_or(dir)]
+    }
+
     pub(super) fn continued_by_path(&self, run_id: &RunId) -> PathBuf {
         self.run_dir(run_id).join("continued-by.json")
     }
@@ -192,6 +209,13 @@ pub(super) fn reserve_dir(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir(path)?;
     restrict(path);
     Ok(())
+}
+
+/// The path of the directory `dir` by which a delegate's CLI checks what it may read: links and
+/// `..` resolved, and on Windows without the `\\?\` prefix resolving adds, which a CLI would not
+/// match the ordinary spelling of a path against.
+pub(super) fn resolved(dir: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(dir).map(super::spawn::plain)
 }
 
 pub(super) fn create_private_dir(path: &Path) -> Result<(), RunError> {

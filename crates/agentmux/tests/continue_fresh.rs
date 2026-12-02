@@ -2,7 +2,7 @@
 //! launcher.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agentmux::delegate::SandboxMode;
@@ -12,6 +12,18 @@ use agentmux::testing::{Script, ScriptedLauncher, fixtures};
 use agentmux::vendor::claude::ClaudePermissions;
 use agentmux::vendor::codex::CodexPermissions;
 use googletest::prelude::*;
+
+/// The directory of a successor's copy of the transcript it continues, by the path its brief and
+/// its grant name: resolved, and on Windows without the `\\?\` prefix resolving adds.
+fn copy_dir_of(transcript_path: &Path) -> Result<PathBuf> {
+    let dir = std::fs::canonicalize(transcript_path.with_file_name("continuation")).or_fail()?;
+    let plain = dir
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|_| cfg!(windows))
+        .map(PathBuf::from);
+    Ok(plain.unwrap_or(dir))
+}
 
 /// A Codex turn the content filter refused after the delegate had said something.
 const FLAGGED: &str = indoc::indoc! {r#"
@@ -106,14 +118,20 @@ fn a_session_the_filter_keeps_refusing_continues_afresh() -> Result<()> {
     // The brief names the old consultation, its transcript and the working tree, then asks, and
     // as the first question of a consultation it carries agentmux's notice about what a turn
     // leaves running.
+    // The transcript it names is a copy of the old one's, in a directory of its own.
     let launches = harness.launcher.launches();
     let brief = launches.last().or_fail()?;
+    let copy = copy_dir_of(&fresh.transcript_path)?.join("transcript.md");
+    assert_that!(
+        std::fs::read_to_string(&copy).or_fail()?,
+        eq(&std::fs::read_to_string(&old.transcript_path).or_fail()?)
+    );
     assert_that!(brief.has_flag("resume"), eq(false));
     assert_that!(
         brief.question,
         all![
             contains_substring(old.run_id.as_str()),
-            contains_substring(old.transcript_path.to_string_lossy().as_ref()),
+            contains_substring(copy.to_string_lossy().as_ref()),
             contains_substring("uncommitted work"),
             contains_substring("a content filter kept refusing its turns"),
             ends_with(
@@ -164,11 +182,16 @@ fn a_fresh_session_with_no_question_carries_on() -> Result<()> {
     Ok(())
 }
 
-/// A Claude delegate reads only its working directory unless granted more, so it is granted the
-/// old consultation's directory, where the transcript its brief names lives.
+/// A Claude delegate reads only its working directory unless granted more, so every turn of its
+/// consultation is granted the directory of the transcript's copy its brief names, which is the
+/// successor's own: nothing else of the old consultation, and a copy the old one's later turns do
+/// not change.
 #[gtest]
 fn a_claude_delegate_may_read_the_old_transcript() -> Result<()> {
     let harness = harness([
+        Script::completed(fixtures::CLAUDE_HAPPY),
+        Script::completed(fixtures::CLAUDE_HAPPY),
+        Script::completed(fixtures::CLAUDE_HAPPY),
         Script::completed(fixtures::CLAUDE_HAPPY),
         Script::completed(fixtures::CLAUDE_HAPPY),
     ])?;
@@ -180,17 +203,41 @@ fn a_claude_delegate_may_read_the_old_transcript() -> Result<()> {
         permissions: Permissions::Claude(ClaudePermissions::default()),
     };
     let old = harness.store.start(&request(claude)?)?;
-    harness.store.continue_fresh(&old.run_id, Some("go on"))?;
+    let fresh = harness.store.continue_fresh(&old.run_id, Some("go on"))?;
+    let copy_dir = copy_dir_of(&fresh.transcript_path)?;
+    let copy = std::fs::read_to_string(copy_dir.join("transcript.md")).or_fail()?;
+
+    harness.store.follow_up(&old.run_id, "and more?")?;
+    harness.store.follow_up(&fresh.run_id, "and now?")?;
 
     let launches = harness.launcher.launches();
-    let old_dir = old.transcript_path.parent().or_fail()?;
     assert_that!(launches.first().or_fail()?.has_flag("--add-dir"), eq(false));
+    for successor_turn in [1, 3] {
+        assert_that!(
+            launches
+                .get(successor_turn)
+                .or_fail()?
+                .has_flag_with("--add-dir", copy_dir.to_string_lossy().as_ref()),
+            eq(true)
+        );
+    }
     assert_that!(
-        launches
+        std::fs::read_to_string(copy_dir.join("transcript.md")).or_fail()?,
+        eq(&copy)
+    );
+
+    // A copy gone missing is not made up for with the old consultation's directory.
+    std::fs::remove_dir_all(&copy_dir).or_fail()?;
+    harness.store.follow_up(&fresh.run_id, "still there?")?;
+    let old_dir = old.transcript_path.parent().or_fail()?;
+    assert_that!(
+        harness
+            .launcher
+            .launches()
             .last()
             .or_fail()?
             .has_flag_with("--add-dir", old_dir.to_string_lossy().as_ref()),
-        eq(true)
+        eq(false)
     );
     Ok(())
 }

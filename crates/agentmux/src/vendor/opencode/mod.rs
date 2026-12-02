@@ -113,6 +113,7 @@ pub(crate) fn prepare(
         home: request.run_dir.join("opencode"),
         user_config,
         cwd: request.cwd.to_path_buf(),
+        read_dirs: request.read_dirs.to_vec(),
         turn_dir: request.turn.root.clone(),
         provider: request.opencode_provider.cloned(),
     };

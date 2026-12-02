@@ -16,6 +16,7 @@ use crate::transcript::{Outcome, ResumeAttempt};
 use crate::vendor::agy;
 
 use super::auto_resume::AutoResumePlan;
+use super::continue_fresh::Continuation;
 use super::error::{NotResumable, RunError};
 use super::id::RunId;
 use super::label::RunLabel;
@@ -170,8 +171,9 @@ pub(super) struct Inherited {
 pub(super) enum Admission<'a> {
     /// By a caller's `start`, which takes the machine file's defaults for whatever it leaves out.
     New,
-    /// By [`RunStore::continue_fresh`], continuing this consultation as its newest turn ran.
-    Continuing(&'a RunId),
+    /// By [`RunStore::continue_fresh`], continuing a consultation as its newest turn ran, with a
+    /// first question of its own.
+    Continuing(&'a Continuation),
 }
 
 /// What the machine's configuration decided about a requested delegate.
@@ -301,7 +303,7 @@ impl RunStore {
         } = Self::pin_defaults(&request.delegate, &config, admission)?;
         let continues = match admission {
             Admission::New => None,
-            Admission::Continuing(id) => Some(id),
+            Admission::Continuing(continuation) => Some(&continuation.from),
         };
         self.refuse_writable_policy(&delegate, &cwd, continues)?;
         let opencode_provider = config.opencode.selected_by(&delegate)?;
@@ -344,22 +346,30 @@ impl RunStore {
             created_at: Utc::now(),
             continues: match admission {
                 Admission::New => None,
-                Admission::Continuing(run_id) => Some(run_id.clone()),
+                Admission::Continuing(continuation) => Some(continuation.from.clone()),
             },
         };
-        let question = with_turn_end_notice(&request.question);
-        let started = write_json(&dir.join("meta.json"), &meta)
-            .and_then(|()| self.lock(&run_id))
-            .and_then(|run| {
-                let first = NextTurn {
-                    delegate: &meta.delegate,
-                    index: 0,
-                    question: &question,
-                    resume: None,
-                    label: request.label.as_ref(),
-                };
-                run.launch_turn(&meta, &first, Resolution::Configured(&config))
-            });
+        let question = match admission {
+            Admission::New => Ok(request.question.clone()),
+            Admission::Continuing(continuation) => {
+                continuation.brief_in(&self.continuation_dir(&run_id), &meta.cwd)
+            }
+        };
+        let started = question.and_then(|question| {
+            let question = with_turn_end_notice(&question);
+            write_json(&dir.join("meta.json"), &meta)
+                .and_then(|()| self.lock(&run_id))
+                .and_then(|run| {
+                    let first = NextTurn {
+                        delegate: &meta.delegate,
+                        index: 0,
+                        question: &question,
+                        resume: None,
+                        label: request.label.as_ref(),
+                    };
+                    run.launch_turn(&meta, &first, Resolution::Configured(&config))
+                })
+        });
         if let Err(error) = started {
             std::fs::remove_dir_all(&dir)
                 .inspect_err(|err| {
@@ -1058,8 +1068,7 @@ impl RunStore {
         // Asked of the consultation's vendor, as its supervisor asks when it picks the file.
         write_question(turn, index, meta.delegate.vendor(), question)?;
 
-        // The consultation this one continues holds the transcript its first question points at.
-        let read_dirs: Vec<PathBuf> = meta.continues.iter().map(|id| self.run_dir(id)).collect();
+        let read_dirs = self.read_dirs(meta);
         let plan = TurnPlan {
             question_path: &turn.question(),
             last_message_path: &turn.last_message(),
@@ -1111,6 +1120,7 @@ impl RunStore {
                 turn,
                 run_dir: &self.run_dir(&meta.run_id),
                 cwd: &meta.cwd,
+                read_dirs: &read_dirs,
                 resume,
                 isolation,
                 cli_version: cli_version.as_deref(),
@@ -1495,7 +1505,7 @@ fn locations(path: &Path) -> Vec<PathBuf> {
 ///
 /// Kept when a component ends in `.` or a space, which the ordinary spelling would drop and so
 /// name another directory.
-fn plain(path: PathBuf) -> PathBuf {
+pub(super) fn plain(path: PathBuf) -> PathBuf {
     if cfg!(windows)
         && let Some(disk) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\"))
         && disk.get(1..2) == Some(":")
