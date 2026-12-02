@@ -1855,6 +1855,46 @@ fn a_model_the_driver_found_unavailable_fails_the_turn_as_such() {
     }
 }
 
+/// Until a pi or opencode turn has ended, what it has spent is a running figure, which may still
+/// grow, and only its end makes that figure the turn's whole spend.
+#[gtest]
+fn a_running_pi_or_opencode_turn_reports_its_spend_as_running() {
+    let pi = (
+        indoc::indoc! {r#"
+            {"type":"agent_start"}
+            {"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"A"}],"stopReason":"stop","usage":{"input":10,"output":2}}}
+        "#},
+        "{\"type\":\"agent_settled\",\"aborted\":false}\n",
+    );
+    let opencode = (
+        indoc::indoc! {r#"
+            {"type":"session.execution.started","data":{"sessionID":"s"}}
+            {"type":"agentmux.question.taken"}
+            {"type":"session.step.ended","data":{"sessionID":"s","tokens":{"input":10,"output":2,"reasoning":0,"cache":{"read":0,"write":0}}}}
+            {"type":"session.execution.succeeded","data":{"sessionID":"s"}}
+        "#},
+        "{\"type\":\"agentmux.turn.ended\"}\n",
+    );
+    for (vendor, (running, end)) in [(Vendor::Pi, pi), (Vendor::Opencode, opencode)] {
+        let Fold { turn, .. } = stream::fold(vendor, 0, "q", running);
+        expect_that!(turn.spend_report, none(), "{vendor:?}");
+        expect_that!(
+            turn.running_usage.and_then(|usage| usage.output_tokens),
+            some(eq(2)),
+            "{vendor:?}"
+        );
+
+        let Fold { turn, .. } = stream::fold(vendor, 0, "q", &format!("{running}{end}"));
+        expect_that!(turn.running_usage, none(), "{vendor:?}");
+        expect_that!(
+            turn.spend_report
+                .and_then(|spent| spent.usage.output_tokens),
+            some(eq(2)),
+            "{vendor:?}"
+        );
+    }
+}
+
 /// A failed opencode turn fails with opencode's message, after its retries and a failed tool call,
 /// which stay in the turn as notes, and its spend counts a failed step and a compaction too; an
 /// interruption the turn ended with fails it with its reason.

@@ -29,10 +29,10 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::delegate::SessionRef;
-use crate::stream::{Fold, MALFORMED_LINE, TurnInput, classify_reported, complete_lines};
-use crate::transcript::{
-    FailureKind, Message, Outcome, Role, SpendReport, Turn, UnrecognisedEvents, Usage,
+use crate::stream::{
+    Fold, MALFORMED_LINE, TurnInput, classify_reported, complete_lines, report_spend,
 };
+use crate::transcript::{FailureKind, Message, Outcome, Role, Turn, UnrecognisedEvents, Usage};
 
 /// One line of the capture, by its `type`.
 ///
@@ -321,11 +321,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
         }
     }
 
-    turn.spend_report = usage.map(|usage| SpendReport {
-        usage,
-        cost_usd: None,
-        cli_version: None,
-    });
+    report_spend(&mut turn, usage.as_ref());
     Fold {
         turn,
         session,

@@ -21,7 +21,7 @@
 use uuid::Uuid;
 
 use crate::delegate::{SessionRef, Vendor};
-use crate::transcript::{Outcome, Turn};
+use crate::transcript::{Outcome, SpendReport, Turn, Usage};
 use crate::vendor::{agy, claude, codex, opencode, pi};
 
 /// The result of folding one child process's event stream.
@@ -103,6 +103,20 @@ pub fn fold(vendor: Vendor, index: u32, question: &str, events: &str) -> Fold {
         Vendor::Agy => agy::fold::fold(index, question, events),
         Vendor::Pi => pi::fold::fold(index, question, events),
         Vendor::Opencode => opencode::fold::fold(index, question, events),
+    }
+}
+
+/// Report `usage`, what a turn's vendor reported spending step by step, as the turn's whole spend
+/// once the turn has ended, and as its running figure, which may still grow, before that.
+pub(crate) fn report_spend(turn: &mut Turn, usage: Option<&Usage>) {
+    if turn.outcome.is_terminal() {
+        turn.spend_report = usage.map(|usage| SpendReport {
+            usage: *usage,
+            cost_usd: None,
+            cli_version: None,
+        });
+    } else {
+        turn.running_usage = usage.copied();
     }
 }
 

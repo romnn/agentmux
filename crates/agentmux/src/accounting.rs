@@ -459,15 +459,17 @@ impl Accounting {
             else {
                 // What a running turn has reported so far stands for it until its terminal
                 // result, outside the session's running totals, which that result is read against.
-                if let Some(usage) = turn.running_usage.as_ref()
-                    && !turn.outcome.is_terminal()
-                {
-                    let so_far = read_spend(vendor, usage, None).tokens;
-                    if !so_far.is_nothing() {
+                // A turn that ended without one, cancelled say, keeps it only when it covers the
+                // turn alone: a session's later running total would count it again.
+                if let Some(usage) = turn.running_usage.as_ref() {
+                    let so_far = read_spend(vendor, usage, None);
+                    if (!turn.outcome.is_terminal() || so_far.tokens_cover == Scope::Turn)
+                        && !so_far.tokens.is_nothing()
+                    {
                         tokens.spends.push(Spend {
                             first_turn: number,
                             last_turn: number,
-                            amount: so_far,
+                            amount: so_far.tokens,
                             incomplete: true,
                         });
                     }
@@ -636,6 +638,35 @@ mod tests {
 
     fn input(spend: &Spend<Tokens>) -> Option<u64> {
         spend.amount.input_tokens
+    }
+
+    /// A pi turn that ended without its final report, cancelled after it reported a step, still
+    /// counts what it reported, as a figure that may fall short; an agy one does not, since the
+    /// session's next total covers it.
+    #[gtest]
+    fn a_turn_ended_without_its_report_keeps_a_figure_that_covers_it_alone() {
+        for (vendor, kept) in [(Vendor::Pi, Some(10)), (Vendor::Agy, None)] {
+            let mut turn = Turn::new(0, "q");
+            turn.outcome = Outcome::Cancelled;
+            turn.running_usage = Some(Usage {
+                input_tokens: Some(10),
+                output_tokens: Some(2),
+                ..Usage::default()
+            });
+
+            let accounting = Accounting::of(vendor, &[turn]);
+
+            expect_that!(
+                accounting.tokens.first().and_then(input),
+                eq(kept),
+                "{vendor:?}"
+            );
+            expect_that!(
+                accounting.tokens.iter().all(|spend| spend.incomplete),
+                eq(true),
+                "{vendor:?}"
+            );
+        }
     }
 
     /// Codex's running totals are taken apart into what each turn added.

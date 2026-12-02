@@ -658,10 +658,11 @@ pub struct Turn {
     #[serde(skip)]
     pub spend_report: Option<SpendReport>,
     /// What the delegate has reported spending so far, before its terminal result, where its
-    /// vendor reports usage step by step, as agy does.
+    /// vendor reports usage step by step, as agy, pi and opencode do.
     ///
-    /// [`crate::accounting`] counts it only while the turn runs, as a figure that may fall short,
-    /// and nothing renders it, so the transcript does not change as it grows.
+    /// [`crate::accounting`] counts it as a figure that may fall short while the turn runs, and
+    /// after a turn that ended without its terminal result where it covers that turn alone.
+    /// Nothing renders it, so the transcript does not change as it grows.
     #[serde(skip)]
     pub running_usage: Option<Usage>,
 }
