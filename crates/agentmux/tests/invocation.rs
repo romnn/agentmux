@@ -202,6 +202,12 @@ fn every_delegate_captures_its_whole_stream() -> Result<()> {
                 );
                 // Mandatory alongside stream-json under --print.
                 assert_that!(args.contains(&"--verbose".to_owned()), eq(true), "{label}");
+                // The reply as it is written, so a turn that ends mid-reply keeps what it wrote.
+                assert_that!(
+                    args.contains(&"--include-partial-messages".to_owned()),
+                    eq(true),
+                    "{label}"
+                );
                 // The structural hook defence: no settings source can register a Stop hook.
                 assert_that!(has_pair(args, "--setting-sources", ""), eq(true), "{label}");
                 // No MCP re-entry.

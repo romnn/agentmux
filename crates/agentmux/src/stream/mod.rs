@@ -50,7 +50,9 @@ pub struct Fold {
     /// The ids of the steers the fold placed in the turn, where Claude's replay of each said it
     /// took it.
     pub steers_taken: Vec<Uuid>,
-    /// The text of an agy or pi reply the stream ended in the middle of.
+    /// The text of a reply the stream ended in the middle of, from the deltas the delegate streamed
+    /// of it: any vendor's but a Codex turn run with `codex exec`, which reports a reply only
+    /// whole.
     ///
     /// Not in [`Self::turn`], whose render must only grow at its end while more of the same reply
     /// may still arrive; the turn keeps it once it has ended without finishing it.

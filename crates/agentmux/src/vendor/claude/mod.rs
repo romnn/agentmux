@@ -372,6 +372,8 @@ const CLAUDE_READ_ONLY_TOOLS: &str = "Bash,Read,Grep,Glob,WebFetch,WebSearch";
 /// - `--output-format stream-json` with `--verbose`: `text` and `json` return only the *last*
 ///   assistant message, which is not the same thing as the answer; `--verbose` is mandatory
 ///   alongside `stream-json` under `--print` or the CLI rejects it.
+/// - `--include-partial-messages`: streams each reply as it is written, which is all there is of a
+///   reply the turn ends in the middle of; the CLI takes it only with `--print` and `stream-json`.
 /// - `--setting-sources ""`, for an isolated delegate: loads no user, project or local settings,
 ///   so no `Stop` hook can reopen the finished turn.
 ///   This is structural — it does not depend on any hook cooperating.
@@ -436,6 +438,7 @@ pub(crate) fn claude_args(
     args.push("--output-format".to_owned());
     args.push("stream-json".to_owned());
     args.push("--verbose".to_owned());
+    args.push("--include-partial-messages".to_owned());
     // The permission mode and the tool list are not part of isolation and stay either way: what
     // the delegate may *do* is a separate question from whose configuration it loads.
     if !isolation.inherits() {

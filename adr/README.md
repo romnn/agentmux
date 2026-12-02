@@ -135,6 +135,8 @@ A new decision gets a record with the next number.
   bytes are final across releases.
 - [0049](0049-automatic-resume-when-the-usage-window-reopens.md): A rate-limited turn is resumed
   by its own supervisor once its usage window reopens.
+- [0055](0055-a-turn-ended-mid-reply-keeps-what-it-wrote.md): A turn that ends mid-reply keeps the
+  reply it was writing, at the cost of larger captures.
 
 ## Codex integration
 

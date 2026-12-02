@@ -31,7 +31,9 @@
 //! serves both launch modes.
 //! It writes the same [`CaptureEvent`] this parser reads, and adds what `codex exec` never writes:
 //! an instruction the caller steered into the running turn, the questions the delegate asked the
-//! caller, the account's usage windows as the server reported them, and drift it could not read.
+//! caller, the account's usage windows as the server reported them, the deltas of a reply the
+//! delegate is still writing, and drift it could not read.
+//! A reply's deltas are what [`Fold::unfinished`] keeps of it until its item completes.
 
 use chrono::{DateTime, Utc};
 use codex_app_server_protocol::exec::{self, ThreadEvent, ThreadItemDetails};
@@ -66,6 +68,17 @@ pub enum CaptureEvent {
     /// usage, which is how a Codex turn over the app-server knows when its window reopens.
     #[serde(rename = "agentmux.rate_limits")]
     RateLimits(RateLimitSnapshot),
+    /// A piece of a reply the delegate is still writing, as `codex app-server` streamed it.
+    ///
+    /// The reply arrives whole in its item's `item.completed`; until then its deltas are all there
+    /// is of it, should the turn end first.
+    #[serde(rename = "agentmux.agent_message_delta")]
+    AgentMessageDelta {
+        /// The id of the reply's item.
+        item_id: String,
+        /// The text it adds.
+        delta: String,
+    },
     /// Something `codex app-server` said that the generated types could not read, kept with
     /// what it said.
     #[serde(rename = "agentmux.undecoded")]
@@ -218,14 +231,51 @@ fn record_questions(turn: &mut Turn, asked: CapturedQuestions) {
     }
 }
 
-/// Fold one of the events agentmux adds to a Codex capture into `turn`; `value` is its line.
-fn record_own_event(turn: &mut Turn, event: CaptureEvent, value: &Value) {
+/// The reply the delegate is still writing: the deltas of an item the capture has not completed.
+#[derive(Debug)]
+struct StreamingReply {
+    item_id: String,
+    text: String,
+}
+
+/// End the reply under way in `streaming` when `item_id`, the id of an item the capture
+/// completed, is its item's.
+fn complete_streaming(streaming: &mut Option<StreamingReply>, item_id: Option<&str>) {
+    if streaming
+        .as_ref()
+        .is_some_and(|reply| Some(reply.item_id.as_str()) == item_id)
+    {
+        *streaming = None;
+    }
+}
+
+/// Fold one of the events agentmux adds to a Codex capture into `turn`, and into `streaming` the
+/// reply it streams or completes; `value` is its line.
+fn record_own_event(
+    turn: &mut Turn,
+    streaming: &mut Option<StreamingReply>,
+    event: CaptureEvent,
+    value: &Value,
+) {
     match event {
         CaptureEvent::Steer { text } => {
             turn.messages.push(Message::steer(text));
             turn.questions_before_last_steer = Some(turn.delegate_questions.len());
         }
-        CaptureEvent::Question(asked) => record_questions(turn, asked),
+        // A reply that asks questions completes as them.
+        CaptureEvent::Question(asked) => {
+            complete_streaming(streaming, Some(&asked.id));
+            record_questions(turn, asked);
+        }
+        CaptureEvent::AgentMessageDelta { item_id, delta } => match streaming {
+            Some(reply) if reply.item_id == item_id => reply.text.push_str(&delta),
+            _ => {
+                *streaming = Some(StreamingReply {
+                    item_id,
+                    text: delta,
+                });
+            }
+        },
         // The latest report decides on its own, so the turn never shows a window an earlier
         // report named in place of the one that refused it.
         CaptureEvent::RateLimits(snapshot) => {
@@ -247,6 +297,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
     let mut turn = Turn::new(index, question);
     let mut session = None;
     let mut input = TurnInput::Pending;
+    let mut streaming: Option<StreamingReply> = None;
 
     for line in complete_lines(events) {
         // Read as a JSON value first, which settles a key codex writes twice; see
@@ -258,7 +309,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
         let event = match CaptureEvent::deserialize(&value) {
             Ok(CaptureEvent::Exec(event)) => *event,
             Ok(own) => {
-                record_own_event(&mut turn, own, &value);
+                record_own_event(&mut turn, &mut streaming, own, &value);
                 continue;
             }
             // An event this parser names, in a shape it does not.
@@ -268,6 +319,10 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
             }
         };
 
+        // Whatever an item completes as, it is no longer under way.
+        if let ThreadEvent::ItemCompleted(completed) = &event {
+            complete_streaming(&mut streaming, completed.item.id.as_deref());
+        }
         match event {
             ThreadEvent::ThreadStarted(started) => {
                 if let Some(parsed) = started
@@ -315,6 +370,8 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                 if !turn.outcome.is_terminal() {
                     complete(&mut turn, &completed);
                 }
+                // A successful retry can leave deltas from an abandoned draft.
+                streaming = None;
                 // See the note in the Claude parser: a terminal event ends the fold so the
                 // rendered transcript can only ever grow at its end.
                 break;
@@ -350,6 +407,8 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
         input,
         last_result: None,
         steers_taken: Vec::new(),
-        unfinished: None,
+        unfinished: streaming
+            .map(|reply| reply.text)
+            .filter(|text| !text.trim().is_empty()),
     }
 }

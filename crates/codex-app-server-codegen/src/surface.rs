@@ -70,6 +70,7 @@ macro_rules! surface {
                 "turn/started" = TurnStarted(TurnStartedNotification),
                 "turn/completed" = TurnCompleted(TurnCompletedNotification),
                 "item/completed" = ItemCompleted(ItemCompletedNotification),
+                "item/agentMessage/delta" = AgentMessageDelta(AgentMessageDeltaNotification),
                 "error" = Error(ErrorNotification),
                 "warning" = Warning(WarningNotification),
                 "configWarning" = ConfigWarning(ConfigWarningNotification),

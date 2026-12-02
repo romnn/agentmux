@@ -16,8 +16,9 @@ use crate::delegate::SessionRef;
 ///
 /// Every one of them is a token-by-token delta of something that also arrives whole in
 /// `item/completed`, and the driver writes only whole items.
+/// A reply's deltas are not among them: they keep the part of a reply the turn ended in the middle
+/// of.
 pub(super) const SUPPRESSED_NOTIFICATION_METHODS: &[&str] = &[
-    methods::ItemAgentMessageDelta::METHOD,
     methods::ItemReasoningSummaryTextDelta::METHOD,
     methods::ItemReasoningSummaryPartAdded::METHOD,
     methods::ItemReasoningTextDelta::METHOD,

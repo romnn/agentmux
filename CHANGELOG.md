@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A Claude or Codex turn cancelled or failed mid-reply keeps the part of the reply it had
+  written,** as agy, pi and opencode turns do; Claude runs with `--include-partial-messages`, and a
+  Codex turn keeps it only when driven over `codex app-server`.
 - **A pi or opencode model, or an opencode variant, that is not offered fails as
   `model unavailable`,** as it does for the other vendors, rather than as `launch failed`.
 - **A running pi or opencode turn's spend shows as "at least" until the turn ends,** as an agy

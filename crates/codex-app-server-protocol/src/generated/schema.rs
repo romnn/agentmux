@@ -1185,6 +1185,66 @@ pub mod types {
             serializer.serialize_str(self.as_str())
         }
     }
+    /// AgentMessageDeltaNotification
+    #[derive(Clone, Debug, PartialEq, Default)]
+    pub struct AgentMessageDeltaNotification {
+        pub delta: String,
+        pub item_id: String,
+        pub thread_id: String,
+        pub turn_id: String,
+    }
+    impl<'de> super::support::Assemble<'de> for AgentMessageDeltaNotification {
+        const NAME: &'static str = "AgentMessageDeltaNotification";
+        const FIELDS: &'static [&'static str] = &[
+            "delta",
+            "itemId",
+            "threadId",
+            "turnId",
+        ];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                delta: buffer.take("delta")?,
+                item_id: buffer.take("itemId")?,
+                thread_id: buffer.take("threadId")?,
+                turn_id: buffer.take("turnId")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for AgentMessageDeltaNotification {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for AgentMessageDeltaNotification {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let count = 4usize;
+            let mut state = serializer
+                .serialize_struct("AgentMessageDeltaNotification", count)?;
+            state.serialize_field("delta", &self.delta)?;
+            state.serialize_field("itemId", &self.item_id)?;
+            state.serialize_field("threadId", &self.thread_id)?;
+            state.serialize_field("turnId", &self.turn_id)?;
+            state.end()
+        }
+    }
     /// How Chat should present a recovered answer.
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     #[serde(tag = "mode")]

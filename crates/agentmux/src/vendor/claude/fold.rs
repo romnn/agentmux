@@ -34,6 +34,14 @@
 //! and a `result` of its own, so no `result` ends the turn: its exit does.
 //! Each `result` reports the tokens of its own turn, which are summed, and the running cost of
 //! the CLI's process, of which the latest stands for them all.
+//!
+//! # The reply under way
+//!
+//! `--include-partial-messages` adds the model's response as it streams, as `stream_event` lines
+//! that wrap the Messages API's own events.
+//! The CLI writes an `assistant` event for each content block once it is complete, so the text
+//! deltas since the latest `assistant` event, or since the message started, are a reply it has not
+//! finished; they are handed on as [`Fold::unfinished`], and nothing else is read from the stream.
 
 use std::fmt::Write as _;
 
@@ -81,6 +89,52 @@ enum Event {
     CommandLifecycle {},
     RateLimitEvent(RateLimitEvent),
     Result(ResultEvent),
+    /// One event of the model's response as it streams.
+    StreamEvent(StreamEvent),
+    #[serde(other)]
+    Unknown,
+}
+
+/// A `stream_event`: one Messages API event, and whose conversation it belongs to.
+#[derive(Debug, Deserialize)]
+struct StreamEvent {
+    event: ApiStreamEvent,
+    /// Non-null marks a subagent's response rather than the main conversation's.
+    #[serde(default)]
+    parent_tool_use_id: Option<String>,
+}
+
+/// One event of the Messages API's stream, by its `type`.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ApiStreamEvent {
+    MessageStart {},
+    ContentBlockStart {},
+    ContentBlockDelta {
+        delta: ContentDelta,
+    },
+    ContentBlockStop {},
+    MessageDelta {},
+    MessageStop {},
+    Ping {},
+    #[serde(other)]
+    Unknown,
+}
+
+/// What a `content_block_delta` adds to its block, by its `type`.
+///
+/// Only text is part of a reply; the others are named so that a delta type outside this list is
+/// counted rather than filtered.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ContentDelta {
+    TextDelta {
+        text: String,
+    },
+    ThinkingDelta {},
+    SignatureDelta {},
+    InputJsonDelta {},
+    CitationsDelta {},
     #[serde(other)]
     Unknown,
 }
@@ -103,6 +157,8 @@ enum SystemEvent {
     /// A status patch and a task list; still nothing a reader of the answer needs.
     TaskUpdated {},
     BackgroundTasksChanged {},
+    /// That the CLI is requesting a model call, written beside the streamed response.
+    Status {},
     #[serde(other)]
     Unknown,
 }
@@ -189,6 +245,9 @@ struct MessageEvent {
     /// Non-null marks a message from inside a subagent rather than the main conversation.
     #[serde(default)]
     parent_tool_use_id: Option<String>,
+    /// Marks an `assistant` message the CLI wrote to report an API error.
+    #[serde(default)]
+    is_api_error_message: bool,
     /// Whether a `user` event echoes an input message the CLI took from its stdin, which it does
     /// when it reads its input as stream-json.
     #[serde(default, rename = "isReplay")]
@@ -459,7 +518,8 @@ fn fold_system(
         | SystemEvent::TaskStarted {}
         | SystemEvent::TaskNotification {}
         | SystemEvent::TaskUpdated {}
-        | SystemEvent::BackgroundTasksChanged {} => return,
+        | SystemEvent::BackgroundTasksChanged {}
+        | SystemEvent::Status {} => return,
     };
     let first = !std::mem::replace(announced, true);
     if let Some(parsed) = init
@@ -540,6 +600,8 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
     let mut input = TurnInput::Pending;
     let mut last_result = None;
     let mut steers_taken = Vec::new();
+    // The text of the reply under way, until the CLI writes it as an `assistant` event.
+    let mut streaming = String::new();
 
     for line in complete_lines(events) {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
@@ -547,6 +609,10 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
             continue;
         };
         let boundary = InputBoundary::of(&value);
+        // A queued input can start a new CLI turn in the same capture.
+        if boundary == Some(InputBoundary::Opens) {
+            streaming.clear();
+        }
         if streamed.is_some() {
             input = match boundary {
                 Some(InputBoundary::Opens) if input == TurnInput::Pending => TurnInput::Open,
@@ -584,38 +650,33 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
                     continue;
                 }
                 went_on(&mut last_result, &mut turn);
-                delegate = fold_assistant(event, &mut turn, reopened);
+                delegate = fold_assistant(event, &mut turn, reopened, &mut streaming);
             }
             Event::User(event) => {
                 if event.parent_tool_use_id.is_some() {
                     continue;
                 }
                 went_on(&mut last_result, &mut turn);
-                let echoed = streamed
-                    .filter(|_| event.is_replay)
-                    .and_then(|input| echoed_input(input, event.uuid.as_deref()));
-                let content_summary = event.message.content.inspect();
-                for kind in &content_summary.unrecognised_block_labels {
-                    turn.unrecognised.record(format!("user.content.{kind}"));
-                }
-                match echoed {
-                    // Rendered already, from the question file.
-                    Some(EchoedInput::Question) => {}
-                    Some(EchoedInput::Steer(id)) => {
-                        let text = content_summary.texts.join("\n\n");
-                        if !text.trim().is_empty() {
-                            turn.messages.push(Message::steer(text));
-                            steers_taken.push(id);
-                        }
-                    }
-                    None => fold_user_text(content_summary, &mut turn, delegate, &mut reopened),
-                }
+                fold_user(
+                    event,
+                    streamed,
+                    &mut turn,
+                    &mut steers_taken,
+                    delegate,
+                    &mut reopened,
+                );
+            }
+            Event::StreamEvent(event) => {
+                fold_partial(event, &value, reopened, &mut turn, &mut streaming);
             }
             Event::ToolProgress {} | Event::CommandLifecycle {} => {}
             Event::RateLimitEvent(event) => fold_rate_limit(&mut turn, event),
             Event::Result(event) => {
                 let outcome =
                     fold_result(&event, &mut turn, &mut session, &mut cli_version, reopened);
+                if matches!(outcome, Outcome::Completed { .. }) {
+                    streaming.clear();
+                }
                 if streamed.is_none() {
                     turn.outcome = outcome;
                     // Nothing may follow a terminal event.
@@ -639,13 +700,69 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
         input,
         last_result,
         steers_taken,
-        unfinished: None,
+        unfinished: (!streaming.trim().is_empty()).then_some(streaming),
+    }
+}
+
+/// Collect streamed reply text and report unknown stream events in the main conversation.
+///
+/// Text from a hook continuation stays out of the reply.
+fn fold_partial(
+    event: StreamEvent,
+    line: &Value,
+    reopened: bool,
+    turn: &mut Turn,
+    streaming: &mut String,
+) {
+    if event.parent_tool_use_id.is_some() {
+        return;
+    }
+    match event.event {
+        ApiStreamEvent::MessageStart {} => streaming.clear(),
+        ApiStreamEvent::ContentBlockDelta { delta } => match delta {
+            ContentDelta::TextDelta { text } if !reopened => streaming.push_str(&text),
+            ContentDelta::TextDelta { .. }
+            | ContentDelta::ThinkingDelta {}
+            | ContentDelta::SignatureDelta {}
+            | ContentDelta::InputJsonDelta {}
+            | ContentDelta::CitationsDelta {} => {}
+            ContentDelta::Unknown => turn.unrecognised.record(stream_drift_label(line)),
+        },
+        ApiStreamEvent::ContentBlockStart {}
+        | ApiStreamEvent::ContentBlockStop {}
+        | ApiStreamEvent::MessageDelta {}
+        | ApiStreamEvent::MessageStop {}
+        | ApiStreamEvent::Ping {} => {}
+        ApiStreamEvent::Unknown => turn.unrecognised.record(stream_drift_label(line)),
+    }
+}
+
+/// Label a `stream_event` by the API event type and, when present, its delta type.
+fn stream_drift_label(line: &Value) -> String {
+    let named = |pointer: &str| line.pointer(pointer).and_then(Value::as_str);
+    let Some(event) = named("/event/type") else {
+        return unparsable_drift_label(line);
+    };
+    match named("/event/delta/type") {
+        Some(delta) => format!("stream_event.{event}.{delta}"),
+        None => format!("stream_event.{event}"),
     }
 }
 
 /// Fold one `assistant` event of the main conversation, which a hook reopened the CLI turn of when
 /// `reopened`, and say what it shows the delegate doing.
-fn fold_assistant(event: MessageEvent, turn: &mut Turn, reopened: bool) -> DelegateActivity {
+///
+/// The model's completed block replaces its buffered deltas.
+/// A CLI error diagnostic leaves the interrupted reply buffered.
+fn fold_assistant(
+    event: MessageEvent,
+    turn: &mut Turn,
+    reopened: bool,
+    streaming: &mut String,
+) -> DelegateActivity {
+    if !event.is_api_error_message {
+        streaming.clear();
+    }
     // The first message that names one is kept: later messages in a turn repeat it, and a
     // subagent's model was skipped with the rest of its conversation.
     if turn.resolved_model.is_none() {
@@ -671,6 +788,36 @@ fn fold_assistant(event: MessageEvent, turn: &mut Turn, reopened: bool) -> Deleg
         DelegateActivity::CallingATool
     } else {
         DelegateActivity::Finished
+    }
+}
+
+/// Fold a user event from the main conversation, including echoes of the caller's input.
+fn fold_user(
+    event: MessageEvent,
+    streamed: Option<&StreamInput>,
+    turn: &mut Turn,
+    steers_taken: &mut Vec<Uuid>,
+    delegate: DelegateActivity,
+    reopened: &mut bool,
+) {
+    let echoed = streamed
+        .filter(|_| event.is_replay)
+        .and_then(|input| echoed_input(input, event.uuid.as_deref()));
+    let content_summary = event.message.content.inspect();
+    for kind in &content_summary.unrecognised_block_labels {
+        turn.unrecognised.record(format!("user.content.{kind}"));
+    }
+    match echoed {
+        // The question file already supplies this message.
+        Some(EchoedInput::Question) => {}
+        Some(EchoedInput::Steer(id)) => {
+            let text = content_summary.texts.join("\n\n");
+            if !text.trim().is_empty() {
+                turn.messages.push(Message::steer(text));
+                steers_taken.push(id);
+            }
+        }
+        None => fold_user_text(content_summary, turn, delegate, reopened),
     }
 }
 

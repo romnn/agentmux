@@ -5,15 +5,15 @@
 //! the least a client can rely on.
 
 use codex_app_server_protocol::types::{
-    AgentMessageDelivery, AgentMessageThreadItem, ApprovalsReviewer, AskForApproval,
-    AsyncUserInputQuestion, CommandExecutionRequestApprovalParams, CommandExecutionStatus,
-    CommandExecutionThreadItem, ErrorNotification, InitializeResponse, ItemCompletedNotification,
-    MessagePhase, PlanThreadItem, ReadOnlySandboxPolicy, ReasoningThreadItem, SandboxPolicy,
-    SessionSource, Thread, ThreadItem, ThreadItemVariant, ThreadResumeResponse,
-    ThreadStartResponse, ThreadStatus, ThreadTokenUsage, ThreadTokenUsageUpdatedNotification,
-    TokenUsageBreakdown, Turn, TurnCompletedNotification, TurnError, TurnInterruptParams,
-    TurnInterruptResponse, TurnStartResponse, TurnStartedNotification, TurnStatus,
-    TurnSteerResponse, WarningNotification,
+    AgentMessageDelivery, AgentMessageDeltaNotification, AgentMessageThreadItem, ApprovalsReviewer,
+    AskForApproval, AsyncUserInputQuestion, CommandExecutionRequestApprovalParams,
+    CommandExecutionStatus, CommandExecutionThreadItem, ErrorNotification, InitializeResponse,
+    ItemCompletedNotification, MessagePhase, PlanThreadItem, ReadOnlySandboxPolicy,
+    ReasoningThreadItem, SandboxPolicy, SessionSource, Thread, ThreadItem, ThreadItemVariant,
+    ThreadResumeResponse, ThreadStartResponse, ThreadStatus, ThreadTokenUsage,
+    ThreadTokenUsageUpdatedNotification, TokenUsageBreakdown, Turn, TurnCompletedNotification,
+    TurnError, TurnInterruptParams, TurnInterruptResponse, TurnStartResponse,
+    TurnStartedNotification, TurnStatus, TurnSteerResponse, WarningNotification,
 };
 
 /// The thread a fake server opens, unless a test names another.
@@ -301,6 +301,23 @@ pub fn item_completed(
         completed_at_ms: 1,
         content_token_count: None,
         item,
+        thread_id: thread_id.to_owned(),
+        turn_id: turn_id.to_owned(),
+    }
+}
+
+/// `item/agentMessage/delta`: `delta` more of the reply `item_id`, in turn `turn` of thread
+/// `thread`.
+#[must_use]
+pub fn agent_message_delta(
+    thread_id: &str,
+    turn_id: &str,
+    item_id: &str,
+    delta: &str,
+) -> AgentMessageDeltaNotification {
+    AgentMessageDeltaNotification {
+        delta: delta.to_owned(),
+        item_id: item_id.to_owned(),
         thread_id: thread_id.to_owned(),
         turn_id: turn_id.to_owned(),
     }
