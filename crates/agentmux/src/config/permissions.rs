@@ -753,9 +753,11 @@ pub(super) fn validate(path: &Path, vendor: Vendor, config: &Config) -> Result<(
         }
     }
     let isolation = resolve_isolation(None, vendor, &AccountChoice::Default, config);
-    policy
-        .hold_isolation(isolation)
-        .map_err(|refusal| refused(format!("{vendor}'s default account"), refusal))?;
+    if matches!(vendor, Vendor::Pi | Vendor::Agy) {
+        policy
+            .hold_isolation(isolation)
+            .map_err(|refusal| refused(format!("{vendor}'s default account"), refusal))?;
+    }
     let defaults = || format!("{vendor}.defaults, or agentmux's own where it sets nothing,");
     match vendor {
         Vendor::Codex => config

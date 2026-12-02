@@ -1711,6 +1711,37 @@ fn an_agy_account_selects_a_home_for_its_one_login() -> Result<()> {
     Ok(())
 }
 
+/// A default dedicated Pi or agy account must fit the limits before a caller can rely on it.
+#[gtest]
+fn a_default_profile_respects_the_limits_of_its_vendor() -> Result<()> {
+    let home = tempfile::tempdir().or_fail()?;
+    for (vendor, can_load) in [("pi", false), ("agy", false), ("opencode", true)] {
+        agentmux::testing::write_config_file(
+            home.path().join("agentmux.toml"),
+            indoc::formatdoc! {r#"
+                [accounts.{vendor}.guarded]
+                config_dir = "~/guarded"
+                [defaults.{vendor}]
+                account = "guarded"
+                [{vendor}.limits]
+                allow_user_config = false
+            "#},
+        )
+        .or_fail()?;
+        let loaded = Config::load(&env(home.path()), home.path());
+        if can_load {
+            assert_that!(loaded, ok(anything()), "{vendor}");
+        } else {
+            assert_that!(
+                loaded,
+                err(displays_as(contains_substring("default account"))),
+                "{vendor}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// An opencode provider loads only when its endpoint is safe to hand opencode and it says whether
 /// it bills.
 ///

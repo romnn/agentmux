@@ -781,6 +781,19 @@ fn an_agy_follow_up_cannot_move_to_another_account_home() -> Result<()> {
     let other = root.join("other");
     std::fs::create_dir(&guarded)?;
     std::fs::create_dir(&other)?;
+    // The launcher matches its test directory lexically, while the profile resolves symlinks
+    // above it too, including the temporary directory on macOS.
+    let conversations = guarded.join(".gemini/antigravity-cli/conversations");
+    std::fs::create_dir_all(&conversations)?;
+    std::fs::write(
+        agentmux::testing::saved_session(
+            Vendor::Agy,
+            &conversations,
+            "e4c7ded7-2bf0-480b-9326-24191d51e4ba",
+        )
+        .or_fail()?,
+        "",
+    )?;
     let login = PathBuf::from(".gemini/antigravity-cli/antigravity-oauth-token");
     let own = root.join("home").join(&login);
     std::fs::create_dir_all(own.parent().or_fail()?)?;
