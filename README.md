@@ -1040,11 +1040,13 @@ server has one.
 stop if it did not, waits a few seconds more, and then records the cancellation. A turn run over
 `codex app-server` is first interrupted through the protocol and given up to about twenty seconds to
 close and clear up after itself. The record freezes the transcript at what the child had written by
-then: whatever the child wrote before is kept, nothing it writes afterwards is read, and a delegate
-that had already finished its turn when the signal landed is reported as having finished, but for a
-Claude turn, which ends when Claude exits and may still be answering a steer after its result. A
-delegate that has already exited keeps its exit's outcome; `cancel` still stops a pending automatic
-resume. A `status` or `tail` that happens to see the child go first records the same cancellation.
+then: whatever the child wrote before is kept, and nothing it writes afterwards is read. What is
+kept includes a reply the child was still writing, except from a Codex turn run with `codex exec`,
+which reports a reply only whole. A delegate that had already finished its turn when the signal
+landed is reported as having finished, but for a Claude turn, which ends when Claude exits and may
+still be answering a steer after its result. A delegate that has already exited keeps its exit's
+outcome; `cancel` still stops a pending automatic resume. A `status` or `tail` that happens to see
+the child go first records the same cancellation.
 The record does not prove the child left: one that somehow survives both signals is stopped again by
 the next `cancel`, and `prune` refuses a running consultation — or a finished or cancelled one whose
 process is still there — because deleting its record would leave the child running, billing, and

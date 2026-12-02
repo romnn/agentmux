@@ -21,6 +21,8 @@
 //! - An `agentMessage` that carries `questions`, which is how `request_user_input_async` asks
 //!   the caller something, becomes agentmux's own `agentmux.question` instead: `exec` writes it
 //!   as a plain reply and drops the questions, and a caller cannot tell it was asked anything.
+//! - `item/agentMessage/delta` becomes agentmux's own `agentmux.agent_message_delta`, which `exec`
+//!   never writes: it is all there is of a reply the turn ended in the middle of.
 //! - A `warning`, a `configWarning`, a `deprecationNotice` and a `model/rerouted` become an
 //!   advisory `error` item, which the fold renders as a note.
 //! - An `error` becomes `exec`'s top-level `error`, where it arrived, whether or not the server
@@ -372,6 +374,12 @@ impl Translator {
                 self.translate_item_completed(completed, &mut translated);
                 Ok(())
             }
+            AnyServerNotification::ItemAgentMessageDelta(delta) => delta.decode().map(|delta| {
+                translated.events.push(CaptureEvent::AgentMessageDelta {
+                    item_id: delta.item_id,
+                    delta: delta.delta,
+                });
+            }),
             AnyServerNotification::Error(error) => error.decode().map(|error| {
                 let message = with_details(error.error.message, error.error.additional_details);
                 translated.events.push(CaptureEvent::from(ExecEvent::Error(

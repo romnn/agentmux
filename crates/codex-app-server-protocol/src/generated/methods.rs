@@ -1830,6 +1830,10 @@ impl Method for ItemAgentMessageDelta {
     const METHOD: &'static str = "item/agentMessage/delta";
 }
 
+impl TypedParams for ItemAgentMessageDelta {
+    type Params = types::AgentMessageDeltaNotification;
+}
+
 impl Notification for ItemAgentMessageDelta {}
 
 impl ServerNotification for ItemAgentMessageDelta {}
@@ -3270,8 +3274,8 @@ pub enum AnyServerNotification<'a> {
     HookCompleted,
     /// `hook/started`, which agentmux does not decode.
     HookStarted,
-    /// `item/agentMessage/delta`, which agentmux does not decode.
-    ItemAgentMessageDelta,
+    /// `item/agentMessage/delta`.
+    ItemAgentMessageDelta(RawParams<'a, ItemAgentMessageDelta>),
     /// `item/autoApprovalReview/completed`, which agentmux does not decode.
     ItemAutoApprovalReviewCompleted,
     /// `item/autoApprovalReview/started`, which agentmux does not decode.
@@ -3434,7 +3438,7 @@ impl<'a> AnyServerNotification<'a> {
             GuardianWarning::METHOD => Self::GuardianWarning,
             HookCompleted::METHOD => Self::HookCompleted,
             HookStarted::METHOD => Self::HookStarted,
-            ItemAgentMessageDelta::METHOD => Self::ItemAgentMessageDelta,
+            ItemAgentMessageDelta::METHOD => Self::ItemAgentMessageDelta(RawParams::new(params)),
             ItemAutoApprovalReviewCompleted::METHOD => Self::ItemAutoApprovalReviewCompleted,
             ItemAutoApprovalReviewStarted::METHOD => Self::ItemAutoApprovalReviewStarted,
             ItemCommandExecutionOutputDelta::METHOD => Self::ItemCommandExecutionOutputDelta,
@@ -3529,7 +3533,7 @@ impl<'a> AnyServerNotification<'a> {
             Self::GuardianWarning => GuardianWarning::METHOD,
             Self::HookCompleted => HookCompleted::METHOD,
             Self::HookStarted => HookStarted::METHOD,
-            Self::ItemAgentMessageDelta => ItemAgentMessageDelta::METHOD,
+            Self::ItemAgentMessageDelta(_) => ItemAgentMessageDelta::METHOD,
             Self::ItemAutoApprovalReviewCompleted => ItemAutoApprovalReviewCompleted::METHOD,
             Self::ItemAutoApprovalReviewStarted => ItemAutoApprovalReviewStarted::METHOD,
             Self::ItemCommandExecutionOutputDelta => ItemCommandExecutionOutputDelta::METHOD,

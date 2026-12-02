@@ -34,6 +34,14 @@
 //! and a `result` of its own, so no `result` ends the turn: its exit does.
 //! Each `result` reports the tokens of its own turn, which are summed, and the running cost of
 //! the CLI's process, of which the latest stands for them all.
+//!
+//! # The reply under way
+//!
+//! `--include-partial-messages` adds the model's response as it streams, as `stream_event` lines
+//! that wrap the Messages API's own events.
+//! The CLI writes an `assistant` event for each content block once it is complete, so the text
+//! deltas since the latest `assistant` event, or since the message started, are a reply it has not
+//! finished; they are handed on as [`Fold::unfinished`], and nothing else is read from the stream.
 
 use std::fmt::Write as _;
 
@@ -81,6 +89,50 @@ enum Event {
     CommandLifecycle {},
     RateLimitEvent(RateLimitEvent),
     Result(ResultEvent),
+    /// One event of the model's response as it streams.
+    StreamEvent(StreamEvent),
+    #[serde(other)]
+    Unknown,
+}
+
+/// A `stream_event`: one Messages API event, and whose conversation it belongs to.
+#[derive(Debug, Deserialize)]
+struct StreamEvent {
+    event: ApiStreamEvent,
+    /// Non-null marks a subagent's response rather than the main conversation's.
+    #[serde(default)]
+    parent_tool_use_id: Option<String>,
+}
+
+/// One event of the Messages API's stream, by its `type`.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ApiStreamEvent {
+    MessageStart {},
+    ContentBlockStart {},
+    ContentBlockDelta {
+        delta: ContentDelta,
+    },
+    ContentBlockStop {},
+    MessageDelta {},
+    MessageStop {},
+    #[serde(other)]
+    Unknown,
+}
+
+/// What a `content_block_delta` adds to its block, by its `type`.
+///
+/// Only text is part of a reply; the others are named so that a delta type outside this list is
+/// counted rather than filtered.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ContentDelta {
+    TextDelta {
+        text: String,
+    },
+    ThinkingDelta {},
+    SignatureDelta {},
+    InputJsonDelta {},
     #[serde(other)]
     Unknown,
 }
@@ -103,6 +155,8 @@ enum SystemEvent {
     /// A status patch and a task list; still nothing a reader of the answer needs.
     TaskUpdated {},
     BackgroundTasksChanged {},
+    /// That the CLI is requesting a model call, written beside the streamed response.
+    Status {},
     #[serde(other)]
     Unknown,
 }
@@ -459,7 +513,8 @@ fn fold_system(
         | SystemEvent::TaskStarted {}
         | SystemEvent::TaskNotification {}
         | SystemEvent::TaskUpdated {}
-        | SystemEvent::BackgroundTasksChanged {} => return,
+        | SystemEvent::BackgroundTasksChanged {}
+        | SystemEvent::Status {} => return,
     };
     let first = !std::mem::replace(announced, true);
     if let Some(parsed) = init
@@ -540,6 +595,8 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
     let mut input = TurnInput::Pending;
     let mut last_result = None;
     let mut steers_taken = Vec::new();
+    // The text of the reply under way, until the CLI writes it as an `assistant` event.
+    let mut streaming = String::new();
 
     for line in complete_lines(events) {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
@@ -584,7 +641,7 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
                     continue;
                 }
                 went_on(&mut last_result, &mut turn);
-                delegate = fold_assistant(event, &mut turn, reopened);
+                delegate = fold_assistant(event, &mut turn, reopened, &mut streaming);
             }
             Event::User(event) => {
                 if event.parent_tool_use_id.is_some() {
@@ -611,6 +668,7 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
                     None => fold_user_text(content_summary, &mut turn, delegate, &mut reopened),
                 }
             }
+            Event::StreamEvent(event) => fold_partial(event, &value, &mut turn, &mut streaming),
             Event::ToolProgress {} | Event::CommandLifecycle {} => {}
             Event::RateLimitEvent(event) => fold_rate_limit(&mut turn, event),
             Event::Result(event) => {
@@ -639,13 +697,77 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
         input,
         last_result,
         steers_taken,
-        unfinished: None,
+        // What a turn a hook reopened goes on to say is not the answer.
+        unfinished: (!reopened && !streaming.trim().is_empty()).then_some(streaming),
+    }
+}
+
+/// Fold one `stream_event` of the main conversation into `streaming`, the text of the reply under
+/// way; `line` is its line.
+fn fold_partial(event: StreamEvent, line: &Value, turn: &mut Turn, streaming: &mut String) {
+    if event.parent_tool_use_id.is_some() {
+        return;
+    }
+    match event.event {
+        ApiStreamEvent::MessageStart {} => streaming.clear(),
+        ApiStreamEvent::ContentBlockDelta { delta } => match delta {
+            ContentDelta::TextDelta { text } => streaming.push_str(&text),
+            ContentDelta::ThinkingDelta {}
+            | ContentDelta::SignatureDelta {}
+            | ContentDelta::InputJsonDelta {} => {}
+            ContentDelta::Unknown => turn.unrecognised.record(stream_drift_label(line)),
+        },
+        ApiStreamEvent::ContentBlockStart {}
+        | ApiStreamEvent::ContentBlockStop {}
+        | ApiStreamEvent::MessageDelta {}
+        | ApiStreamEvent::MessageStop {} => {}
+        ApiStreamEvent::Unknown => turn.unrecognised.record(stream_drift_label(line)),
+    }
+}
+
+/// Enough of a `stream_event` to name it in the drift count.
+#[derive(Debug, Deserialize)]
+struct StreamEventProbe {
+    event: ApiStreamEventProbe,
+}
+
+/// The API event's `type`, and its delta's when it carries one.
+#[derive(Debug, Deserialize)]
+struct ApiStreamEventProbe {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    delta: Option<EventTypeProbe>,
+}
+
+/// What the drift count calls a `stream_event`: its API event's `type`, and its delta's.
+fn stream_drift_label(line: &Value) -> String {
+    match StreamEventProbe::deserialize(line) {
+        Ok(StreamEventProbe {
+            event:
+                ApiStreamEventProbe {
+                    kind,
+                    delta: Some(EventTypeProbe { kind: delta }),
+                },
+        }) => format!("stream_event.{kind}.{delta}"),
+        Ok(StreamEventProbe {
+            event: ApiStreamEventProbe { kind, delta: None },
+        }) => format!("stream_event.{kind}"),
+        Err(_) => unparsable_drift_label(line),
     }
 }
 
 /// Fold one `assistant` event of the main conversation, which a hook reopened the CLI turn of when
 /// `reopened`, and say what it shows the delegate doing.
-fn fold_assistant(event: MessageEvent, turn: &mut Turn, reopened: bool) -> DelegateActivity {
+///
+/// The event completes what `streaming` held of the reply under way, which it empties.
+fn fold_assistant(
+    event: MessageEvent,
+    turn: &mut Turn,
+    reopened: bool,
+    streaming: &mut String,
+) -> DelegateActivity {
+    streaming.clear();
     // The first message that names one is kept: later messages in a turn repeat it, and a
     // subagent's model was skipped with the rest of its conversation.
     if turn.resolved_model.is_none() {

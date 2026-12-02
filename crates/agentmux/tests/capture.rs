@@ -785,15 +785,18 @@ fn expect_monotonic_render(fixture: &Fixture) {
 }
 
 /// A turn driven over `codex app-server` in which the delegate asked twice, was steered, and
-/// answered, as the driver writes it.
+/// answered, its replies streamed before they completed, as the driver writes it.
 const DRIVEN_QUESTIONS: &str = indoc::indoc! {r#"
     {"type":"thread.started","thread_id":"01a1a800-7700-70b2-846b-0ac1e34ddaa7"}
     {"type":"turn.started"}
+    {"type":"agentmux.agent_message_delta","item_id":"msg_1","delta":"A probe found"}
+    {"type":"agentmux.agent_message_delta","item_id":"msg_1","delta":" a boundary."}
     {"type":"item.completed","item":{"id":"msg_1","type":"agent_message","text":"A probe found a boundary."}}
     {"type":"agentmux.question","id":"call_1","asked_at":"2026-11-05T03:06:13Z","questions":[{"title":"Assume valid names?","options":["Yes (Recommended)","No"]},{"title":"Which chart?"}]}
     {"type":"item.completed","item":{"id":"exec-1","type":"command_execution","command":"ls","aggregated_output":"","exit_code":0,"status":"completed"}}
     {"type":"agentmux.question","id":"call_2","asked_at":"2026-11-05T03:09:00Z","questions":[{"title":"May I run a Cargo gate?","options":["Allow (Recommended)","Keep the limit"]}]}
     {"type":"agentmux.steer","text":"Assume valid names; keep the limit."}
+    {"type":"agentmux.agent_message_delta","item_id":"msg_2","delta":"Recorded the contract."}
     {"type":"item.completed","item":{"id":"msg_2","type":"agent_message","text":"Recorded the contract."}}
     {"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}
 "#};
@@ -1835,6 +1838,119 @@ fn a_running_opencode_turn_takes_input_and_hands_on_its_streaming_answer() -> Re
     assert_that!(report(&turn), is_empty());
     assert_that!(unfinished.as_deref(), some(eq("PELICAN")));
     Ok(())
+}
+
+/// A Claude reply still streaming when the capture ends is not in the turn but handed on, and the
+/// `assistant` event the CLI writes once the reply is complete takes its place.
+#[gtest]
+fn a_streaming_claude_reply_is_handed_on_until_its_message_arrives() -> Result<()> {
+    const REPLY: &str = "Pelicans catch fish by scooping them up in a large pouch under their \
+                         bills. The pouch drains the water out before they swallow.";
+    let lines: Vec<&str> = fixtures::CLAUDE_PARTIAL_MESSAGES.lines().collect();
+    let prefix = |cut: usize| -> Result<String> {
+        Ok(format!("{}\n", lines.get(..=cut).or_fail()?.join("\n")))
+    };
+    // Up to the closing reply's last delta, before the CLI writes it whole.
+    let cut = lines
+        .iter()
+        .rposition(|line| line.contains(r#""type":"text_delta""#))
+        .or_fail()?;
+    let Fold {
+        turn, unfinished, ..
+    } = stream::fold(Vendor::Claude, 0, "q", &prefix(cut)?);
+
+    assert_that!(turn.outcome, eq(&Outcome::Running));
+    assert_that!(report(&turn), is_empty());
+    assert_that!(unfinished.as_deref(), some(eq(REPLY)));
+
+    // Once the reply arrives whole, nothing is unfinished.
+    let Fold {
+        turn, unfinished, ..
+    } = stream::fold(Vendor::Claude, 0, "q", &prefix(cut + 1)?);
+    assert_that!(report(&turn), elements_are![eq(REPLY)]);
+    assert_that!(unfinished, none());
+
+    // A tool call's streamed input is no reply.
+    let tool_input = lines
+        .iter()
+        .rposition(|line| line.contains(r#""type":"input_json_delta""#))
+        .or_fail()?;
+    let Fold { unfinished, .. } = stream::fold(Vendor::Claude, 0, "q", &prefix(tool_input)?);
+    assert_that!(unfinished, none());
+    Ok(())
+}
+
+/// A subagent's streamed reply is not the delegate's, and a stream event or delta type the Claude
+/// parser does not name is counted as drift.
+#[gtest]
+fn a_claude_subagents_stream_is_skipped_and_an_unnamed_stream_event_counted() {
+    let stream = indoc::indoc! {r#"
+        {"type":"stream_event","event":{"type":"message_start","message":{}},"parent_tool_use_id":null}
+        {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Mine"}},"parent_tool_use_id":null}
+        {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" and the subagent's"}},"parent_tool_use_id":"toolu_1"}
+        {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"citations_delta"}},"parent_tool_use_id":null}
+        {"type":"stream_event","event":{"type":"ping"},"parent_tool_use_id":null}
+    "#};
+    let Fold {
+        turn, unfinished, ..
+    } = stream::fold(Vendor::Claude, 0, "q", stream);
+
+    assert_that!(unfinished.as_deref(), some(eq("Mine")));
+    assert_that!(
+        turn.unrecognised.summary(),
+        some(all![
+            contains_substring("stream_event.content_block_delta.citations_delta"),
+            contains_substring("stream_event.ping"),
+        ])
+    );
+}
+
+/// The deltas of a Codex reply the driver captured are handed on until its item completes, whether
+/// it completes as a reply or as questions.
+#[gtest]
+fn a_streaming_codex_reply_is_handed_on_until_its_item_completes() {
+    let streaming = indoc::indoc! {r#"
+        {"type":"thread.started","thread_id":"01a1a800-7700-70b2-846b-0ac1e34ddaa7"}
+        {"type":"turn.started"}
+        {"type":"agentmux.agent_message_delta","item_id":"msg_1","delta":"Half a "}
+        {"type":"agentmux.agent_message_delta","item_id":"msg_1","delta":"reply"}
+    "#};
+    let Fold {
+        turn, unfinished, ..
+    } = stream::fold(Vendor::Codex, 0, "q", streaming);
+    assert_that!(turn.outcome, eq(&Outcome::Running));
+    assert_that!(report(&turn), is_empty());
+    assert_that!(unfinished.as_deref(), some(eq("Half a reply")));
+
+    // A failed turn hands on what it was writing too, for the store to keep.
+    let failed = formatdoc! {r#"
+        {streaming}{{"type":"turn.failed","error":{{"message":"stream disconnected"}}}}
+    "#};
+    let Fold { unfinished, .. } = stream::fold(Vendor::Codex, 0, "q", &failed);
+    assert_that!(unfinished.as_deref(), some(eq("Half a reply")));
+
+    let completed = formatdoc! {r#"
+        {streaming}{{"type":"item.completed","item":{{"id":"msg_1","type":"agent_message","text":"Half a reply, whole."}}}}
+    "#};
+    let Fold {
+        turn, unfinished, ..
+    } = stream::fold(Vendor::Codex, 0, "q", &completed);
+    assert_that!(report(&turn), elements_are![eq("Half a reply, whole.")]);
+    assert_that!(unfinished, none());
+
+    // Another item's completion leaves the reply under way alone.
+    let other = formatdoc! {r#"
+        {streaming}{{"type":"item.completed","item":{{"id":"exec-1","type":"command_execution","command":"ls","aggregated_output":"","exit_code":0,"status":"completed"}}}}
+    "#};
+    let Fold { unfinished, .. } = stream::fold(Vendor::Codex, 0, "q", &other);
+    assert_that!(unfinished.as_deref(), some(eq("Half a reply")));
+
+    let asked = indoc::indoc! {r#"
+        {"type":"agentmux.agent_message_delta","item_id":"call_1","delta":"Which chart?"}
+        {"type":"agentmux.question","id":"call_1","asked_at":"2026-11-05T03:06:13Z","questions":[{"title":"Which chart?"}]}
+    "#};
+    let Fold { unfinished, .. } = stream::fold(Vendor::Codex, 0, "q", asked);
+    assert_that!(unfinished, none());
 }
 
 /// A model or variant the driver found pi or opencode do not offer fails the turn as unavailable,

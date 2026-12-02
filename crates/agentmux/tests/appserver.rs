@@ -359,14 +359,17 @@ fn a_steered_turn_records_the_instruction_where_the_server_accepted_it() -> Resu
             "input": [{"type": "text", "text": "Only look at the auth module."}],
         })))
     );
-    // The handshake asked the server to leave out the token-by-token deltas.
+    // The handshake asked the server to leave out the token-by-token deltas, but for a reply's.
     let opted_out = client_messages_for_method(&run, "initialize")
         .first()
         .and_then(|message| message.pointer("/params/capabilities/optOutNotificationMethods"))
-        .cloned();
+        .and_then(|list| list.as_array().cloned());
     assert_that!(
-        opted_out.and_then(|list| list.as_array().cloned()),
-        some(contains(eq(&json!("item/agentMessage/delta"))))
+        opted_out,
+        some(all![
+            contains(eq(&json!("item/reasoning/textDelta"))),
+            not(contains(eq(&json!("item/agentMessage/delta")))),
+        ])
     );
 
     // The capture is an exec stream with the steer in it, in the order things happened.
@@ -571,6 +574,47 @@ fn a_cancelled_turn_is_interrupted_over_the_protocol() -> Result<()> {
     );
     assert_that!(run.capture, not(contains_substring("turn.completed")));
     assert_that!(run.capture, not(contains_substring("turn.failed")));
+    Ok(())
+}
+
+/// The reply a cancelled turn was still writing is in its capture, as the deltas the server
+/// streamed of it, for the fold to hand on; another thread's deltas are not.
+#[gtest]
+fn a_cancelled_turn_keeps_the_reply_it_was_writing() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path(), Billing::Subscription, None)?;
+    let (started, turn_running) = channel();
+
+    let run = run(
+        &plan,
+        move |peer| {
+            peer.open_thread(THREAD_ID)?;
+            peer.start_turn(THREAD_ID, TURN_ID)?;
+            for (thread, delta) in [
+                (THREAD_ID, "Half a "),
+                ("th-child", "CHILD-"),
+                (THREAD_ID, "reply"),
+            ] {
+                peer.notify::<methods::ItemAgentMessageDelta>(&fixtures::agent_message_delta(
+                    thread, TURN_ID, "i-reply", delta,
+                ))?;
+            }
+            signal(&started);
+            let interrupt = peer.expect_request::<methods::TurnInterrupt>()?;
+            peer.reply(&interrupt, &fixtures::turn_interrupt_response())?;
+            send_turn_completion(peer, TurnStatus::Interrupted, Vec::new())
+        },
+        |plan| {
+            if wait_for_signal(&turn_running) {
+                std::fs::write(plan.cancel_marker_path(), "").ok();
+            }
+        },
+    )?;
+
+    assert_that!(run.outcome, eq(&DriverOutcome::Cancelled));
+    assert_that!(count(&run.capture, "agentmux.agent_message_delta"), eq(2));
+    let Fold { unfinished, .. } = stream::fold(Vendor::Codex, 0, QUESTION, &run.capture);
+    assert_that!(unfinished.as_deref(), some(eq("Half a reply")));
     Ok(())
 }
 

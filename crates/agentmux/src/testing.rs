@@ -586,6 +586,14 @@ pub mod fixtures {
     /// reopening detection structural rather than a string match.
     pub const CLAUDE_TOOL_USE: &str = include_str!("../fixtures/claude/tool-use.jsonl");
 
+    /// A Claude consultation that used a tool, launched with `--include-partial-messages`.
+    ///
+    /// Each message streams as `stream_event` lines, its tool call's input in `input_json_delta`
+    /// chunks and its text in `text_delta` ones, before the CLI writes the block whole as an
+    /// `assistant` event; a `system`/`status` line precedes each model call.
+    pub const CLAUDE_PARTIAL_MESSAGES: &str =
+        include_str!("../fixtures/claude/partial-messages.jsonl");
+
     /// The fixture this project exists for.
     ///
     /// A blocking `Stop` hook reopened the finished turn eight times.
@@ -729,6 +737,7 @@ pub mod fixtures {
             fixture(Claude, "claude/happy", CLAUDE_HAPPY),
             fixture(Claude, "claude/rate-limited", CLAUDE_RATE_LIMITED),
             fixture(Claude, "claude/tool-use", CLAUDE_TOOL_USE),
+            fixture(Claude, "claude/partial-messages", CLAUDE_PARTIAL_MESSAGES),
             fixture(Claude, "claude/resume", CLAUDE_RESUME),
             fixture(
                 Claude,

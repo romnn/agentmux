@@ -61,6 +61,10 @@ fn every_fixture_conforms_to_codexs_schema() -> Result<()> {
         )?;
     }
     conforms(
+        "AgentMessageDeltaNotification",
+        &fixtures::agent_message_delta(THREAD_ID, TURN_ID, "i", "te"),
+    )?;
+    conforms(
         "ThreadTokenUsageUpdatedNotification",
         &fixtures::token_usage(THREAD_ID, TURN_ID, tokens, tokens),
     )?;
