@@ -29,6 +29,8 @@ because each delta is a line of its own, though Claude batches them.
   the reply under way (`vendor::claude::fold`).
   The `assistant` message the CLI writes itself to report an API error completes nothing, so the
   reply the error cut short stays under way.
+  A successful `result` or the next CLI turn's `init` discards any buffered reply.
+  One capture can hold [several CLI turns](0034-claude-input-held-by-its-supervisor.md).
   The fold skips text from subagents and hook continuations.
 - A Codex turn driven over `codex app-server` no longer opts out of `item/agentMessage/delta`, and
   the driver writes each one as agentmux's own `agentmux.agent_message_delta` record, with its

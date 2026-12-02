@@ -609,6 +609,10 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
             continue;
         };
         let boundary = InputBoundary::of(&value);
+        // A queued input can start a new CLI turn in the same capture.
+        if boundary == Some(InputBoundary::Opens) {
+            streaming.clear();
+        }
         if streamed.is_some() {
             input = match boundary {
                 Some(InputBoundary::Opens) if input == TurnInput::Pending => TurnInput::Open,
@@ -653,21 +657,14 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
                     continue;
                 }
                 went_on(&mut last_result, &mut turn);
-                let echoed = streamed
-                    .filter(|_| event.is_replay)
-                    .and_then(|input| echoed_input(input, event.uuid.as_deref()));
-                let content_summary = event.message.content.inspect();
-                for kind in &content_summary.unrecognised_block_labels {
-                    turn.unrecognised.record(format!("user.content.{kind}"));
-                }
-                match echoed {
-                    // Rendered already, from the question file.
-                    Some(EchoedInput::Question) => {}
-                    Some(EchoedInput::Steer(id)) => {
-                        fold_steer(&content_summary, id, &mut turn, &mut steers_taken);
-                    }
-                    None => fold_user_text(content_summary, &mut turn, delegate, &mut reopened),
-                }
+                fold_user(
+                    event,
+                    streamed,
+                    &mut turn,
+                    &mut steers_taken,
+                    delegate,
+                    &mut reopened,
+                );
             }
             Event::StreamEvent(event) => {
                 fold_partial(event, &value, reopened, &mut turn, &mut streaming);
@@ -677,6 +674,9 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
             Event::Result(event) => {
                 let outcome =
                     fold_result(&event, &mut turn, &mut session, &mut cli_version, reopened);
+                if matches!(outcome, Outcome::Completed { .. }) {
+                    streaming.clear();
+                }
                 if streamed.is_none() {
                     turn.outcome = outcome;
                     // Nothing may follow a terminal event.
@@ -791,12 +791,33 @@ fn fold_assistant(
     }
 }
 
-/// Show the echo of steer `id` where Claude took it, unless it carries no text.
-fn fold_steer(content_summary: &ContentSummary, id: Uuid, turn: &mut Turn, taken: &mut Vec<Uuid>) {
-    let text = content_summary.texts.join("\n\n");
-    if !text.trim().is_empty() {
-        turn.messages.push(Message::steer(text));
-        taken.push(id);
+/// Fold a user event from the main conversation, including echoes of the caller's input.
+fn fold_user(
+    event: MessageEvent,
+    streamed: Option<&StreamInput>,
+    turn: &mut Turn,
+    steers_taken: &mut Vec<Uuid>,
+    delegate: DelegateActivity,
+    reopened: &mut bool,
+) {
+    let echoed = streamed
+        .filter(|_| event.is_replay)
+        .and_then(|input| echoed_input(input, event.uuid.as_deref()));
+    let content_summary = event.message.content.inspect();
+    for kind in &content_summary.unrecognised_block_labels {
+        turn.unrecognised.record(format!("user.content.{kind}"));
+    }
+    match echoed {
+        // The question file already supplies this message.
+        Some(EchoedInput::Question) => {}
+        Some(EchoedInput::Steer(id)) => {
+            let text = content_summary.texts.join("\n\n");
+            if !text.trim().is_empty() {
+                turn.messages.push(Message::steer(text));
+                steers_taken.push(id);
+            }
+        }
+        None => fold_user_text(content_summary, turn, delegate, reopened),
     }
 }
 

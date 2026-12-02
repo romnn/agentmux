@@ -1929,6 +1929,47 @@ fn a_claude_reply_cut_short_by_an_api_error_is_handed_on() {
     assert_that!(unfinished.as_deref(), some(eq("Half a reply")));
 }
 
+/// A queued input can start after a failed reply and exit without calling the model.
+#[gtest]
+fn a_later_claude_input_cannot_inherit_a_failed_reply() {
+    let first_input = indoc::indoc! {r#"
+        {"type":"system","subtype":"init"}
+        {"type":"stream_event","event":{"type":"message_start","message":{}},"parent_tool_use_id":null}
+        {"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Half a reply"}},"parent_tool_use_id":null}
+        {"type":"assistant","message":{"content":[{"type":"text","text":"API Error: Connection closed."}]},"is_api_error_message":true}
+        {"type":"result","subtype":"success","is_error":true,"result":"API Error: Connection closed."}
+    "#};
+    let input = StreamInput::default();
+    let fold =
+        |events: &str| agentmux::vendor::claude::fold::fold_stream_input(0, "q", events, &input);
+
+    assert_that!(
+        fold(first_input).unfinished.as_deref(),
+        some(eq("Half a reply"))
+    );
+
+    let mut capture = first_input.to_owned();
+    capture.push_str(indoc::indoc! {r#"
+        {"type":"system","subtype":"init"}
+    "#});
+    assert_that!(fold(&capture).unfinished, none());
+
+    capture.push_str(indoc::indoc! {r#"
+        {"type":"result","subtype":"success","is_error":false,"result":""}
+    "#});
+    let Fold {
+        last_result,
+        unfinished,
+        ..
+    } = fold(&capture);
+
+    assert_that!(
+        last_result,
+        some(matches_pattern!(Outcome::Completed { .. }))
+    );
+    assert_that!(unfinished, none());
+}
+
 /// What a hook's continuation streams is not the answer, and stays out of what is handed on even
 /// after the `result` that ends the reopened CLI turn of a turn reading stream-json input.
 #[gtest]
