@@ -513,6 +513,16 @@ struct TurnDriver<'a> {
 
 impl TurnDriver<'_> {
     /// Append one line to the capture, flushed at once so a `tail` sees it.
+    /// Fail the setup on a model or variant opencode does not offer, saying so in the capture,
+    /// which the turn reads as a model that is unavailable whatever else the driver's stderr says.
+    fn unavailable(&mut self, detail: String) -> Stop {
+        let line = json!({"type": "agentmux.model.unavailable", "detail": detail}).to_string();
+        match self.record(&line) {
+            Ok(()) => Stop::Failed(detail),
+            Err(error) => Stop::Failed(error),
+        }
+    }
+
     fn record(&mut self, line: &str) -> Result<(), String> {
         writeln!(self.capture_writer, "{line}")
             .and_then(|()| self.capture_writer.flush())
@@ -708,9 +718,15 @@ impl TurnDriver<'_> {
                 .cloned())
         })?;
         let Some(model) = model else {
+            // Only a catalog opencode listed can say a model is missing from it.
+            if catalog.is_null() {
+                return Err(Stop::Failed(format!(
+                    "opencode listed no models within {:?}",
+                    self.timeouts.setup_response
+                )));
+            }
             let offered: Vec<String> = models(&catalog).map(model_name).collect();
-            // Worded as the turn's failure classifier reads a model that is unavailable.
-            return Err(Stop::Failed(format!(
+            return Err(self.unavailable(format!(
                 "the model `{wanted}` is not found among those opencode offers: {}",
                 offered.join(", ")
             )));
@@ -724,7 +740,7 @@ impl TurnDriver<'_> {
                 variants.extend(listed.iter().map(|variant| text(variant, "id")));
             }
             if !variants.contains(&effort.as_str()) {
-                return Err(Stop::Failed(format!(
+                return Err(self.unavailable(format!(
                     "the variant `{effort}` is not supported by the model `{wanted}`, which has \
                      `{}`",
                     variants.join("`, `")

@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- **A pi or opencode model or variant that is not offered fails as `model unavailable`,** as it
-  does for the other vendors, rather than as `launch failed`.
+- **A pi or opencode model, or an opencode variant, that is not offered fails as
+  `model unavailable`,** as it does for the other vendors, rather than as `launch failed`.
 - **Under `danger_full_access`, an agy write or command that one of your `ask` rules holds is
   refused without ending the turn,** since a consultation has nobody to ask: those rules reach
   agy's `--settings` as `deny` rules.

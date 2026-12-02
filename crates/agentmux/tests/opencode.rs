@@ -668,7 +668,7 @@ fn a_lost_event_stream_fails_the_turn_and_keeps_its_session() -> Result<()> {
 
 /// The model must be one opencode lists, and an effort one of its variants or `default`; either
 /// mistake fails naming what opencode offers, before any session is made, and the turn settles
-/// as a model that is unavailable.
+/// as a model that is unavailable, as the capture records it.
 #[gtest]
 fn a_model_or_variant_opencode_lacks_fails_the_setup() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
@@ -694,10 +694,12 @@ fn a_model_or_variant_opencode_lacks_fails_the_setup() -> Result<()> {
         expect_that!(reason, contains_substring(said));
         expect_that!(driven.calls(), not(contains(eq("POST /api/session"))));
 
-        // The driver says why on its stderr as it exits, which is all the store reads of it.
+        // The capture says why, whatever the end of the driver's stderr still shows: a large
+        // catalog pushes the reason's first words out of the tail the store keeps.
+        let catalog = ", ollama/other".repeat(400);
         let (store, id, _dir) = running_in_a_store(agentmux::testing::Script::exited(
             &driven.capture,
-            format!("agentmux: {reason}\n"),
+            format!("agentmux: {reason}{catalog}\n"),
             1,
         ))?;
         expect_that!(

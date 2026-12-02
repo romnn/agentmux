@@ -368,6 +368,16 @@ struct TurnDriver<'a> {
 
 impl TurnDriver<'_> {
     /// Append one line to the capture, flushed at once so a `tail` sees it.
+    /// Fail the setup on a model pi does not offer, saying so in the capture, which the turn reads
+    /// as a model that is unavailable whatever else the driver's stderr says.
+    fn unavailable(&mut self, detail: String) -> SetupExit {
+        let line = json!({"type": "agentmux.model.unavailable", "detail": detail}).to_string();
+        match self.record(&line) {
+            Ok(()) => SetupExit::Failed(detail),
+            Err(error) => SetupExit::Failed(error),
+        }
+    }
+
     fn record(&mut self, line: &str) -> Result<(), String> {
         writeln!(self.capture_writer, "{line}")
             .and_then(|()| self.capture_writer.flush())
@@ -652,19 +662,17 @@ impl TurnDriver<'_> {
             .collect();
         let offered = || models.iter().map(named).collect::<Vec<_>>().join(", ");
         let [model] = matching.as_slice() else {
-            // Worded as the turn's failure classifier reads a model that is unavailable.
-            return Err(SetupExit::Failed(if matching.is_empty() {
-                format!(
+            if matching.is_empty() {
+                return Err(self.unavailable(format!(
                     "the model `{wanted}` is not found among the models pi offers, which are: {}",
                     offered()
-                )
-            } else {
-                format!(
-                    "`{wanted}` names {} of the models pi offers, which are: {}",
-                    matching.len(),
-                    offered()
-                )
-            }));
+                )));
+            }
+            return Err(SetupExit::Failed(format!(
+                "`{wanted}` names {} of the models pi offers, which are: {}",
+                matching.len(),
+                offered()
+            )));
         };
         self.call(json!({
             "type": "set_model",
