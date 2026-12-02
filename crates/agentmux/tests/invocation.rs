@@ -2387,6 +2387,9 @@ fn a_pi_turn_uses_the_selected_configuration() -> Result<()> {
         (guarded_account.clone(), None),
         (guarded_account, Some(Isolation::Isolated)),
     ] {
+        if isolation == Some(Isolation::Isolated) {
+            std::fs::remove_dir(&guarded).or_fail()?;
+        }
         store.start(&StartRequest {
             delegate: Delegate {
                 model: model("ollama/test")?,
@@ -2430,6 +2433,7 @@ fn a_pi_turn_uses_the_selected_configuration() -> Result<()> {
         plan.args,
         all![
             contains(eq("--no-approve")),
+            contains(eq("--no-extensions")),
             contains(eq("--no-context-files"))
         ]
     );

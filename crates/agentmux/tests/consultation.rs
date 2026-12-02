@@ -785,16 +785,31 @@ fn an_agy_follow_up_cannot_move_to_another_account_home() -> Result<()> {
     let own = root.join("home").join(&login);
     std::fs::create_dir_all(own.parent().or_fail()?)?;
     std::fs::write(&own, "the user's login")?;
+    let request_home = root.join("request-home");
+    let wrong_login = request_home.join(&login);
+    std::fs::create_dir_all(wrong_login.parent().or_fail()?)?;
+    std::fs::write(&wrong_login, "another login")?;
     let configure = |home: &std::path::Path| {
         agentmux::testing::write_config_file(
             root.join("home/agentmux.toml"),
-            indoc::formatdoc! {"
+            indoc::formatdoc! {r#"
+                [launch]
+                request_env = ["HOME"]
+
                 [accounts.agy.guarded]
                 config_dir = {home:?}
-            "},
+            "#},
         )
     };
-    configure(&guarded)?;
+    #[cfg(unix)]
+    let profile = {
+        let link = root.join("profile");
+        std::os::unix::fs::symlink(&guarded, &link)?;
+        link
+    };
+    #[cfg(not(unix))]
+    let profile = guarded.clone();
+    configure(&profile)?;
     let agy = Delegate {
         model: ModelId::parse("gemini-3.8-flash-low").or_fail()?,
         effort: None,
@@ -804,7 +819,11 @@ fn an_agy_follow_up_cannot_move_to_another_account_home() -> Result<()> {
             sandbox: SandboxMode::ReadOnly,
         },
     };
-    let started = harness.store.start(&request(agy, "review this"))?;
+    let mut launch = request(agy, "review this");
+    launch
+        .env
+        .insert("HOME".to_owned(), request_home.display().to_string());
+    let started = harness.store.start(&launch)?;
     assert_that!(
         std::fs::read_to_string(guarded.join(&login))?,
         eq("the user's login")
@@ -812,6 +831,12 @@ fn an_agy_follow_up_cannot_move_to_another_account_home() -> Result<()> {
     harness.store.follow_up(&started.run_id, "Again?")?;
     assert_that!(harness.store.status(&started.run_id)?.resumable, eq(true));
 
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&profile)?;
+        std::os::unix::fs::symlink(&other, &profile)?;
+    }
+    #[cfg(not(unix))]
     configure(&other)?;
     let status = harness.store.status(&started.run_id)?;
     assert_that!(

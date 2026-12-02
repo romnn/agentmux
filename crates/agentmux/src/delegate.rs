@@ -257,7 +257,7 @@ fn describe_selection(selected_by: Option<&std::path::Path>) -> String {
 /// The machine file's own preferences cannot contradict its limits — that is refused when the
 /// file is read — so only an explicit choice can be refused; see
 /// [`crate::config::PermissionPolicy::hold_isolation`].
-fn resolve_isolation(
+pub(crate) fn resolve_isolation(
     explicit: Option<Isolation>,
     vendor: Vendor,
     account: &AccountChoice,
@@ -1173,13 +1173,14 @@ impl Delegate {
     /// filled in here, so a default edited later never changes a consultation already running.
     #[must_use]
     pub fn with_default_permissions(mut self, config: &Config) -> Self {
+        let isolation = self.resolved_isolation(config);
         self.permissions = match self.permissions {
             Permissions::Claude(permissions) => {
                 Permissions::Claude(config.claude.fill(&permissions))
             }
             Permissions::Codex(permissions) => Permissions::Codex(config.codex.fill(permissions)),
             Permissions::Pi { extensions } => Permissions::Pi {
-                extensions: Some(config.pi.fill(extensions)),
+                extensions: Some(config.pi.fill(extensions, isolation)),
             },
             permissions @ (Permissions::Agy { .. } | Permissions::Opencode) => permissions,
         };
@@ -1655,6 +1656,29 @@ impl Delegate {
         // past a limit the owner set, however it was reached; an automatic resume continues a
         // turn that was held here, in the environment built here.
         let delegate = self.held_to_limits(config)?;
+        let isolation = delegate.resolved_isolation(config);
+        let account_config_dir = match (&policy, self.vendor()) {
+            (Some(policy), vendor @ (Vendor::Agy | Vendor::Pi | Vendor::Opencode))
+                if isolation.inherits() || vendor == Vendor::Opencode =>
+            {
+                policy
+                    .account
+                    .config_dir
+                    .as_deref()
+                    .map(|dir| account_dir(vendor, policy.alias, dir, host_env))
+                    .transpose()?
+            }
+            _ => None,
+        };
+        // A dedicated agy home carries the machine login, even when requests may override HOME.
+        let login_home =
+            (self.vendor() == Vendor::Agy && account_config_dir.is_some()).then(|| {
+                ["HOME", "USERPROFILE"].map(|name| {
+                    let name = crate::config::canonical_env_name(name);
+                    let value = env.get(&name).cloned();
+                    (name, value)
+                })
+            });
 
         let allowed: Vec<&str> = config
             .launch
@@ -1668,6 +1692,15 @@ impl Delegate {
             .map(String::as_str)
             .collect();
         apply_request_env(&mut env, extra_env, &allowed, billing)?;
+        if let Some(login_home) = login_home {
+            for (name, value) in login_home {
+                if let Some(value) = value {
+                    env.insert(name, value);
+                } else {
+                    env.remove(&name);
+                }
+            }
+        }
         // Under the driver's own name, which only the provider opencode is handed reads, and never
         // the configured one, which opencode's bundled catalog may bind to another provider: that
         // one is removed, since `[launch]` may forward it under a name no scrub knows.
@@ -1697,20 +1730,11 @@ impl Delegate {
             env.remove(name);
             env.insert(opencode::driver::KEY_ENV.to_owned(), key.clone());
         }
-        let account_config_dir = match (&policy, self.vendor()) {
-            (Some(policy), vendor @ (Vendor::Agy | Vendor::Pi | Vendor::Opencode)) => policy
-                .account
-                .config_dir
-                .as_deref()
-                .map(|dir| account_dir(vendor, policy.alias, dir, host_env))
-                .transpose()?,
-            _ => None,
-        };
         Ok(Admitted {
-            isolation: delegate.resolved_isolation(config),
             delegate,
             env,
             billing,
+            isolation,
             account_config_dir,
         })
     }
@@ -2279,6 +2303,17 @@ fn account_dir(
     let home = crate::config::home_dir(host_env);
     let resolved = crate::config::expand_tilde(dir, home.as_deref());
     if resolved.is_absolute() && resolved.is_dir() {
+        if vendor == Vendor::Agy {
+            return resolved
+                .canonicalize()
+                .map(crate::run::plain)
+                .map_err(|error| {
+                    DelegateError::Environment(format!(
+                        "cannot resolve agy's account directory {}: {error}",
+                        resolved.display()
+                    ))
+                });
+        }
         Ok(resolved)
     } else {
         Err(DelegateError::AccountDirMissing {

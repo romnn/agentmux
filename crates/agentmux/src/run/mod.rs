@@ -136,6 +136,7 @@ pub use label::{RunLabel, RunLabelError};
 pub use quota::QuotaReport;
 pub use records::{LaunchMode, Meta, SettledTurn};
 pub use retention::Retention;
+pub(crate) use spawn::plain;
 pub use spawn::{StartRequest, TURN_END_NOTICE};
 pub use status::{
     HookReopening, InvalidSince, ListFilter, RunStatus, RunSummary, TranscriptPage,

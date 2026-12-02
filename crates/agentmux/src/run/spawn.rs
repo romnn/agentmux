@@ -828,6 +828,30 @@ impl RunStore {
         Ok(directory)
     }
 
+    /// Check the agy session before any login is written to its home.
+    fn check_agy_resume(
+        &self,
+        meta: &Meta,
+        next: &NextTurn<'_>,
+        admitted: &Admitted,
+    ) -> Result<Option<PathBuf>, RunError> {
+        let Some(session) = next
+            .resume
+            .filter(|_| admitted.delegate.vendor() == Vendor::Agy)
+        else {
+            return Ok(None);
+        };
+        let directory = self.agy_follow_up_dir(
+            meta,
+            next.index.checked_sub(1),
+            &admitted.env,
+            admitted.isolation,
+            admitted.account_config_dir.as_deref(),
+        )?;
+        Self::refuse_unheld_session(meta, directory.as_deref(), session)?;
+        Ok(directory)
+    }
+
     /// Refuse a `delegate` that may write its working directory `cwd` when a directory it may
     /// write holds agentmux's machine file, where one would be read, or its state directory.
     ///
@@ -1108,23 +1132,16 @@ impl RunStore {
             Resolution::Configured(_) => None,
             Resolution::Inherited(inherited) => Some(inherited.attempt),
         };
+        let admitted = resolution.resolve(delegate, meta, &self.host_env)?;
+        let agy_dir = self.check_agy_resume(meta, next, &admitted)?;
         let Admitted {
             delegate: admitted,
             env,
             billing,
             isolation,
             account_config_dir,
-        } = resolution.resolve(delegate, meta, &self.host_env)?;
+        } = admitted;
 
-        if resume.is_some() && admitted.vendor() == Vendor::Agy {
-            self.agy_follow_up_dir(
-                meta,
-                index.checked_sub(1),
-                &env,
-                isolation,
-                account_config_dir.as_deref(),
-            )?;
-        }
         let mut invocation = admitted.native(
             &plan,
             isolation,
@@ -1138,10 +1155,13 @@ impl RunStore {
         // as its ancestor, and the platform default can differ between the two environments.
         invocation.set_state_dir_env(Self::STATE_DIR_ENV, &self.root);
         // Asked of the environment the child gets, before anything is spawned.
-        let config_dir = child_config_dir(admitted.vendor(), invocation.env(), &meta.cwd);
+        let config_dir =
+            agy_dir.or_else(|| child_config_dir(admitted.vendor(), invocation.env(), &meta.cwd));
         // A resume of a session the vendor no longer holds is refused before it is paid for; the
         // caller gives the claimed turn back.
-        if let Some(session) = resume {
+        if let Some(session) = resume
+            && admitted.vendor() != Vendor::Agy
+        {
             Self::refuse_unheld_session(meta, config_dir.as_deref(), session)?;
         }
         // Asked of the delegate's own CLI before its vendor can put a driver in its place.
@@ -1536,7 +1556,7 @@ fn locations(path: &Path) -> Vec<PathBuf> {
 ///
 /// Kept when a component ends in `.` or a space, which the ordinary spelling would drop and so
 /// name another directory.
-pub(super) fn plain(path: PathBuf) -> PathBuf {
+pub(crate) fn plain(path: PathBuf) -> PathBuf {
     if cfg!(windows)
         && let Some(disk) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\"))
         && disk.get(1..2) == Some(":")

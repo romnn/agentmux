@@ -25,11 +25,11 @@ use serde::{Deserialize, Serialize};
 use strum::VariantArray as _;
 
 use crate::delegate::SandboxMode;
-use crate::delegate::{Isolation, Vendor};
+use crate::delegate::{AccountChoice, Isolation, Vendor, resolve_isolation};
 use crate::vendor::claude::{ClaudePermissionMode, ClaudePermissions, ClaudeTool};
 use crate::vendor::codex::CodexPermissions;
 
-use super::{Account, AccountAlias, ConfigError};
+use super::{Config, ConfigError};
 
 /// The most a Codex or agy delegate may write when the machine file sets no `max_sandbox` for its
 /// vendor.
@@ -366,12 +366,12 @@ impl PiPolicy {
     }
 
     /// Whether a consultation that asked for `requested` loads extensions: the request, else the
-    /// default, else whatever the limits allow.
+    /// default, else whether the launch loads settings and the limits allow extensions.
     #[must_use]
-    pub fn fill(&self, requested: Option<bool>) -> bool {
+    pub fn fill(&self, requested: Option<bool>, isolation: Isolation) -> bool {
         requested
             .or(self.defaults.enable_extensions)
-            .unwrap_or_else(|| self.allows_extensions())
+            .unwrap_or_else(|| isolation.inherits() && self.allows_extensions())
     }
 
     /// Whether the limits let a delegate run with `extensions`.
@@ -396,10 +396,10 @@ impl PiPolicy {
     /// One line naming the effective default and the limit, for a listing of what this machine
     /// allows.
     #[must_use]
-    pub fn describe(&self) -> String {
+    pub fn describe(&self, isolation: Isolation) -> String {
         format!(
             "enable_extensions={} allow_extensions={}",
-            self.fill(None),
+            self.fill(None, isolation),
             self.allows_extensions()
         )
     }
@@ -730,24 +730,17 @@ fn describe_choice(choice: Option<bool>) -> String {
 /// Checked as a launch would check them: the vendor's defaults filled in as a consultation that
 /// names nothing gets them, then held to the limits; and every account of the vendor that asks
 /// to inherit settings, against `allow_user_config`.
-pub(super) fn validate(
-    path: &Path,
-    vendor: Vendor,
-    policy: PermissionPolicy<'_>,
-    codex: &CodexPolicy,
-    claude: &ClaudePolicy,
-    pi: &PiPolicy,
-    accounts: &std::collections::BTreeMap<AccountAlias, Account>,
-) -> Result<(), ConfigError> {
+pub(super) fn validate(path: &Path, vendor: Vendor, config: &Config) -> Result<(), ConfigError> {
     let refused = |setting: String, refusal: PermissionRefusal| ConfigError::DefaultBeyondLimit {
         path: path.to_path_buf(),
         setting,
         refusal: refusal.to_string(),
     };
+    let policy = config.permissions(vendor);
     policy
         .hold_isolation(policy.default_isolation())
         .map_err(|refusal| refused(format!("{vendor}.defaults.ignore_user_config"), refusal))?;
-    for (alias, account) in accounts {
+    for (alias, account) in config.accounts(vendor) {
         if account.inherit_settings == Some(true) {
             policy
                 .hold_isolation(Isolation::Inherit)
@@ -759,13 +752,21 @@ pub(super) fn validate(
                 })?;
         }
     }
+    let isolation = resolve_isolation(None, vendor, &AccountChoice::Default, config);
+    policy
+        .hold_isolation(isolation)
+        .map_err(|refusal| refused(format!("{vendor}'s default account"), refusal))?;
     let defaults = || format!("{vendor}.defaults, or agentmux's own where it sets nothing,");
     match vendor {
-        Vendor::Codex => codex
-            .hold(codex.fill(CodexPermissions::default()), Some(path))
+        Vendor::Codex => config
+            .codex
+            .hold(config.codex.fill(CodexPermissions::default()), Some(path))
             .map(drop),
-        Vendor::Claude => claude.hold(&claude.fill(&ClaudePermissions::default()), Some(path)),
-        Vendor::Pi => pi.hold(pi.fill(None), Some(path)),
+        Vendor::Claude => config.claude.hold(
+            &config.claude.fill(&ClaudePermissions::default()),
+            Some(path),
+        ),
+        Vendor::Pi => config.pi.hold(config.pi.fill(None, isolation), Some(path)),
         // Nothing in the file can change what an agy delegate may do.
         Vendor::Agy | Vendor::Opencode => Ok(()),
     }

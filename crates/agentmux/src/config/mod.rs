@@ -40,7 +40,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray as _;
 
-use crate::delegate::{AccountAlias, Effort, ModelId, Vendor};
+use crate::delegate::{AccountAlias, AccountChoice, Effort, ModelId, Vendor, resolve_isolation};
 use trust::refuse_if_untrusted;
 
 mod model_rules;
@@ -1076,15 +1076,7 @@ impl Config {
     fn read_as_machine(path: &Path) -> Result<Self, ConfigError> {
         let config = Self::read(path)?;
         for &vendor in Vendor::VARIANTS {
-            permissions::validate(
-                path,
-                vendor,
-                config.permissions(vendor),
-                &config.codex,
-                &config.claude,
-                &config.pi,
-                config.accounts(vendor),
-            )?;
+            permissions::validate(path, vendor, &config)?;
         }
         Ok(config)
     }
@@ -1343,6 +1335,7 @@ impl Config {
     /// not be refused.
     #[must_use]
     pub fn describe_permissions(&self, vendor: Vendor) -> String {
+        let policy = self.permissions(vendor);
         let vendor_rules = match vendor {
             Vendor::Claude => self.claude.describe(),
             Vendor::Codex => self.codex.describe(),
@@ -1350,10 +1343,18 @@ impl Config {
                 "sandbox=read_only max_sandbox={}",
                 self.agy.max_sandbox().config_name()
             ),
-            Vendor::Pi => format!("tools=read,grep,find,ls {}", self.pi.describe()),
+            Vendor::Pi => format!(
+                "tools=read,grep,find,ls {}",
+                self.pi.describe(resolve_isolation(
+                    None,
+                    vendor,
+                    &AccountChoice::Default,
+                    self
+                ))
+            ),
             Vendor::Opencode => "tools=read,grep,glob".to_owned(),
         };
-        let isolation = self.permissions(vendor).describe();
+        let isolation = policy.describe();
         format!("{isolation} {vendor_rules}")
     }
 
