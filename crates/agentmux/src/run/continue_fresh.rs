@@ -149,8 +149,8 @@ fn brief(
         earlier ones as you need them.
 
         The working directory, {cwd}, may hold uncommitted work from that consultation. Look at it \
-        first, with `git status` and `git diff` in a git checkout, and build on that work rather \
-        than starting over.
+        first, with `git status` and `git diff` in a git checkout if you can run commands, and \
+        build on that work rather than starting over.
 
         ## What to do now
 

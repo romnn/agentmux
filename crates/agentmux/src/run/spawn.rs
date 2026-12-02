@@ -1111,6 +1111,7 @@ impl RunStore {
                 turn,
                 run_dir: &self.run_dir(&meta.run_id),
                 cwd: &meta.cwd,
+                read_dirs: &read_dirs,
                 resume,
                 isolation,
                 cli_version: cli_version.as_deref(),

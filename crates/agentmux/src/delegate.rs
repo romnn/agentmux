@@ -1279,9 +1279,10 @@ pub struct TurnPlan<'a> {
     pub billing: Option<Billing>,
     /// Directories outside the working directory the delegate must be able to read.
     ///
-    /// Claude and agy read only their working directory unless granted more, so each is passed
-    /// as `--add-dir`, or as a read rule for an agy delegate that may write; Codex's sandboxes
-    /// read everywhere and need nothing.
+    /// Claude, agy and opencode read only their working directory unless granted more, so each is
+    /// passed as `--add-dir`, as a read rule for an agy delegate that may write, or as an
+    /// `external_directory` rule of the opencode session; Codex's sandboxes and pi read everywhere
+    /// and need nothing.
     pub read_dirs: &'a [PathBuf],
     /// The directory the delegate runs in, which an agy delegate that may write is allowed to
     /// write.
@@ -1800,6 +1801,8 @@ pub(crate) struct LaunchRequest<'a> {
     pub(crate) run_dir: &'a Path,
     /// The directory the delegate reads the project from.
     pub(crate) cwd: &'a Path,
+    /// Directories outside `cwd` the delegate must be able to read, as [`TurnPlan::read_dirs`].
+    pub(crate) read_dirs: &'a [PathBuf],
     /// The delegate's own session the turn continues, for a follow-up.
     pub(crate) resume: Option<&'a SessionRef>,
     /// The isolation the turn runs under.
