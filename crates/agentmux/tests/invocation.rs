@@ -562,7 +562,10 @@ fn an_account_directory_that_is_missing_is_refused_before_launch() -> Result<()>
     .invocation(&plan, &host_session_env(), &config)
     .expect_err("the directory does not exist");
 
-    assert_that!(error.to_string(), contains_substring("is no existing absolute directory"));
+    assert_that!(
+        error.to_string(),
+        contains_substring("is no existing absolute directory")
+    );
     assert_that!(
         error.to_string(),
         contains_substring(missing.to_string_lossy().as_ref())

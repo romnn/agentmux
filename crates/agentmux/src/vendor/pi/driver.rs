@@ -251,6 +251,7 @@ pub fn drive_with(
         run_started: false,
         question_echoed: false,
         settled: None,
+        unavailable: None,
         in_flight: None,
         queued: VecDeque::new(),
         steering_len: 0,
@@ -359,6 +360,8 @@ struct TurnDriver<'a> {
     question_echoed: bool,
     /// How pi settled the turn, once it did.
     settled: Option<Settled>,
+    /// Why pi cannot run the turn's model, which the capture ends in, after the session.
+    unavailable: Option<String>,
     in_flight: Option<InFlight>,
     /// Steers pi queued and has not taken yet, oldest first.
     queued: VecDeque<Queued>,
@@ -368,6 +371,13 @@ struct TurnDriver<'a> {
 
 impl TurnDriver<'_> {
     /// Append one line to the capture, flushed at once so a `tail` sees it.
+    /// Fail the setup on a model pi does not offer, which the capture says as it closes, so the
+    /// turn reads it as a model that is unavailable whatever else the driver's stderr says.
+    fn unavailable(&mut self, detail: String) -> SetupExit {
+        self.unavailable = Some(detail.clone());
+        SetupExit::Failed(detail)
+    }
+
     fn record(&mut self, line: &str) -> Result<(), String> {
         writeln!(self.capture_writer, "{line}")
             .and_then(|()| self.capture_writer.flush())
@@ -650,12 +660,18 @@ impl TurnDriver<'_> {
             .iter()
             .filter(|model| named(model) == wanted)
             .collect();
+        let offered = || models.iter().map(named).collect::<Vec<_>>().join(", ");
         let [model] = matching.as_slice() else {
-            let offered: Vec<String> = models.iter().map(named).collect();
+            if matching.is_empty() {
+                return Err(self.unavailable(format!(
+                    "the model `{wanted}` is not found among the models pi offers, which are: {}",
+                    offered()
+                )));
+            }
             return Err(SetupExit::Failed(format!(
                 "`{wanted}` names {} of the models pi offers, which are: {}",
                 matching.len(),
-                offered.join(", ")
+                offered()
             )));
         };
         self.call(json!({
@@ -775,6 +791,10 @@ impl TurnDriver<'_> {
         if let Some(Settled::Naturally(line)) = &self.settled {
             let line = line.clone();
             self.record(&line)?;
+        }
+        if let Some(detail) = self.unavailable.take() {
+            let line = json!({"type": "agentmux.model.unavailable", "detail": detail});
+            self.record(&line.to_string())?;
         }
         Ok(())
     }

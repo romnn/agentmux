@@ -30,7 +30,9 @@ use serde_json::Value;
 
 use crate::delegate::SessionRef;
 use crate::stream::{Fold, MALFORMED_LINE, TurnInput, classify_reported, complete_lines};
-use crate::transcript::{FailureKind, Message, Outcome, Role, SpendReport, Turn, Usage};
+use crate::transcript::{
+    FailureKind, Message, Outcome, Role, SpendReport, Turn, UnrecognisedEvents, Usage,
+};
 
 /// One line of the capture, by its `type`.
 ///
@@ -51,6 +53,10 @@ enum Event {
     /// The driver's: the terminal event before it ended the turn.
     #[serde(rename = "agentmux.turn.ended")]
     TurnEnded {},
+    /// The driver's: opencode does not offer the model or its variant, which ended the turn before
+    /// it began.
+    #[serde(rename = "agentmux.model.unavailable")]
+    ModelUnavailable { detail: String },
     #[serde(rename = "session.execution.succeeded")]
     Succeeded {},
     #[serde(rename = "session.execution.failed")]
@@ -239,13 +245,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
     let mut ending: Option<Outcome> = None;
 
     for line in complete_lines(events) {
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            turn.unrecognised.record(MALFORMED_LINE);
-            continue;
-        };
-        let Ok(event) = Event::deserialize(&value) else {
-            turn.unrecognised
-                .record(drift_label(&value, "<unparsable>"));
+        let Some((value, event)) = parsed(line, &mut turn.unrecognised) else {
             continue;
         };
         if let Some(outcome) = outcome_of(&event, &usage.unwrap_or_default()) {
@@ -266,6 +266,14 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                     turn.outcome = outcome;
                 }
                 // Nothing may follow the end, so the rendered transcript only grows at its end.
+                break;
+            }
+            Event::ModelUnavailable { detail } => {
+                input = TurnInput::Closed;
+                turn.outcome = Outcome::Failed {
+                    kind: FailureKind::ModelUnavailable,
+                    detail,
+                };
                 break;
             }
             Event::StepStarted { data } => {
@@ -345,6 +353,20 @@ fn outcome_of(event: &Event, usage: &Usage) -> Option<Outcome> {
         },
         _ => return None,
     })
+}
+
+/// The event `line` carries, with the JSON it was read from; a line that is no event is recorded
+/// in `unrecognised` instead.
+fn parsed(line: &str, unrecognised: &mut UnrecognisedEvents) -> Option<(Value, Event)> {
+    let Ok(value) = serde_json::from_str::<Value>(line) else {
+        unrecognised.record(MALFORMED_LINE);
+        return None;
+    };
+    let Ok(event) = Event::deserialize(&value) else {
+        unrecognised.record(drift_label(&value, "<unparsable>"));
+        return None;
+    };
+    Some((value, event))
 }
 
 /// What the drift count calls a line: its `type`, with `suffix`.

@@ -24,7 +24,7 @@ use agentmux::driver::{DriverOutcome, DriverTimeouts};
 use agentmux::run::{Retention, RunId, RunStore, StartRequest};
 use agentmux::stream::{self, TurnInput};
 use agentmux::testing::ScriptedLauncher;
-use agentmux::transcript::Outcome;
+use agentmux::transcript::{FailureKind, Outcome};
 use agentmux::vendor::opencode::driver::{KEY_ENV, OpencodePlan, OpencodeSession, drive_with};
 use googletest::prelude::*;
 use serde_json::{Value, json};
@@ -667,7 +667,8 @@ fn a_lost_event_stream_fails_the_turn_and_keeps_its_session() -> Result<()> {
 }
 
 /// The model must be one opencode lists, and an effort one of its variants or `default`; either
-/// mistake fails naming what opencode offers, before any session is made.
+/// mistake fails naming what opencode offers, before any session is made, and the turn settles
+/// as a model that is unavailable, as the capture records it.
 #[gtest]
 fn a_model_or_variant_opencode_lacks_fails_the_setup() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
@@ -676,21 +677,39 @@ fn a_model_or_variant_opencode_lacks_fails_the_setup() -> Result<()> {
     let mut unknown_variant = plan(dir.path())?;
     unknown_variant.effort = Some(Effort::parse("xhigh").or_fail()?);
 
-    let driven = run(&unknown_model, set_up_then(|_, _| (404, Value::Null)))?;
-    expect_that!(
-        driven.outcome,
-        matches_pattern!(DriverOutcome::Failed(contains_substring(
-            "does not offer `ollama/nope`; it offers: ollama/qwen"
-        )))
-    );
-    let driven = run(&unknown_variant, set_up_then(|_, _| (404, Value::Null)))?;
-    expect_that!(
-        driven.outcome,
-        matches_pattern!(DriverOutcome::Failed(contains_substring(
-            "no variant `xhigh`; it has `default`, `high`"
-        )))
-    );
-    expect_that!(driven.calls(), not(contains(eq("POST /api/session"))));
+    for (plan, said) in [
+        (
+            unknown_model,
+            "`ollama/nope` is not found among those opencode offers: ollama/qwen",
+        ),
+        (
+            unknown_variant,
+            "`xhigh` is not supported by the model `ollama/qwen`, which has `default`, `high`",
+        ),
+    ] {
+        let driven = run(&plan, set_up_then(|_, _| (404, Value::Null)))?;
+        let DriverOutcome::Failed(reason) = &driven.outcome else {
+            return fail!("the setup did not fail: {:?}", driven.outcome);
+        };
+        expect_that!(reason, contains_substring(said));
+        expect_that!(driven.calls(), not(contains(eq("POST /api/session"))));
+
+        // The capture says why, whatever the end of the driver's stderr still shows: a large
+        // catalog pushes the reason's first words out of the tail the store keeps.
+        let catalog = ", ollama/other".repeat(400);
+        let (store, id, _dir) = running_in_a_store(agentmux::testing::Script::exited(
+            &driven.capture,
+            format!("agentmux: {reason}{catalog}\n"),
+            1,
+        ))?;
+        expect_that!(
+            store.status(&id)?.outcome,
+            matches_pattern!(Outcome::Failed {
+                kind: eq(&FailureKind::ModelUnavailable),
+                detail: anything()
+            })
+        );
+    }
     Ok(())
 }
 

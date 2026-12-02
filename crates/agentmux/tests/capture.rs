@@ -1837,6 +1837,24 @@ fn a_running_opencode_turn_takes_input_and_hands_on_its_streaming_answer() -> Re
     Ok(())
 }
 
+/// A model or variant the driver found pi or opencode do not offer fails the turn as unavailable,
+/// with the driver's words.
+#[gtest]
+fn a_model_the_driver_found_unavailable_fails_the_turn_as_such() {
+    let stream = "{\"type\":\"agentmux.model.unavailable\",\"detail\":\"no such model\"}\n";
+    for vendor in [Vendor::Pi, Vendor::Opencode] {
+        let Fold { turn, .. } = stream::fold(vendor, 0, "q", stream);
+        expect_that!(
+            turn.outcome,
+            eq(&Outcome::Failed {
+                kind: FailureKind::ModelUnavailable,
+                detail: "no such model".to_owned(),
+            }),
+            "{vendor:?}"
+        );
+    }
+}
+
 /// A failed opencode turn fails with opencode's message, after its retries and a failed tool call,
 /// which stay in the turn as notes, and its spend counts a failed step and a compaction too; an
 /// interruption the turn ended with fails it with its reason.
