@@ -241,7 +241,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
             Event::Session { id } => session = SessionRef::parse(&id).ok().or(session),
             Event::Steer { text } => {
                 unclaimed = false;
-                turn.messages.push(Message::steer(text));
+                turn.record_steer(text);
             }
             Event::Warning { message } => turn.messages.push(Message::synthetic(message)),
             Event::AgentStart {} if input == TurnInput::Pending => input = TurnInput::Open,
@@ -349,7 +349,15 @@ fn fold_dialog(
     if method == "confirm" {
         options.extend(["Yes".to_owned(), "No".to_owned()]);
     }
-    turn.record_questions(vec![QuestionPrompt { title, options }], None, None);
+    turn.record_questions(
+        vec![QuestionPrompt {
+            title,
+            options,
+            multiple: false,
+        }],
+        None,
+        None,
+    );
     turn.messages.push(Message::synthetic(format!(
         "a pi extension opened a `{method}` dialog. Pi dialogs are declined."
     )));

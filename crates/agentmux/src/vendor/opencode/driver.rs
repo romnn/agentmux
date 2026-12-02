@@ -78,7 +78,14 @@ const REDACTED: &str = "[redacted]";
 
 /// The fields of an event the driver routes it by, which it cannot redact without changing where
 /// the event goes.
-const ROUTING: [&str; 4] = ["/type", "/data/sessionID", "/data/inboxID", "/data/id"];
+const ROUTING: [&str; 6] = [
+    "/type",
+    "/data/sessionID",
+    "/data/inboxID",
+    "/data/id",
+    "/data/form/sessionID",
+    "/data/form/id",
+];
 
 /// Everything the driver needs to run one opencode turn, written into the turn directory before
 /// the launch.
@@ -487,6 +494,14 @@ struct IssuedSteer {
     claim: ClaimedSteer,
 }
 
+enum OpenForm {
+    Waiting {
+        form: QuestionForm,
+        expires: Instant,
+    },
+    Sent(ClaimedSteer),
+}
+
 struct TurnDriver<'a> {
     plan: &'a OpencodePlan,
     capture_writer: &'a mut dyn Write,
@@ -516,7 +531,7 @@ struct TurnDriver<'a> {
     /// Whether the session's terminal event arrived.
     ended: bool,
     steers: Vec<IssuedSteer>,
-    forms: BTreeMap<String, (QuestionForm, Instant)>,
+    forms: BTreeMap<String, OpenForm>,
 }
 
 impl TurnDriver<'_> {
@@ -941,7 +956,7 @@ impl TurnDriver<'_> {
             {
                 match &claim.request {
                     SteerRequest::Message { .. } => self.steer(claim),
-                    SteerRequest::Answer { .. } => self.answer_form(&claim),
+                    SteerRequest::Answer { .. } => self.answer_form(claim),
                 }
             }
         }
@@ -999,7 +1014,7 @@ impl TurnDriver<'_> {
             "form.created" => self.open_form(&event)?,
             "form.replied" | "form.cancelled" => {
                 if let Some(id) = event.pointer("/data/id").and_then(Value::as_str) {
-                    self.forms.remove(id);
+                    self.confirm_form(id, kind == "form.replied");
                 }
             }
             // With every tool allowed or denied by a rule, only a plugin can ask.
@@ -1047,7 +1062,10 @@ impl TurnDriver<'_> {
         if let Some(form) = QuestionForm::from_event(event) {
             self.forms
                 .entry(form.id.clone())
-                .or_insert_with(|| (form, Instant::now() + QUESTION_REPLY_TIMEOUT));
+                .or_insert_with(|| OpenForm::Waiting {
+                    form,
+                    expires: Instant::now() + QUESTION_REPLY_TIMEOUT,
+                });
         } else if let Some(id) = form_id(event) {
             self.decline_form(id)?;
         } else {
@@ -1061,48 +1079,51 @@ impl TurnDriver<'_> {
     fn decline_form(&mut self, id: &str) -> Result<u16, Stop> {
         let path = self.form_path(id);
         let Reply { status, .. } = self.request("DELETE", &path, None)?;
-        if status != 204 && status != 404 {
+        if !matches!(status, 204 | 404 | 409) {
             return Err(Stop::Failed(format!(
                 "opencode could not decline form `{id}` ({status})"
             )));
         }
-        self.forms.remove(id);
         Ok(status)
     }
 
     fn expire_forms(&mut self) -> Result<(), Stop> {
-        while let Some(id) = self
-            .forms
-            .iter()
-            .find_map(|(id, (_, deadline))| (Instant::now() >= *deadline).then(|| id.clone()))
-        {
+        while let Some(id) = self.forms.iter().find_map(|(id, form)| match form {
+            OpenForm::Waiting { expires, .. } if Instant::now() >= *expires => Some(id.clone()),
+            OpenForm::Waiting { .. } | OpenForm::Sent(_) => None,
+        }) {
             self.decline_form(&id)?;
+            self.forms.remove(&id);
         }
         Ok(())
     }
 
-    fn answer_form(&mut self, claim: &ClaimedSteer) {
-        let reply = self.send_form_answer(claim);
-        self.write_steer_reply(claim, &reply);
+    fn answer_form(&mut self, claim: ClaimedSteer) {
+        match self.send_form_answer(&claim) {
+            Ok(id) => {
+                self.forms.insert(id, OpenForm::Sent(claim));
+            }
+            Err(reply) => self.write_steer_reply(&claim, &reply),
+        }
     }
 
-    fn send_form_answer(&mut self, claim: &ClaimedSteer) -> SteerReply {
+    fn send_form_answer(&mut self, claim: &ClaimedSteer) -> Result<String, SteerReply> {
         let reject = |reason: &str| SteerReply::Rejected {
             reason: reason.to_owned(),
         };
         let SteerRequest::Answer { reply } = &claim.request else {
-            return reject("no question reply was supplied");
+            return Err(reject("no question reply was supplied"));
         };
-        let Some(id) = reply.request_id() else {
-            return reject("the reply target is missing");
-        };
-        let Some((form, _)) = self.forms.get(id) else {
-            return reject("that question is no longer waiting");
+        let id = reply
+            .request_id()
+            .ok_or_else(|| reject("the reply target is missing"))?;
+        let Some(OpenForm::Waiting { form, .. }) = self.forms.get(id) else {
+            return Err(reject("that question is no longer waiting"));
         };
         let sent = if let Some(values) = &reply.answers {
-            let Some(answer) = form.answer(values) else {
-                return reject("supply one answer of the requested type per question");
-            };
+            let answer = form
+                .answer(values)
+                .ok_or_else(|| reject("supply one answer of the requested type per question"))?;
             let path = format!("{}/reply", self.form_path(id));
             self.request("POST", &path, Some(&json!({"answer": answer})))
                 .map(|response| response.status)
@@ -1110,19 +1131,37 @@ impl TurnDriver<'_> {
             self.decline_form(id)
         };
         match sent {
-            Ok(204) => {
+            Ok(204) => Ok(id.to_owned()),
+            Ok(404 | 409) => {
                 self.forms.remove(id);
-                SteerReply::Accepted
+                Err(reject("that question is no longer waiting"))
             }
-            Ok(404) => {
-                self.forms.remove(id);
-                reject("that question is no longer waiting")
-            }
-            Ok(status) => reject(&format!("opencode refused the form reply ({status})")),
-            Err(_) => SteerReply::Unconfirmed {
+            Ok(status) => Err(reject(&format!(
+                "opencode refused the form reply ({status})"
+            ))),
+            Err(_) => Err(SteerReply::Unconfirmed {
                 reason: "opencode did not confirm the form reply".to_owned(),
-            },
+            }),
         }
+    }
+
+    /// The capture already holds the outcome, so a successful reply cannot point to an open form.
+    fn confirm_form(&mut self, id: &str, answered: bool) {
+        let Some(OpenForm::Sent(claim)) = self.forms.remove(id) else {
+            return;
+        };
+        let expected_answer = matches!(
+            &claim.request,
+            SteerRequest::Answer { reply } if reply.answers.is_some()
+        );
+        let reply = if answered == expected_answer {
+            SteerReply::Accepted
+        } else {
+            SteerReply::Rejected {
+                reason: "opencode closed the form with a different outcome".to_owned(),
+            }
+        };
+        self.write_steer_reply(&claim, &reply);
     }
 
     /// Record a steer opencode took, then tell its sender.
@@ -1179,6 +1218,14 @@ impl TurnDriver<'_> {
         };
         for IssuedSteer { claim, .. } in std::mem::take(&mut self.steers) {
             self.write_steer_reply(&claim, &sent_reply);
+        }
+        let form_reply = SteerReply::Unconfirmed {
+            reason: "the turn ended before its form resolution reached the capture".to_owned(),
+        };
+        for form in std::mem::take(&mut self.forms).into_values() {
+            if let OpenForm::Sent(claim) = form {
+                self.write_steer_reply(&claim, &form_reply);
+            }
         }
         for claim in self.mailbox.claim_all() {
             self.write_steer_reply(

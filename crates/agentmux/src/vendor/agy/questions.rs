@@ -88,6 +88,7 @@ pub(crate) fn read(config_dir: &Path, session: &SessionRef, events: &str) -> Vec
                         .map(|prompt| QuestionPrompt {
                             title: prompt.question,
                             options: prompt.options,
+                            multiple: false,
                         })
                         .collect(),
                 })
@@ -98,6 +99,6 @@ pub(crate) fn read(config_dir: &Path, session: &SessionRef, events: &str) -> Vec
 
 pub(crate) fn record(turn: &mut Turn, questions: Vec<QuestionBatch>) {
     for batch in questions {
-        turn.record_questions(batch.prompts, batch.asked_at, None);
+        turn.record_settlement_questions(batch.prompts, batch.asked_at);
     }
 }

@@ -262,7 +262,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                     input = TurnInput::Open;
                 }
             }
-            Event::Steer { text } => turn.messages.push(Message::steer(text)),
+            Event::Steer { text } => turn.record_steer(text),
             Event::TurnEnded {} => {
                 input = TurnInput::Closed;
                 if let Some(outcome) = ending.take() {

@@ -30,7 +30,9 @@ use uuid::Uuid;
 use crate::driver::QUESTION_REPLY_TIMEOUT;
 use crate::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply, SteerRequest};
 use crate::vendor::claude::fold::InputBoundary;
-use crate::vendor::claude::questions::{Question, control_reply, decline, tool_results};
+use crate::vendor::claude::questions::{
+    ControlLifetime, Question, control_reply, decline, tool_results,
+};
 
 use super::RunStore;
 use super::id::RunId;
@@ -44,6 +46,10 @@ pub(super) const CANCELLING: &str = "the turn is being cancelled";
 
 /// Why a request still waiting when Claude has exited is rejected.
 pub(super) const EXITED: &str = "Claude has exited";
+
+const CONTROL_WRITE_GRACE: Duration = Duration::from_secs(5);
+// The same between-turn ceiling as the Claude Agent SDK.
+const SESSION_IDLE_GRACE: Duration = Duration::from_mins(10);
 
 /// The input of one Claude turn, while its supervisor watches the turn.
 pub(super) struct ClaudeInput {
@@ -61,13 +67,18 @@ pub(super) struct ClaudeInput {
     questions: BTreeMap<String, (Question, Instant)>,
     replies: BTreeMap<String, ClaimedSteer>,
     last_result: Option<Instant>,
+    lifetime: ControlLifetime,
+    control_failed: bool,
 }
 
 /// What a line handed to the writer is.
 enum Writing {
     Question,
     Steer(ClaimedSteer),
-    Control(Option<String>),
+    Control {
+        tool: Option<String>,
+        deadline: Instant,
+    },
 }
 
 impl ClaudeInput {
@@ -100,52 +111,73 @@ impl ClaudeInput {
             questions: BTreeMap::new(),
             replies: BTreeMap::new(),
             last_result: None,
+            lifetime: ControlLifetime::default(),
+            control_failed: false,
         };
         input.hand_over(input_line(question_id, question, None), Writing::Question);
         input
     }
 
-    /// One step of serving the input, as the module says.
-    ///
-    /// A failure is logged rather than returned: the supervisor's work is settling the turn,
-    /// and the input failing must not stop it.
-    pub(super) fn step(&mut self, store: &RunStore, run_id: &RunId) {
+    /// One step of serving the input. A native request whose response cannot reach Claude
+    /// leaves it waiting on the pipe, so the supervisor must stop the turn.
+    pub(super) fn step(&mut self, store: &RunStore, run_id: &RunId) -> Result<(), &'static str> {
         self.collect_written();
+        if self.control_failed {
+            return Err("Claude's question response could not be written");
+        }
         if self.lines.is_none() {
-            return;
+            return Ok(());
         }
         if let Err(err) = self.read_capture() {
             tracing::warn!(?err, "cannot read the turn's capture");
         }
-        if self.writing.is_some() {
-            return;
-        }
-        if let Some(response) = self.controls.pop_front() {
-            self.hand_over(encode(&response), Writing::Control(None));
-            return;
-        }
-        if let Some(id) = self
+        let now = Instant::now();
+        let expired = self
             .questions
             .iter()
-            .find_map(|(id, (_, deadline))| (Instant::now() >= *deadline).then(|| id.clone()))
-        {
+            .find_map(|(id, (_, deadline))| (now >= *deadline).then(|| id.clone()));
+        if self.writing.is_some() {
+            if expired.is_some()
+                || matches!(self.writing, Some(Writing::Control { deadline, .. }) if now >= deadline)
+            {
+                return Err("Claude stopped reading replies to its questions");
+            }
+            return Ok(());
+        }
+        if let Some(response) = self.controls.pop_front() {
+            self.send_control(&response, None);
+        } else if let Some(id) = expired {
             self.questions.remove(&id);
             let line = decline(&id, "Timed out waiting for an answer from the caller.");
-            self.hand_over(encode(&line), Writing::Control(None));
-            return;
+            self.send_control(&line, None);
+        } else {
+            self.serve_mailbox(store, run_id)?;
         }
-        if let Some(claim) = self.mailbox.claim_answer() {
-            self.answer_question(claim);
-            return;
+        Ok(())
+    }
+
+    fn serve_mailbox(&mut self, store: &RunStore, run_id: &RunId) -> Result<(), &'static str> {
+        if self.lifetime.closed() {
+            self.close(store, run_id, FINISHING);
+            return Ok(());
         }
-        if let Some(result) = self.last_result {
-            if self.questions.is_empty() && result.elapsed() >= Duration::from_secs(1) {
-                self.close(store, run_id, FINISHING);
+        if self.lifetime.saw_result() {
+            if self.questions.is_empty()
+                && self
+                    .last_result
+                    .is_some_and(|at| at.elapsed() >= SESSION_IDLE_GRACE)
+            {
+                return Err("Claude never became idle after reporting its result");
             }
-            return;
+            if !self.questions.is_empty()
+                && let Some(claim) = self.mailbox.claim_answer()
+            {
+                self.answer_question(claim);
+            }
+            return Ok(());
         }
         let Some(claim) = self.mailbox.claim_next() else {
-            return;
+            return Ok(());
         };
         match (claim.uuid(), &claim.request) {
             (Some(id), SteerRequest::Message { text }) => {
@@ -154,6 +186,17 @@ impl ClaudeInput {
             (_, SteerRequest::Answer { .. }) => self.answer_question(claim),
             (None, SteerRequest::Message { .. }) => self.reject(&claim, "its id is not a UUID"),
         }
+        Ok(())
+    }
+
+    fn send_control(&mut self, response: &Value, tool: Option<String>) {
+        self.hand_over(
+            encode(response),
+            Writing::Control {
+                tool,
+                deadline: Instant::now() + CONTROL_WRITE_GRACE,
+            },
+        );
     }
 
     fn answer_question(&mut self, claim: ClaimedSteer) {
@@ -183,7 +226,7 @@ impl ClaudeInput {
             self.last_result = Some(Instant::now());
         }
         self.replies.insert(tool.clone(), claim);
-        self.hand_over(encode(&response), Writing::Control(Some(tool)));
+        self.send_control(&response, Some(tool));
     }
 
     /// Close the input, and reject every request still waiting because of `why`.
@@ -194,6 +237,11 @@ impl ClaudeInput {
     /// takes input, so a request is either swept here or never submitted.
     pub(super) fn close(&mut self, store: &RunStore, run_id: &RunId, why: &str) {
         self.collect_written();
+        if self.lines.is_some()
+            && let Err(err) = self.read_capture()
+        {
+            tracing::warn!(?err, "cannot read the final capture");
+        }
         self.lines = None;
         for claim in std::mem::take(&mut self.replies).into_values() {
             self.write_reply(
@@ -223,7 +271,7 @@ impl ClaudeInput {
             _ if handed => self.writing = Some(writing),
             Writing::Steer(claim) => self.reject(&claim, "Claude's input has closed"),
             Writing::Question => tracing::warn!("the question could not be handed to the writer"),
-            Writing::Control(tool) => self.reject_control(tool, "Claude's input has closed"),
+            Writing::Control { tool, .. } => self.reject_control(tool, "Claude's input has closed"),
         }
     }
 
@@ -241,7 +289,7 @@ impl ClaudeInput {
                 (Some(Writing::Question), Err(err)) => {
                     tracing::warn!(?err, "the question could not be written to Claude's input");
                 }
-                (Some(Writing::Control(tool)), Err(err)) => {
+                (Some(Writing::Control { tool, .. }), Err(err)) => {
                     self.reject_control(tool, &format!("writing to Claude's input failed: {err}"));
                 }
             }
@@ -249,6 +297,7 @@ impl ClaudeInput {
     }
 
     fn reject_control(&mut self, tool: Option<String>, reason: &str) {
+        self.control_failed = true;
         if let Some(claim) = tool.and_then(|id| self.replies.remove(&id)) {
             self.reject(&claim, reason);
         } else {
@@ -287,13 +336,16 @@ impl ClaudeInput {
     }
 
     fn handle_capture(&mut self, line: &Value) {
-        if InputBoundary::of(line) == Some(InputBoundary::Closes) {
-            self.last_result = Some(Instant::now());
+        self.lifetime.observe(line);
+        match InputBoundary::of(line) {
+            Some(InputBoundary::Closes) => self.last_result = Some(Instant::now()),
+            Some(InputBoundary::Opens) => self.last_result = None,
+            None => {}
         }
         let kind = line.get("type").and_then(Value::as_str);
         let id = line.get("request_id").and_then(Value::as_str);
         match (kind, id) {
-            (Some("control_request"), Some(id)) => {
+            (Some("control_request"), Some(id)) if !self.lifetime.closed() => {
                 let request = line.get("request").unwrap_or(&Value::Null);
                 if let Some(question) = Question::from_request(request) {
                     self.questions
@@ -390,6 +442,7 @@ mod tests {
     use crate::run::layout::TurnDir;
     use crate::run::{RunId, RunStore};
     use crate::testing::ScriptedLauncher;
+    use crate::vendor::claude::questions::ControlLifetime;
 
     /// A line larger than a pipe's buffer, which Claude does not read, blocks only the writer:
     /// handing it over returns at once, as the supervisor's watch loop needs to go on looking for
@@ -443,6 +496,8 @@ mod tests {
             questions: BTreeMap::new(),
             replies: BTreeMap::new(),
             last_result: None,
+            lifetime: ControlLifetime::default(),
+            control_failed: false,
         };
 
         input.close(&store, &run_id, EXITED);
@@ -479,6 +534,8 @@ mod tests {
             questions: BTreeMap::new(),
             replies: BTreeMap::new(),
             last_result: None,
+            lifetime: ControlLifetime::default(),
+            control_failed: false,
         };
         input.handle_capture(&serde_json::json!({
             "type": "control_request", "request_id": "waiting", "request": {
@@ -488,7 +545,7 @@ mod tests {
         }));
         input.questions.get_mut("waiting").or_fail()?.1 = Instant::now();
 
-        input.step(&store, &run_id);
+        input.step(&store, &run_id).or_fail()?;
         let line = receive.recv_timeout(Duration::from_secs(1)).or_fail()?;
         let reply: serde_json::Value = serde_json::from_slice(&line).or_fail()?;
         assert_that!(reply.pointer("/response/request_id"), some(eq(&"waiting")));
@@ -497,6 +554,14 @@ mod tests {
             some(eq(&"deny"))
         );
         assert_that!(input.questions, is_empty());
+        let Some(Writing::Control { deadline, .. }) = &mut input.writing else {
+            return fail!("the decline should be in flight");
+        };
+        *deadline = Instant::now();
+        assert_that!(
+            input.step(&store, &run_id),
+            err(eq("Claude stopped reading replies to its questions"))
+        );
         Ok(())
     }
 

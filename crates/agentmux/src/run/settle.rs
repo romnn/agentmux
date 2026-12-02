@@ -496,7 +496,8 @@ impl LockedRun<'_> {
         // its capture folds, which session it asked to resume, and whether the child was ever
         // going to be able to save its own.
         let invocation = read_json::<InvocationRecord>(&dir.invocation())?.unwrap_or_default();
-        let (events, mut folded_len) = read_complete_records(&dir.events(), files.frozen_len())?;
+        let (events, capture_len) = read_complete_records(&dir.events(), files.frozen_len())?;
+        let mut folded_len = capture_len;
         let input = stream_input(dir, invocation.launch_mode, files.supervisor.as_ref())?;
         let fold_events =
             |events: &str| fold_events(vendor, files.index, &question, events, input.as_ref());
@@ -552,25 +553,21 @@ impl LockedRun<'_> {
             folded_len = frozen_len;
         }
 
-        let Fold {
-            mut turn,
-            session: turn_session,
-            input,
-            last_result,
-            steers_taken,
-            unfinished,
-        } = fold;
+        let mut turn = fold.turn;
+        let turn_session = fold.session;
         let settled_by = match &files.settled {
             Some(settled) => Some(settled.settled_by),
-            None => RunStore::settle_outcome(&mut turn, dir, record.as_ref(), last_result, vendor),
+            None => {
+                RunStore::settle_outcome(&mut turn, dir, record.as_ref(), fold.last_result, vendor)
+            }
         };
-        keep_unfinished(&mut turn, unfinished);
+        keep_unfinished(&mut turn, fold.unfinished);
 
-        note_launch_record(&mut turn, &invocation, &meta.delegate);
-        note_continuity(
-            invocation.resumed_from.as_ref(),
-            turn_session.as_ref(),
+        note_launch_record(
             &mut turn,
+            &invocation,
+            &meta.delegate,
+            turn_session.as_ref(),
         );
 
         // One answer to whether the delegate has gone, read by everything in this fold that
@@ -603,7 +600,8 @@ impl LockedRun<'_> {
 
         if vendor == Vendor::Agy {
             let source = invocation.config_dir.as_deref().zip(turn_session.as_ref());
-            record_agy_questions(&mut turn, dir, &finality, source)?;
+            let captured = (folded_len == capture_len).then_some(events.as_str());
+            record_agy_questions(&mut turn, dir, &finality, source, captured)?;
         }
 
         Ok(FoldedTurn {
@@ -613,8 +611,8 @@ impl LockedRun<'_> {
             last_activity: last_write(dir),
             settled_by,
             launch_mode: invocation.launch_mode,
-            input,
-            steers_taken,
+            input: fold.input,
+            steers_taken: fold.steers_taken,
             pending_rate_limit_lookup,
             finality,
         })
@@ -627,6 +625,7 @@ fn record_agy_questions(
     dir: &TurnDir,
     finality: &Finality,
     source: Option<(&Path, &SessionRef)>,
+    captured: Option<&str>,
 ) -> Result<(), RunError> {
     let path = dir.agy_questions();
     if let Some(recorded) = read_json(&path)? {
@@ -634,8 +633,12 @@ fn record_agy_questions(
     } else if let Finality::Ready(frozen) = finality
         && let Some((config_dir, session)) = source
     {
-        let (events, _) = read_complete_records(&dir.events(), Some(frozen.events_len))?;
-        let questions = agy_questions::read(config_dir, session, &events);
+        let questions = if let Some(events) = captured {
+            agy_questions::read(config_dir, session, events)
+        } else {
+            let (events, _) = read_complete_records(&dir.events(), Some(frozen.events_len))?;
+            agy_questions::read(config_dir, session, &events)
+        };
         if !questions.is_empty() {
             agy_questions::record(turn, write_json_once(&path, &questions)?);
         }
@@ -993,7 +996,12 @@ impl RunStore {
 /// Note on `turn` what its launch record says before the child ran: whether it could save its
 /// session, its pricing, its isolation, its label, the delegate it ran as when a follow-up
 /// changed that from `header`, the one the transcript header names, and the CLI's release.
-fn note_launch_record(turn: &mut Turn, invocation: &InvocationRecord, header: &Delegate) {
+fn note_launch_record(
+    turn: &mut Turn,
+    invocation: &InvocationRecord,
+    header: &Delegate,
+    session: Option<&SessionRef>,
+) {
     turn.unsaved_session_store
         .clone_from(&invocation.unsaved_session_store);
     turn.billing = invocation.billing;
@@ -1011,6 +1019,7 @@ fn note_launch_record(turn: &mut Turn, invocation: &InvocationRecord, header: &D
     {
         report.cli_version.clone_from(&invocation.cli_version);
     }
+    note_continuity(invocation.resumed_from.as_ref(), session, turn);
 }
 
 impl RunStore {

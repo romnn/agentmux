@@ -1394,6 +1394,11 @@ impl Invocation {
             .insert(name.to_owned(), dir.to_string_lossy().into_owned());
     }
 
+    /// Set a variable owned by the launch protocol after its environment has been admitted.
+    pub(crate) fn set_env(&mut self, name: &str, value: &str) {
+        self.env.insert(name.to_owned(), value.to_owned());
+    }
+
     /// Add `args` just before the last argument, which is where a CLI's stdin marker sits.
     pub(crate) fn insert_args_before_last(&mut self, args: Vec<String>) {
         let at = self.args.len().saturating_sub(1);

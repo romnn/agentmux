@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::driver::mailbox::QuestionAnswer;
-use crate::transcript::{Message, QuestionPrompt, Turn};
+use crate::transcript::{QuestionPrompt, Turn};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,6 +58,7 @@ impl Question {
                     .iter()
                     .map(|choice| choice.label.clone())
                     .collect(),
+                multiple: prompt.multi_select,
             })
             .collect()
     }
@@ -114,14 +115,66 @@ pub(crate) fn tool_results(line: &Value) -> impl Iterator<Item = (&str, bool)> {
         })
 }
 
+/// A result closes ordinary steering. The control channel can still serve background work
+/// until the opted-in session state is idle. Older CLIs report only the result.
+#[derive(Debug, Default)]
+pub(crate) struct ControlLifetime {
+    saw_result: bool,
+    state: Option<SessionState>,
+    closed: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SessionState {
+    Busy,
+    Idle,
+}
+
+impl ControlLifetime {
+    pub(crate) fn observe(&mut self, event: &Value) {
+        if self.closed {
+            return;
+        }
+        let kind = event.get("type").and_then(Value::as_str);
+        if kind == Some("result") {
+            self.saw_result = true;
+        }
+        if kind == Some("system")
+            && event.get("subtype").and_then(Value::as_str) == Some("session_state_changed")
+        {
+            match event.get("state").and_then(Value::as_str) {
+                Some("running" | "requires_action") => self.state = Some(SessionState::Busy),
+                Some("idle") => self.state = Some(SessionState::Idle),
+                _ => {}
+            }
+        }
+        self.closed = self.saw_result && !matches!(self.state, Some(SessionState::Busy));
+    }
+
+    pub(crate) fn closed(&self) -> bool {
+        self.closed
+    }
+
+    pub(crate) fn saw_result(&self) -> bool {
+        self.saw_result
+    }
+}
+
 /// Match a question's host request to the tool result Claude writes into the capture.
 #[derive(Default)]
 pub(super) struct QuestionFold {
     pending: BTreeMap<String, String>,
+    control: ControlLifetime,
 }
 
 impl QuestionFold {
     pub(super) fn step(&mut self, turn: &mut Turn, event: &Value) {
+        self.control.observe(event);
+        if self.control.closed() {
+            for id in std::mem::take(&mut self.pending).into_values() {
+                turn.close_question(&id);
+            }
+        }
         let kind = event.get("type").and_then(Value::as_str);
         let id = event.get("request_id").and_then(Value::as_str);
         match (kind, id) {
@@ -133,7 +186,11 @@ impl QuestionFold {
                         .insert(question.tool_use_id, id.to_owned())
                         .is_none()
                     {
-                        turn.record_questions(prompts, None, Some(id));
+                        turn.record_questions(
+                            prompts,
+                            None,
+                            (!self.control.closed()).then_some(id),
+                        );
                     }
                 }
             }
@@ -141,16 +198,13 @@ impl QuestionFold {
                 turn.close_question(id);
                 self.pending.retain(|_, request| *request != id);
             }
-            (Some("user"), _) if event.get("parent_tool_use_id").is_none_or(Value::is_null) => {
+            (Some("user"), _) => {
                 for (id, _) in tool_results(event) {
                     if let Some(request) = self.pending.remove(id)
                         && turn.close_question(&request)
                         && let Some(answers) = event.pointer("/tool_use_result/answers")
                     {
-                        turn.questions_before_last_steer = Some(turn.delegate_questions.len());
-                        turn.messages.push(Message::steer(format!(
-                            "Answer to delegate question: {answers}"
-                        )));
+                        turn.record_steer(format!("Answer to delegate question: {answers}"));
                     }
                 }
             }

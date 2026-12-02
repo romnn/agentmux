@@ -1005,7 +1005,7 @@ Pass its last question number to `--delegate-questions-seen` when you wait again
 
 ```bash
 agentmux wait <run-id> --or-delegate-question
-agentmux steer <run-id> --reply-to '1:<request-id>' --answers '["Use the staging database"]'
+agentmux steer <run-id> --reply-to '1:<request-id>' --answers '["Staging"]'
 agentmux wait <run-id> --or-delegate-question --delegate-questions-seen 1
 ```
 
@@ -1014,7 +1014,7 @@ agentmux wait <run-id> --or-delegate-question --delegate-questions-seen 1
   accepts several selections takes an array of strings. In MCP, send
   `steer {"run_id":"…","reply_to":"…","answers":["…"]}`.
   Use `--decline` or omit the MCP `answers` to decline. Agentmux declines an unanswered request
-  after two minutes.
+  after two minutes. OpenCode enables the question tool on newly created sessions.
 - **Codex over its app-server** can carry on after asking. Reply with an ordinary `steer` while
   it runs or a `follow-up` after settlement.
 - **Pi** reports extension dialogs and declines them automatically. **agy** reports questions from

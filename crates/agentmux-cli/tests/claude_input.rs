@@ -343,7 +343,7 @@ async fn an_automatic_resume_of_a_claude_turn_reads_its_input_as_stream_json() -
     Ok(())
 }
 
-/// Only the question can be answered. Other permission requests are denied by the supervisor.
+/// A question after the first result still takes a reply, while other approval requests are denied.
 #[gtest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claude_question_takes_an_addressed_reply() -> Result<()> {
@@ -355,14 +355,19 @@ async fn a_claude_question_takes_an_addressed_reply() -> Result<()> {
             read -r question
             echo '{{"type":"system","subtype":"init","session_id":"{SESSION}"}}'
             echo_input "$question"
+            echo '{{"type":"system","subtype":"session_state_changed","state":"running"}}'
             echo '{{"type":"control_request","request_id":"guard","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{}}}}}}'
             read -r reply
             case "$reply" in *'"request_id":"guard"'*'"behavior":"deny"'*) ;; *) exit 1 ;; esac
+            echo '{{"type":"result","subtype":"success","is_error":false,"result":"A background task is active.","session_id":"{SESSION}","usage":{{"input_tokens":1,"output_tokens":1}}}}'
+            sleep 2
+            echo '{{"type":"system","subtype":"session_state_changed","state":"requires_action"}}'
             echo '{{"type":"control_request","request_id":"ask","request":{{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"tool-ask","input":{{"questions":[{{"question":"Which direction?","options":[{{"label":"Left"}},{{"label":"Right"}}]}}]}}}}}}'
             read -r reply
             case "$reply" in *'"request_id":"ask"'*'"Which direction?":"Left"'*) ;; *) exit 1 ;; esac
             echo '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"tool-ask","content":"Left"}}]}},"tool_use_result":{{"answers":{{"Which direction?":"Left"}}}}}}'
             echo '{{"type":"result","subtype":"success","is_error":false,"result":"Left, then.","session_id":"{SESSION}","usage":{{"input_tokens":1,"output_tokens":1}}}}'
+            echo '{{"type":"system","subtype":"session_state_changed","state":"idle"}}'
             while read -r more; do :; done
             "#,
         },
@@ -384,6 +389,7 @@ async fn a_claude_question_takes_an_addressed_reply() -> Result<()> {
     };
     let question = &asked.delegate_questions.first().or_fail()?.question;
     assert_that!(question.title, eq("Which direction?"));
+    assert_that!(machine.store.status(&id)?.steerable, eq(false));
     let status = machine
         .store
         .answer_question(

@@ -1389,7 +1389,10 @@ fn an_opencode_question_takes_an_addressed_reply() -> Result<()> {
     let reply = mailbox.submit_request(&SteerRequest::Answer {
         reply: QuestionReply {
             reply_to: "1:frm_probe".to_owned(),
-            answers: Some(vec![QuestionAnswer::Text("Left".to_owned())]),
+            answers: Some(vec![
+                QuestionAnswer::Text("Left".to_owned()),
+                QuestionAnswer::Choices(vec!["Red".to_owned(), "Green".to_owned()]),
+            ]),
         },
     })?;
     let mut setup = set_up_then(|request, events| {
@@ -1418,6 +1421,12 @@ fn an_opencode_question_takes_an_addressed_reply() -> Result<()> {
                     "fields": [{
                         "key": "q0", "type": "string", "description": "Which direction?",
                         "options": [{"label": "Left", "value": "left"}],
+                    }, {
+                        "key": "q1", "type": "multiselect", "description": "Which colors?",
+                        "options": [
+                            {"label": "Red", "value": "red"},
+                            {"label": "Green", "value": "green"},
+                        ],
                     }],
                 }}})
             };
@@ -1434,11 +1443,19 @@ fn an_opencode_question_takes_an_addressed_reply() -> Result<()> {
         .iter()
         .find(|request| request.path.ends_with("/reply"))
         .or_fail()?;
-    assert_that!(native.body, eq(&json!({"answer": {"q0": "left"}})));
+    assert_that!(
+        native.body,
+        eq(&json!({"answer": {"q0": "left", "q1": ["red", "green"]}}))
+    );
     assert_that!(mailbox.reply(&reply)?, some(eq(&SteerReply::Accepted)));
     let fold = stream::fold(Vendor::Opencode, 0, "q", &driven.capture);
     let asked = fold.turn.delegate_questions.first().or_fail()?;
     assert_that!(asked.title, eq("Which direction?"));
     assert_that!(asked.reply_to, none());
+    assert_that!(asked.multiple, eq(false));
+    assert_that!(
+        fold.turn.delegate_questions.get(1).or_fail()?.multiple,
+        eq(true)
+    );
     Ok(())
 }

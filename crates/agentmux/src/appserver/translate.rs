@@ -158,6 +158,7 @@ fn questions_event(
             .map(|question| crate::transcript::QuestionPrompt {
                 title: question.title,
                 options: question.options.unwrap_or_default(),
+                multiple: false,
             })
             .collect(),
     })

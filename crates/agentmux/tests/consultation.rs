@@ -3161,7 +3161,11 @@ fn a_follow_up_continues_a_consultation_whose_model_was_blocked_later() -> Resul
 /// Only questions from the captured agy turn are recovered, and they survive loss of agy's log.
 #[gtest]
 fn agy_questions_are_frozen_with_the_turn() -> Result<()> {
-    let Harness { store, dir, .. } = harness([Script::completed(fixtures::AGY_TOOL_USE)])?;
+    let Harness {
+        store,
+        dir,
+        launcher,
+    } = harness([Script::running(fixtures::AGY_TOOL_USE)])?;
     let log_dir = dir.path().join(
         "home/.gemini/antigravity-cli/brain/e4c7ded7-2bf0-480b-9326-24191d51e4ba/.system_generated/logs",
     );
@@ -3184,8 +3188,17 @@ fn agy_questions_are_frozen_with_the_turn() -> Result<()> {
         },
     };
     let started = store.start(&request(agy, "review this"))?;
+    let before = store.page(&started.run_id, 0, usize::MAX)?;
+    assert_that!(before.text, contains_substring("_Turn 1 completed"));
+    assert_that!(before.text, not(contains_substring("Which direction?")));
+    launcher.mark_process_gone(launcher.launch_handle(0));
+    assert_that!(store.status(&started.run_id)?.settled, eq(true));
+
     std::fs::remove_file(source)?;
     let status = store.status(&started.run_id)?;
+    let after = store.page(&started.run_id, 0, usize::MAX)?;
+    assert_that!(after.text, starts_with(before.text.as_str()));
+    assert_that!(after.text, contains_substring("### assistant (question)"));
     assert_that!(status.settled, eq(true));
     let titles: Vec<&str> = status
         .delegate_questions

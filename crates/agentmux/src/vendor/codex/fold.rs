@@ -226,8 +226,7 @@ fn record_own_event(
 ) {
     match event {
         CaptureEvent::Steer { text } => {
-            turn.messages.push(Message::steer(text));
-            turn.questions_before_last_steer = Some(turn.delegate_questions.len());
+            turn.record_steer(text);
         }
         // A reply that asks questions completes as them.
         CaptureEvent::Question(asked) => {

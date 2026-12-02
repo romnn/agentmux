@@ -302,7 +302,7 @@ pub struct SteerParams {
     /// With `reply_to`, one string or list of choices per prompt, in order. Omit to decline.
     #[serde(default)]
     #[schemars(with = "Vec<serde_json::Value>")]
-    pub answers: Option<Vec<serde_json::Value>>,
+    pub answers: Option<Vec<agentmux::driver::mailbox::QuestionAnswer>>,
 }
 
 /// Wrap rendered prose as a tool result.
@@ -676,11 +676,7 @@ impl AgentMux {
                     .map_err(|error| run_error(&error))?;
                 Ok(text(render::steer_confirmation(&status)))
             }
-            (None, Some(reply_to), values) => {
-                let answers = values
-                    .map(|values| serde_json::from_value(serde_json::Value::Array(values)))
-                    .transpose()
-                    .map_err(|error| ErrorData::invalid_params(error.to_string(), None))?;
+            (None, Some(reply_to), answers) => {
                 let reply = agentmux::driver::mailbox::QuestionReply { reply_to, answers };
                 let status = self
                     .store

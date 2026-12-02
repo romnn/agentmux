@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::driver::mailbox::QuestionAnswer;
-use crate::transcript::{Message, QuestionPrompt, Turn};
+use crate::transcript::{QuestionPrompt, Turn};
 
 #[derive(Debug, Deserialize)]
 pub(super) struct QuestionForm {
@@ -55,6 +55,7 @@ impl QuestionForm {
                     .iter()
                     .map(|choice| choice.label.clone())
                     .collect(),
+                multiple: matches!(field.kind, FieldKind::Multiselect),
             })
             .collect()
     }
@@ -119,9 +120,6 @@ pub(super) fn fold_close(turn: &mut Turn, event: &Value) {
         && turn.close_question(id)
         && let Some(answer) = event.pointer("/data/answer")
     {
-        turn.questions_before_last_steer = Some(turn.delegate_questions.len());
-        turn.messages.push(Message::steer(format!(
-            "Answer to delegate question: {answer}"
-        )));
+        turn.record_steer(format!("Answer to delegate question: {answer}"));
     }
 }

@@ -21,6 +21,8 @@ denied. OpenCode opens the built-in question tool under the same read-only sessi
 answers `form.created` through the corresponding form endpoint. Plugin permission requests still
 receive rejection. The Claude supervisor and OpenCode driver decline unanswered requests after
 two minutes. The native tool result or form resolution closes the reply target in the fold.
+Claude's control channel follows its opted-in session state to idle, with the result as the
+fallback for older CLIs. Ordinary steering still ends at the first result.
 
 **Keep the reporting available when no native answer can be delivered.** Codex's asynchronous
 question keeps taking an ordinary steer or follow-up. Pi's four extension dialog methods also
@@ -31,12 +33,14 @@ their prompts. Startup dialogs still fail the turn because Pi cannot yet read th
 A loopback provider reproduces agy 1.5.22's headless `ask_question` behavior. Its step update omits
 the prompt and agy records the native answer as skipped. The conversation transcript has the
 arguments under the captured planner step's index. At settlement agentmux copies just the questions
-matched to the captured turn. A later `follow_up` reaches the same conversation. This preserves
+matched to the captured turn. The questions append after the terminal footer so readers can keep using their byte cursors.
+A later `follow_up` reaches the same conversation. This preserves
 the headless launch and permissions in [0050](0050-agy-turns-take-no-steer.md).
 
 ## Consequences
 
 The transcript, status and wait use the same question numbering. A timed-out or resolved request
-remains visible and its native reply target closes. Answers to settled questions go through the
+remains visible and its native reply target closes. OpenCode 2.4.3 ends the turn as interrupted
+when its question is dismissed. Answers to settled questions go through the
 ordinary follow-up path. Reading an agy question requires the vendor's conversation log at
 settlement. The stored question survives later log compaction or removal.

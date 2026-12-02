@@ -111,6 +111,9 @@ pub struct QuestionPrompt {
     /// Its suggested answers, in display order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    /// Whether a reply to this prompt takes a list of selections.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multiple: bool,
 }
 
 /// A question the delegate asked the caller in the middle of a turn.
@@ -123,6 +126,9 @@ pub struct AskedQuestion {
     /// Its suggested answers, in display order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    /// Whether a reply to this prompt takes a list of selections.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multiple: bool,
     /// When the delegate asked it, if the capture has a timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_at: Option<DateTime<Utc>>,
@@ -550,10 +556,12 @@ pub struct Turn {
     pub used_tools: bool,
     /// The questions the delegate asked the caller in this turn, in the order it asked them.
     ///
-    /// Each is also a [`MessageSource::Question`] message where it was asked; this is the same
-    /// questions in a shape a caller can act on.
+    /// Each is also rendered as a [`MessageSource::Question`] message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delegate_questions: Vec<AskedQuestion>,
+    /// Questions recovered at settlement, rendered after the terminal footer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) settlement_questions: Vec<Message>,
     /// How many of [`Self::delegate_questions`] the delegate had asked when the capture recorded
     /// the turn's last steer, or `None` when it recorded none.
     ///
@@ -721,6 +729,7 @@ impl Turn {
             messages: Vec::new(),
             used_tools: false,
             delegate_questions: Vec::new(),
+            settlement_questions: Vec::new(),
             questions_before_last_steer: None,
             outcome: Outcome::Running,
             unrecognised: UnrecognisedEvents::default(),
@@ -748,9 +757,36 @@ impl Turn {
         asked_at: Option<DateTime<Utc>>,
         request_id: Option<&str>,
     ) {
+        if let Some(message) = self.collect_questions(prompts, asked_at, request_id) {
+            self.messages.push(message);
+        }
+    }
+
+    /// Append questions recovered after the terminal footer may have been published.
+    pub(crate) fn record_settlement_questions(
+        &mut self,
+        prompts: Vec<QuestionPrompt>,
+        asked_at: Option<DateTime<Utc>>,
+    ) {
+        if let Some(message) = self.collect_questions(prompts, asked_at, None) {
+            self.settlement_questions.push(message);
+        }
+    }
+
+    fn collect_questions(
+        &mut self,
+        prompts: Vec<QuestionPrompt>,
+        asked_at: Option<DateTime<Utc>>,
+        request_id: Option<&str>,
+    ) -> Option<Message> {
         let reply_to = request_id.map(|id| format!("{}:{id}", self.index.saturating_add(1)));
         let mut shown = Vec::with_capacity(prompts.len());
-        for QuestionPrompt { title, options } in prompts {
+        for QuestionPrompt {
+            title,
+            options,
+            multiple,
+        } in prompts
+        {
             let mut lines = vec![title.clone()];
             lines.extend(options.iter().map(|option| format!("- {option}")));
             shown.push(lines.join("\n"));
@@ -761,13 +797,18 @@ impl Turn {
                 number,
                 title,
                 options,
+                multiple,
                 asked_at,
                 reply_to: reply_to.clone(),
             });
         }
-        if !shown.is_empty() {
-            self.messages.push(Message::question(shown.join("\n\n")));
-        }
+        (!shown.is_empty()).then(|| Message::question(shown.join("\n\n")))
+    }
+
+    /// Record the caller's message and where it fell among the delegate's questions.
+    pub(crate) fn record_steer(&mut self, text: String) {
+        self.questions_before_last_steer = Some(self.delegate_questions.len());
+        self.messages.push(Message::steer(text));
     }
 
     /// Close the reply target while keeping the questions it asked.
@@ -1114,6 +1155,7 @@ pub fn render_turn(turn: &Turn) -> String {
         render_left_running(&mut out, left_running);
     }
 
+    render_messages(&mut out, &turn.settlement_questions);
     out
 }
 

@@ -161,6 +161,7 @@ enum SystemEvent {
     /// A status patch and a task list; still nothing a reader of the answer needs.
     TaskUpdated {},
     BackgroundTasksChanged {},
+    SessionStateChanged {},
     /// That the CLI is requesting a model call, written beside the streamed response.
     Status {},
     #[serde(other)]
@@ -523,7 +524,8 @@ fn fold_system(
         | SystemEvent::TaskNotification {}
         | SystemEvent::TaskUpdated {}
         | SystemEvent::BackgroundTasksChanged {}
-        | SystemEvent::Status {} => return,
+        | SystemEvent::Status {}
+        | SystemEvent::SessionStateChanged {} => return,
     };
     let first = !std::mem::replace(announced, true);
     if let Some(parsed) = init
@@ -819,7 +821,7 @@ fn fold_user(
         Some(EchoedInput::Steer(id)) => {
             let text = content_summary.texts.join("\n\n");
             if !text.trim().is_empty() {
-                turn.messages.push(Message::steer(text));
+                turn.record_steer(text);
                 steers_taken.push(id);
             }
         }

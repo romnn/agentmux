@@ -181,6 +181,7 @@ fn questions_handed_over_are_whole_and_summaries_are_bounded() {
                     format!("Question {number}?")
                 },
                 options: vec!["Yes (Recommended)".to_owned(), "No".to_owned()],
+                multiple: false,
                 asked_at: Some(Utc::now()),
                 reply_to: None,
             },
@@ -238,6 +239,7 @@ fn questions_handed_over_keep_their_whitespace() {
             number: 1,
             title: "Which match should the parser use?\n    if a  b {\n        x\n    }".to_owned(),
             options: vec!["match `a b`".to_owned(), "match `a  b`".to_owned()],
+            multiple: false,
             asked_at: Some(Utc::now()),
             reply_to: None,
         },

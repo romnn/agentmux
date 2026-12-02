@@ -225,21 +225,27 @@ pub fn asked_lines(questions: &[TurnQuestion]) -> Vec<String> {
         }
         if let Some(reply_to) = &question.reply_to {
             lines.push(format!("  reply_to: {reply_to}"));
+            if question.multiple {
+                lines.push("  answer this prompt with a list of choices".to_owned());
+            }
         }
     }
     lines
 }
 
-/// The newest few of `questions`, each on one line, clipped, followed by a line of its options,
-/// after a line saying how many earlier ones were left out.
+/// The newest few questions and every active prompt, with their options and reply targets.
 ///
 /// For the header of every `status` and `tail`, which a caller may poll; the transcript has every
 /// question whole.
 /// Each of the oldest `replied` that is shown says that a caller message followed it.
 #[must_use]
 pub fn asked_summary_lines(questions: &[TurnQuestion], replied: usize) -> Vec<String> {
-    let shown = questions.len().min(MAX_SUMMARISED_QUESTIONS);
-    let earlier = questions.len() - shown;
+    let recent = questions.len().saturating_sub(MAX_SUMMARISED_QUESTIONS);
+    let earlier = questions
+        .iter()
+        .take(recent)
+        .position(|asked| asked.question.reply_to.is_some())
+        .unwrap_or(recent);
     let mut lines = Vec::new();
     if earlier > 0 {
         lines.push(format!(
@@ -262,6 +268,9 @@ pub fn asked_summary_lines(questions: &[TurnQuestion], replied: usize) -> Vec<St
         }
         if let Some(reply_to) = &question.reply_to {
             lines.push(format!("  reply_to: {reply_to}"));
+            if question.multiple {
+                lines.push("  answer this prompt with a list of choices".to_owned());
+            }
         }
         if position < replied {
             lines.push("  a steer or follow-up has followed it".to_owned());
