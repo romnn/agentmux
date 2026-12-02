@@ -11,9 +11,11 @@ use std::path::Path;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use agentmux::delegate::{Billing, Effort, ModelId, SessionRef};
+use agentmux::delegate::{Billing, Effort, ModelId, SessionRef, Vendor};
 use agentmux::driver::mailbox::{Mailbox, SteerReply};
 use agentmux::driver::{DriverOutcome, DriverTimeouts};
+use agentmux::stream::{self, Fold};
+use agentmux::transcript::{FailureKind, Outcome};
 use agentmux::vendor::pi::driver::{PiPlan, PiSession, drive_with};
 use googletest::prelude::*;
 use serde_json::{Value, json};
@@ -526,8 +528,8 @@ fn a_follow_up_into_another_session_fails() -> Result<()> {
 }
 
 /// The model must name exactly one of pi's models as `provider/id`: one it does not name, which the
-/// capture records as unavailable, and one two of them spell alike, both fail naming what pi
-/// offers, and no model is set.
+/// capture records as unavailable, after the session a follow-up resumed, and one two of them spell
+/// alike, both fail naming what pi offers, and no model is set.
 #[gtest]
 fn a_model_must_name_exactly_one_of_pis() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
@@ -550,6 +552,9 @@ fn a_model_must_name_exactly_one_of_pis() -> Result<()> {
     ] {
         let mut plan = plan(dir.path())?;
         plan.model = ModelId::parse(model).or_fail()?;
+        // A follow-up's: pi saved the session an earlier turn ran in.
+        let header = json!({"type": "session", "version": 3, "id": SESSION});
+        std::fs::write(&plan.session.file, format!("{header}\n")).or_fail()?;
         let set_up = set_up_then("medium", |_| Vec::new());
         let script: Script = {
             let mut set_up = set_up;
@@ -574,6 +579,22 @@ fn a_model_must_name_exactly_one_of_pis() -> Result<()> {
             len(eq(unavailable)),
             "{model}"
         );
+        let Fold { turn, session, .. } = stream::fold(Vendor::Pi, 0, "q", &driven.capture);
+        expect_that!(
+            session.map(|id| id.to_string()),
+            some(eq(SESSION)),
+            "{model}"
+        );
+        if unavailable == 1 {
+            expect_that!(
+                turn.outcome,
+                matches_pattern!(Outcome::Failed {
+                    kind: eq(&FailureKind::ModelUnavailable),
+                    detail: contains_substring(said),
+                }),
+                "{model}"
+            );
+        }
         expect_that!(
             driven.command_types(),
             elements_are![eq("get_state"), eq("get_available_models")],

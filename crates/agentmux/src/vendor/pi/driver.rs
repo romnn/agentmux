@@ -251,6 +251,7 @@ pub fn drive_with(
         run_started: false,
         question_echoed: false,
         settled: None,
+        unavailable: None,
         in_flight: None,
         queued: VecDeque::new(),
         steering_len: 0,
@@ -359,6 +360,8 @@ struct TurnDriver<'a> {
     question_echoed: bool,
     /// How pi settled the turn, once it did.
     settled: Option<Settled>,
+    /// Why pi cannot run the turn's model, which the capture ends in, after the session.
+    unavailable: Option<String>,
     in_flight: Option<InFlight>,
     /// Steers pi queued and has not taken yet, oldest first.
     queued: VecDeque<Queued>,
@@ -368,14 +371,11 @@ struct TurnDriver<'a> {
 
 impl TurnDriver<'_> {
     /// Append one line to the capture, flushed at once so a `tail` sees it.
-    /// Fail the setup on a model pi does not offer, saying so in the capture, which the turn reads
-    /// as a model that is unavailable whatever else the driver's stderr says.
+    /// Fail the setup on a model pi does not offer, which the capture says as it closes, so the
+    /// turn reads it as a model that is unavailable whatever else the driver's stderr says.
     fn unavailable(&mut self, detail: String) -> SetupExit {
-        let line = json!({"type": "agentmux.model.unavailable", "detail": detail}).to_string();
-        match self.record(&line) {
-            Ok(()) => SetupExit::Failed(detail),
-            Err(error) => SetupExit::Failed(error),
-        }
+        self.unavailable = Some(detail.clone());
+        SetupExit::Failed(detail)
     }
 
     fn record(&mut self, line: &str) -> Result<(), String> {
@@ -791,6 +791,10 @@ impl TurnDriver<'_> {
         if let Some(Settled::Naturally(line)) = &self.settled {
             let line = line.clone();
             self.record(&line)?;
+        }
+        if let Some(detail) = self.unavailable.take() {
+            let line = json!({"type": "agentmux.model.unavailable", "detail": detail});
+            self.record(&line.to_string())?;
         }
         Ok(())
     }
