@@ -680,6 +680,9 @@ pub struct Turn {
     /// Nothing renders it, so the transcript does not change as it grows.
     #[serde(skip)]
     pub running_usage: Option<Usage>,
+    /// The scope a transport reports if it differs from its vendor's usual figures.
+    #[serde(skip)]
+    pub(crate) token_scope: Option<crate::accounting::Scope>,
 }
 
 /// Which automatic resume a turn is, in an unbroken run of automatic resumes, and why agentmux
@@ -747,6 +750,7 @@ impl Turn {
             label: None,
             spend_report: None,
             running_usage: None,
+            token_scope: None,
         }
     }
 

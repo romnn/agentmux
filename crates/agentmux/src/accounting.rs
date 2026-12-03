@@ -463,7 +463,8 @@ impl Accounting {
                 // turn alone: a session's later running total would count it again.
                 if let Some(usage) = turn.running_usage.as_ref() {
                     let so_far = read_spend(vendor, usage, None);
-                    if (!turn.outcome.is_terminal() || so_far.tokens_cover == Scope::Turn)
+                    if (!turn.outcome.is_terminal()
+                        || turn.token_scope.unwrap_or(so_far.tokens_cover) == Scope::Turn)
                         && !so_far.tokens.is_nothing()
                     {
                         tokens.spends.push(Spend {
@@ -482,8 +483,7 @@ impl Accounting {
                 tokens_cover,
                 price_covers,
             } = read_spend(vendor, usage, cli_version.as_deref());
-            // Token scopes are fixed per vendor, so no token figure is refused today; one that
-            // were refused would still be a figure the totals leave out.
+            let tokens_cover = turn.token_scope.unwrap_or(tokens_cover);
             if !reported_tokens.is_nothing()
                 && !tokens.record(number, reported_tokens, tokens_cover)
             {

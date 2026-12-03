@@ -799,9 +799,7 @@ fn rate_limit_lookup(
 
 /// The window an agy turn that failed rate limited waits on, from the duration its error names.
 ///
-/// agy says only how long until the window reopens, so the reopening is counted from the last
-/// write to the turn's capture, which is when agy reported it, give or take the moment it took
-/// to exit.
+/// A relative deadline is counted from the last write to the turn's capture.
 /// The capture of a settled turn is never written again, so every fold reads the same time.
 fn agy_exhausted_window(dir: &TurnDir, outcome: &Outcome) -> Option<UsageWindow> {
     let Outcome::Failed {
@@ -811,11 +809,9 @@ fn agy_exhausted_window(dir: &TurnDir, outcome: &Outcome) -> Option<UsageWindow>
     else {
         return None;
     };
-    let resets_in =
-        chrono::TimeDelta::from_std(crate::vendor::agy::fold::resets_in(detail)?).ok()?;
     let reported_at = chrono::DateTime::<chrono::Utc>::from(last_write(dir)?);
     Some(UsageWindow {
-        resets_at: reported_at.checked_add_signed(resets_in)?,
+        resets_at: crate::vendor::agy::quota_reset_at(detail, reported_at)?,
         window: None,
         exhausted: true,
         used_percent: None,

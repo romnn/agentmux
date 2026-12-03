@@ -72,7 +72,7 @@ enum Event {
         update: MessageUpdate,
     },
     MessageEnd {
-        message: PiMessage,
+        message: Box<PiMessage>,
     },
     #[serde(rename_all = "camelCase")]
     ToolExecutionEnd {
@@ -268,7 +268,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
             }
             Event::MessageEnd { message } if message.role == "assistant" => {
                 streaming = None;
-                last_answer = Some(fold_answer(&mut turn, &mut usage, message));
+                last_answer = Some(fold_answer(&mut turn, &mut usage, *message));
             }
             event @ (Event::ToolExecutionEnd { .. }
             | Event::AutoRetryStart { .. }

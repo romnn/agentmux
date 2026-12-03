@@ -1,8 +1,9 @@
 //! Google's Antigravity CLI, `agy`: the permission policy each sandbox mode pins, the home an
 //! isolated one runs in, and the arguments and input it runs with.
 
-pub mod fold;
-pub(crate) mod questions;
+#[doc(hidden)]
+pub mod acp;
+mod headless;
 pub mod quota;
 
 use std::collections::BTreeMap;
@@ -11,11 +12,22 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 
 use crate::accounting::{ReadSpend, Scope, Tokens};
-use crate::delegate::{
-    DelegateError, Effort, Invocation, Isolation, ModelId, PreparedLaunch, SandboxMode, TurnPlan,
-};
-use crate::run::LaunchMode;
+use crate::delegate::{DelegateError, Isolation, SandboxMode, TurnPlan};
 use crate::transcript::Usage;
+
+pub use headless::fold;
+pub(crate) use headless::{agy_input, native_args, prepare, questions};
+
+pub(crate) fn fold_turn(index: u32, question: &str, events: &str) -> crate::stream::Fold {
+    if crate::stream::complete_lines(events)
+        .next()
+        .is_some_and(|line| line.starts_with(r#"{"agy_acp":"#))
+    {
+        acp::fold(index, question, events)
+    } else {
+        fold::fold(index, question, events)
+    }
+}
 
 /// The home every isolated agy delegate of a run store runs in, under the store's root, which
 /// keeps their conversations for as long as the store is kept.
@@ -24,22 +36,48 @@ use crate::transcript::Usage;
 /// The store owns it: nothing but agy writes there, and nothing else should.
 const HOME_IN_STORE: &str = "agy-home";
 
-/// agy's own arguments for one turn under `isolation` and `sandbox`, with `env` pointed at the
-/// home an isolated delegate runs in, the one the run store at `store_root` keeps for it.
-///
-/// # Errors
-///
-/// Returns [`DelegateError::AgySettingsUnreadable`] when agy's settings file in the home the delegate
-/// runs in cannot be read, and [`DelegateError::AgyPathUnnameable`] when a delegate that may write
-/// would be granted a path agy's rules cannot name.
-pub(crate) fn native_args(
-    model: &ModelId,
-    effort: Option<&Effort>,
-    plan: &TurnPlan<'_>,
-    sandbox: SandboxMode,
-    env: &BTreeMap<String, String>,
-) -> Result<Vec<String>, DelegateError> {
-    agy_args(model, effort, plan, sandbox, &agy_user_rules(env)?)
+pub(crate) fn supports_acp(version: Option<&str>) -> bool {
+    let parse = |version: &str| {
+        let (major, rest) = version.trim().split_once('.')?;
+        let (minor, patch) = rest.split_once('.')?;
+        Some((
+            major.parse::<u32>().ok()?,
+            minor.parse::<u32>().ok()?,
+            patch.parse::<u32>().ok()?,
+        ))
+    };
+    // 1.5.15 keeps a prompt open while its non-daemon background work can still wake it.
+    version
+        .and_then(parse)
+        .is_some_and(|version| version >= (1, 5, 15))
+}
+
+/// Translate a quota deadline Antigravity recorded for an exhausted turn.
+pub(crate) fn quota_reset_at(
+    detail: &str,
+    reported_at: chrono::DateTime<chrono::Utc>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    let field = |key| {
+        detail
+            .split_once(key)?
+            .1
+            .trim_start_matches(['"', ':', ' ', '\t'])
+            .split(['"', ',', '}', ']', ' ', '\n'])
+            .next()
+    };
+    if let Some(reset) = field("quotaResetTimeStamp")
+        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+    {
+        return Some(reset.to_utc());
+    }
+    let duration = ["quotaResetDelay", "retryDelay"]
+        .into_iter()
+        .find_map(|key| humantime::parse_duration(field(key)?).ok())
+        .or_else(|| {
+            let sentence = detail.rsplit_once("Resets in ")?.1.split('.').next()?;
+            fold::resets_in(&format!("Resets in {sentence}"))
+        })?;
+    reported_at.checked_add_signed(chrono::TimeDelta::from_std(duration).ok()?)
 }
 
 /// Prepare the chosen agy home with the machine's login.
@@ -122,16 +160,6 @@ fn carry_login(own_config: &Path, isolated_config: &Path) -> Result<(), Delegate
     Ok(())
 }
 
-/// How a run store launches `invocation`, agy's own CLI for one turn: directly, reading its
-/// question as the one stream-json record [`agy_input`] writes.
-pub(crate) fn prepare(invocation: Invocation) -> PreparedLaunch {
-    PreparedLaunch {
-        invocation,
-        mode: LaunchMode::DirectCli,
-        driver_plan: None,
-    }
-}
-
 /// What an agy turn's report says it spent, whichever release wrote it.
 ///
 /// Its tokens are its conversation's running total, which `--conversation` carries on from, and
@@ -178,59 +206,6 @@ pub(crate) fn config_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
 /// agy's configuration directory in `home`.
 fn config_dir_in(home: &Path) -> PathBuf {
     home.join(".gemini").join("antigravity-cli")
-}
-
-/// Argument vector for the agy CLI.
-///
-/// - `--print=` with `--input-format stream-json` and `--output-format stream-json`: the question
-///   arrives on stdin as the one record [`agy_input`] writes, so it never enters the argument
-///   vector, and the events stream as they happen.
-///   `--print` takes the prompt as its value, which stream-json input leaves empty.
-/// - `--conversation` on a resume.
-/// - `--model` on every turn, and `--effort` only when one was named, as for the other CLIs.
-/// - `--sandbox` under [`SandboxMode::WorkspaceWrite`], which runs commands in agy's terminal
-///   sandbox.
-/// - `--settings`, always: the permission policy [`agy_settings`] builds, which lets every mode
-///   read the whole disk, so a directory the turn must read needs no `--add-dir`.
-///
-/// agy has no argument that skips the user's settings, hooks or MCP servers, so the run store
-/// runs an isolated delegate with `HOME` set to a home it keeps for agy instead, which holds none
-/// of them and no rules of the user's to carry over.
-/// The project's own hooks, MCP servers and plugins load in either mode: agy finds them in any
-/// directory it can read, and nothing turns them off.
-/// ADR 0035 records why.
-fn agy_args(
-    model: &ModelId,
-    effort: Option<&Effort>,
-    plan: &TurnPlan<'_>,
-    sandbox: SandboxMode,
-    user_rules: &AgyPermissionRules,
-) -> Result<Vec<String>, DelegateError> {
-    let mut args: Vec<String> = [
-        "--print=",
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-    ]
-    .map(str::to_owned)
-    .into();
-    if let Some(session) = plan.resume {
-        args.push("--conversation".to_owned());
-        args.push(session.as_str().to_owned());
-    }
-    args.push("--model".to_owned());
-    args.push(model.as_str().to_owned());
-    if let Some(effort) = effort {
-        args.push("--effort".to_owned());
-        args.push(effort.as_str().to_owned());
-    }
-    if sandbox != SandboxMode::DangerFullAccess {
-        args.push("--sandbox".to_owned());
-    }
-    args.push("--settings".to_owned());
-    args.push(agy_settings(sandbox, plan, user_rules)?);
-    Ok(args)
 }
 
 /// What an agy delegate may never do, as rules of agy's own: call an MCP tool, drive a browser or
@@ -457,18 +432,21 @@ fn agy_user_rules(env: &BTreeMap<String, String>) -> Result<AgyPermissionRules, 
         path: path.clone(),
         reason,
     };
-    let text = match std::fs::read_to_string(&path) {
+    let settings = read_settings(&path).map_err(|err| unreadable(err.to_string()))?;
+    serde_json::from_value::<AgySettingsFile>(serde_json::Value::Object(settings))
+        .map(|settings| settings.permissions)
+        .map_err(|err| unreadable(err.to_string()))
+}
+
+fn read_settings(path: &Path) -> std::io::Result<serde_json::Map<String, serde_json::Value>> {
+    let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(AgyPermissionRules::default());
-        }
-        Err(err) => return Err(unreadable(err.to_string())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(serde_json::Map::new()),
+        Err(err) => return Err(err),
     };
     // agy reads a file saved with a byte-order mark, which JSON itself does not allow.
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    serde_json::from_str::<AgySettingsFile>(text)
-        .map(|settings| settings.permissions)
-        .map_err(|err| unreadable(err.to_string()))
+    serde_json::from_str(text).map_err(std::io::Error::other)
 }
 
 /// Where agy would look for its settings and conversations, without preparing the home.
@@ -501,12 +479,47 @@ fn profile_home(
     Ok(Some(root.join(HOME_IN_STORE)))
 }
 
-/// What an agy turn reads on stdin: its question as the one stream-json record agy takes.
-///
-/// Its end of input then ends the session once the turn is over.
-pub(crate) fn agy_input(question: &str) -> String {
-    let mut line =
-        serde_json::json!({"event": "user", "message": {"content": question}}).to_string();
-    line.push('\n');
-    line
+#[cfg(test)]
+mod tests {
+    use googletest::prelude::*;
+
+    use super::{quota_reset_at, supports_acp};
+
+    #[gtest]
+    fn acp_requires_prompt_settlement_with_background_work() {
+        assert_that!(supports_acp(Some("1.5.14")), eq(false));
+        assert_that!(supports_acp(Some("1.5.15")), eq(true));
+        assert_that!(supports_acp(Some("1.6.0")), eq(true));
+        assert_that!(supports_acp(None), eq(false));
+    }
+
+    #[gtest]
+    fn an_explicit_quota_reset_wins_over_the_relative_delay() -> Result<()> {
+        let reported_at = "2026-12-03T08:00:00Z".parse().or_fail()?;
+        let reset_at = "2026-12-03T10:00:00Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .or_fail()?;
+        assert_that!(
+            quota_reset_at(
+                r#"metadata:{"quotaResetTimeStamp":"2026-12-03T10:00:00Z","quotaResetDelay":"3h"}"#,
+                reported_at,
+            ),
+            some(eq(reset_at))
+        );
+        assert_that!(
+            quota_reset_at(
+                "Error 429, Message: Resets in 2h., Status: RESOURCE_EXHAUSTED",
+                reported_at
+            ),
+            none()
+        );
+        assert_that!(
+            quota_reset_at(
+                "Error 429, Message: Resets in 2h0m1s., Status: RESOURCE_EXHAUSTED",
+                reported_at
+            ),
+            some(eq(reset_at + chrono::TimeDelta::seconds(1)))
+        );
+        Ok(())
+    }
 }

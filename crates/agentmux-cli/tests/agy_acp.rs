@@ -1,0 +1,264 @@
+//! Antigravity's overlapping prompts through the real driver and steer mailbox.
+
+#![cfg(unix)]
+
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt as _;
+use std::sync::Arc;
+use std::time::Duration;
+
+use agentmux::delegate::{AccountChoice, Delegate, ModelId, Permissions, SandboxMode};
+use agentmux::launch::ProcessLauncher;
+use agentmux::run::{Retention, RunId, RunStore, StartRequest};
+use agentmux::transcript::{FailureKind, Outcome};
+use googletest::prelude::*;
+use indoc::indoc;
+
+const AGY: &str = indoc! {r#"
+    #!/bin/sh
+    case "$1" in --version) echo 1.5.22; exit 0;; esac
+    [ "$1" = acp ] || exit 2
+    [ "$2" = --gemini-dir ] || exit 2
+    grep -q '"write_file(\*)"' "$3/antigravity-cli/settings.json" || exit 2
+
+    id_from() {
+      printf '%s\n' "$1" | sed -n 's/.*"id":\([^,}]*\).*/\1/p'
+    }
+
+    reply() {
+      printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$(id_from "$1")" "$2"
+    }
+
+    update() {
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"2f1c6e0a-7d4b-4e1a-9c3f-5b8a0d2e6f71","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%s"}}}}\n' "$1"
+    }
+
+    result='{"stopReason":"end_turn"}'
+    options='[{"id":"model","name":"Model","type":"select","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Neon"}]}]'
+    logdir="$3/antigravity-cli/brain/2f1c6e0a-7d4b-4e1a-9c3f-5b8a0d2e6f71/.system_generated/logs"
+    mkdir -p "$logdir"
+    printf '%s\n' '{"type":"ERROR_MESSAGE","step_index":1,"error":"An earlier turn failed."}' > "$logdir/transcript.jsonl"
+    IFS= read -r line && reply "$line" '{"protocolVersion":1,"agentCapabilities":{}}'
+    IFS= read -r line && reply "$line" "{\"sessionId\":\"2f1c6e0a-7d4b-4e1a-9c3f-5b8a0d2e6f71\",\"configOptions\":$options}"
+    IFS= read -r line && reply "$line" "{\"configOptions\":$options}"
+    IFS= read -r original
+    case "$original" in
+      *"trial with native evidence and RPC error"*)
+        printf '%s\n' '{"type":"ERROR_MESSAGE","step_index":2,"error":"Individual quota reached. Resets in 1h2m3s."}' >> "$logdir/transcript.jsonl"
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"internal error"}}\n' "$(id_from "$original")"
+        exit 0
+        ;;
+      *"trial with native evidence"*)
+        printf '%s\n' '{"type":"ERROR_MESSAGE","step_index":2,"error":"Individual quota reached. Resets in 1h2m3s."}' >> "$logdir/transcript.jsonl"
+        reply "$original" "$result"
+        exit 0
+        ;;
+      *"trial with wire warning"*)
+        update '⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 1h2m3s.'
+        reply "$original" "$result"
+        exit 0
+        ;;
+      *"trial with reversed responses"*)
+        update 'Working'
+        IFS= read -r steer
+        reply "$steer" '{"stopReason":"end_turn","usage":{"inputTokens":7,"outputTokens":1,"totalTokens":8}}'
+        reply "$original" '{"stopReason":"cancelled","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}'
+        exit 0
+        ;;
+    esac
+    update 'Working'
+    IFS= read -r refused
+    reply "$refused" '{"stopReason":"refusal","usage":{"inputTokens":1,"outputTokens":0,"totalTokens":1}}'
+    IFS= read -r rejected
+    printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"waiting for an answer"}}\n' "$(id_from "$rejected")"
+    IFS= read -r steer
+    reply "$original" '{"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":2,"cachedReadTokens":11,"totalTokens":16}}'
+    update 'Changed direction'
+    reply "$steer" '{"stopReason":"end_turn","usage":{"inputTokens":7,"outputTokens":1,"cachedReadTokens":13,"totalTokens":21}}'
+    while IFS= read -r line; do :; done
+    "#};
+
+struct TestRun {
+    _root: tempfile::TempDir,
+    store: RunStore,
+    id: RunId,
+}
+
+fn start(question: &str) -> Result<TestRun> {
+    let root = tempfile::tempdir().or_fail()?;
+    let home = root.path().join("home");
+    let project = root.path().join("project");
+    std::fs::create_dir(&home).or_fail()?;
+    std::fs::create_dir(&project).or_fail()?;
+    let agy = root.path().join("agy");
+    std::fs::write(&agy, AGY).or_fail()?;
+    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).or_fail()?;
+    let env = BTreeMap::from([
+        (
+            "PATH".to_owned(),
+            format!("{}:/usr/bin:/bin", root.path().display()),
+        ),
+        ("HOME".to_owned(), home.display().to_string()),
+    ]);
+    let store = RunStore::open(
+        root.path().join("store"),
+        Arc::new(ProcessLauncher::new()),
+        env,
+    )
+    .or_fail()?
+    .with_driver(env!("CARGO_BIN_EXE_agentmux"));
+    let run = store.start(&StartRequest {
+        delegate: Delegate {
+            model: ModelId::parse("gemini-4-neon").or_fail()?,
+            effort: None,
+            account: AccountChoice::Default,
+            isolation: None,
+            permissions: Permissions::Agy {
+                sandbox: SandboxMode::ReadOnly,
+            },
+        },
+        question: question.to_owned(),
+        cwd: project,
+        retention: Retention::Ttl,
+        env: BTreeMap::new(),
+        billing: None,
+        force_codex_exec: false,
+        label: None,
+    })?;
+    Ok(TestRun {
+        _root: root,
+        store,
+        id: run.run_id,
+    })
+}
+
+#[gtest]
+#[tokio::test]
+async fn rejected_steer_leaves_the_original_open_and_accepted_steer_keeps_it_open() -> Result<()> {
+    let run = start("Start the review")?;
+    let TestRun { store, id, .. } = &run;
+    let exercise = async {
+        while !store.status(id)?.steerable {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let refused = store.steer(id, "Refused instruction").await;
+        assert_that!(
+            refused.map_err(|error| error.to_string()),
+            err(contains_substring("agy refused the replacement prompt"))
+        );
+        let rejected = store.steer(id, "Rejected instruction").await;
+        assert_that!(
+            rejected.map_err(|error| error.to_string()),
+            err(contains_substring("waiting for an answer"))
+        );
+        assert_that!(store.status(id)?.steerable, eq(true));
+        store.steer(id, "Change direction").await?;
+        let settled = store
+            .wait_for_settlement(&store.pin_turn(id, Some(1))?)
+            .await?;
+        assert_that!(
+            settled.outcome(),
+            matches_pattern!(Outcome::Completed {
+                usage: matches_pattern!(agentmux::transcript::Usage {
+                    input_tokens: eq(&Some(11)),
+                    output_tokens: eq(&Some(3)),
+                    cached_input_tokens: eq(&Some(24)),
+                    ..
+                }),
+                ..
+            })
+        );
+        assert_that!(store.status(id)?.usage.input_tokens, some(eq(35)));
+        let transcript = store.page(id, 0, usize::MAX)?.text;
+        assert_that!(transcript, contains_substring("### user (steer)"));
+        assert_that!(transcript, contains_substring("Changed direction"));
+        assert_that!(transcript, not(contains_substring("Rejected instruction")));
+        assert_that!(transcript, not(contains_substring("Refused instruction")));
+        Ok(())
+    };
+    match tokio::time::timeout(Duration::from_secs(12), exercise).await {
+        Ok(result) => result,
+        Err(error) => {
+            store.cancel(id).await?;
+            Err(error).or_fail()
+        }
+    }
+}
+
+#[gtest]
+#[tokio::test]
+async fn the_replacement_sets_the_outcome_in_either_response_order() -> Result<()> {
+    let run = start("trial with reversed responses")?;
+    let TestRun { store, id, .. } = &run;
+    let exercise = async {
+        while !store.status(id)?.steerable {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        store.steer(id, "Change direction").await?;
+        let settled = store
+            .wait_for_settlement(&store.pin_turn(id, Some(1))?)
+            .await?;
+        assert_that!(
+            settled.outcome(),
+            matches_pattern!(Outcome::Completed {
+                usage: matches_pattern!(agentmux::transcript::Usage {
+                    input_tokens: eq(&Some(10)),
+                    output_tokens: eq(&Some(3)),
+                    ..
+                }),
+                ..
+            })
+        );
+        Ok(())
+    };
+    match tokio::time::timeout(Duration::from_secs(8), exercise).await {
+        Ok(result) => result,
+        Err(error) => {
+            store.cancel(id).await?;
+            Err(error).or_fail()
+        }
+    }
+}
+
+/// Only a native error recorded during this turn can schedule recovery from a quota stop.
+#[gtest]
+#[tokio::test]
+async fn quota_errors_fail_the_turn_and_only_native_evidence_sets_the_reset() -> Result<()> {
+    for (question, kind, reset_known) in [
+        ("trial with wire warning", FailureKind::Unclassified, false),
+        ("trial with native evidence", FailureKind::RateLimited, true),
+        (
+            "trial with native evidence and RPC error",
+            FailureKind::RateLimited,
+            true,
+        ),
+    ] {
+        let run = start(question)?;
+        let result = tokio::time::timeout(
+            Duration::from_secs(8),
+            run.store
+                .wait_for_settlement(&run.store.pin_turn(&run.id, Some(1))?),
+        )
+        .await;
+        let settled = match result {
+            Ok(settled) => settled?,
+            Err(error) => {
+                run.store.cancel(&run.id).await?;
+                return Err(error).or_fail();
+            }
+        };
+        assert_that!(
+            settled.outcome(),
+            matches_pattern!(Outcome::Failed {
+                kind: eq(&kind),
+                detail: contains_substring("Individual quota reached"),
+            }),
+            "{question}"
+        );
+        assert_that!(
+            run.store.status(&run.id)?.usage_window.is_some(),
+            eq(reset_known)
+        );
+    }
+    Ok(())
+}

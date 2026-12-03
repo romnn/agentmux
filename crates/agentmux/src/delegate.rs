@@ -1814,7 +1814,14 @@ impl Delegate {
             Permissions::Codex(permissions) => {
                 codex::prepare(self, *permissions, invocation, request)
             }
-            Permissions::Agy { .. } => Ok(agy::prepare(invocation)),
+            Permissions::Agy { sandbox } => match request.agy_launch {
+                crate::config::AgyLaunch::Acp if agy::supports_acp(request.cli_version) => {
+                    agy::acp::prepare(self, invocation, request, *sandbox)
+                }
+                crate::config::AgyLaunch::Acp | crate::config::AgyLaunch::Headless => {
+                    Ok(agy::prepare(invocation))
+                }
+            },
             Permissions::Pi { .. } => pi::prepare(self, invocation, request),
             Permissions::Opencode => opencode::prepare(self, invocation, request),
         }
@@ -1856,6 +1863,8 @@ pub(crate) struct LaunchRequest<'a> {
     pub(crate) supervisor: bool,
     /// The agentmux executable that drives a delegate's CLI in its place, when the store has one.
     pub(crate) driver: Option<&'a Path>,
+    /// Which Antigravity interface to launch.
+    pub(crate) agy_launch: crate::config::AgyLaunch,
     /// Whether this Codex turn runs with `codex exec` even with a driver; only Codex reads it.
     pub(crate) codex_exec: bool,
     /// The provider an opencode consultation's first turn pinned, when its model selects one;
@@ -1882,6 +1891,8 @@ pub(crate) struct PreparedLaunch {
 
 /// The plan of a driver that stands in for a vendor's CLI, by the driver that reads it.
 pub(crate) enum DriverPlan {
+    /// `agy-acp`'s.
+    Agy(agy::acp::Plan),
     /// `codex-app-server`'s.
     Codex(crate::appserver::DriverPlan),
     /// `pi-rpc`'s.

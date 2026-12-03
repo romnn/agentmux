@@ -88,7 +88,7 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    if let Some(status) = drive(&cli.command) {
+    if let Some(status) = drive(&cli.command).await {
         std::process::exit(status);
     }
     // The supervisor is no front end either: the store it opens is the one its plan names, and
@@ -163,7 +163,8 @@ async fn main() -> Result<()> {
             report::list(&runs, filter.filters(), cli.json)
         }
         // Dispatched before the store was opened.
-        Command::CodexAppServer(_)
+        Command::AgyAcp(_)
+        | Command::CodexAppServer(_)
         | Command::PiRpc(_)
         | Command::OpencodeServe(_)
         | Command::Supervise(_) => Ok(()),
@@ -183,8 +184,9 @@ async fn main() -> Result<()> {
 ///
 /// A driver is a delegate, not a front end: it opens no store and serves nobody, and its exit
 /// status is what the store reads when the turn's stream says nothing.
-fn drive(command: &Command) -> Option<i32> {
+async fn drive(command: &Command) -> Option<i32> {
     Some(match command {
+        Command::AgyAcp(args) => agentmux::vendor::agy::acp::drive(&args.plan_path).await,
         Command::CodexAppServer(args) => agentmux::appserver::drive(&args.plan_path),
         Command::PiRpc(args) => agentmux::vendor::pi::driver::drive(&args.plan_path),
         Command::OpencodeServe(args) => agentmux::vendor::opencode::driver::drive(&args.plan_path),

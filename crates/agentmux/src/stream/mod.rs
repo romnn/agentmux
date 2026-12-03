@@ -102,7 +102,7 @@ pub fn fold(vendor: Vendor, index: u32, question: &str, events: &str) -> Fold {
     match vendor {
         Vendor::Claude => claude::fold::fold(index, question, events),
         Vendor::Codex => codex::fold::fold(index, question, events),
-        Vendor::Agy => agy::fold::fold(index, question, events),
+        Vendor::Agy => agy::fold_turn(index, question, events),
         Vendor::Pi => pi::fold::fold(index, question, events),
         Vendor::Opencode => opencode::fold::fold(index, question, events),
     }

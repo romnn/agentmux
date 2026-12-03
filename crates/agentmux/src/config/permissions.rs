@@ -278,9 +278,23 @@ pub struct AgyPolicy {
 /// `[agy.defaults]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgyDefaults {
+    /// Which Antigravity interface to launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<AgyLaunch>,
     /// Whether to run agy in a home of its own rather than the user's; `false` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ignore_user_config: Option<bool>,
+}
+
+/// How agentmux runs a turn with Antigravity.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgyLaunch {
+    /// Use the official ACP server when the installed version supports steering.
+    #[default]
+    Acp,
+    /// Use the headless stream-json CLI.
+    Headless,
 }
 
 /// `[agy.limits]`.

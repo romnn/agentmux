@@ -391,6 +391,11 @@ impl RunStore {
             &meta,
             &next,
             Resolution::Inherited(Inherited {
+                agy_launch: if dir.agy_plan_path().is_file() {
+                    crate::config::AgyLaunch::Acp
+                } else {
+                    crate::config::AgyLaunch::Headless
+                },
                 billing: plan.producer.billing,
                 attempt: ResumeAttempt {
                     attempt,

@@ -125,6 +125,13 @@ pub(super) enum Resolution<'a> {
 }
 
 impl Resolution<'_> {
+    fn agy_launch(self) -> crate::config::AgyLaunch {
+        match self {
+            Self::Configured(config) => config.agy.defaults.launch.unwrap_or_default(),
+            Self::Inherited(inherited) => inherited.agy_launch,
+        }
+    }
+
     /// What a launch of `delegate`, a turn of the consultation `meta` records, starts from, with
     /// `host_env` the environment the store was opened with.
     fn resolve(
@@ -166,6 +173,8 @@ pub(super) struct Inherited<'a> {
     pub(super) billing: Billing,
     /// Which automatic resume in a row this is.
     pub(super) attempt: ResumeAttempt,
+    /// Which Antigravity interface the preceding turn used.
+    pub(super) agy_launch: crate::config::AgyLaunch,
     /// The configuration the preceding opencode driver read.
     pub(super) opencode_config_dir: Option<&'a Path>,
 }
@@ -1042,6 +1051,7 @@ fn unsaved_session_store(
 /// Write the plan a turn's driver runs under where that driver reads it.
 fn write_driver_plan(turn: &TurnDir, plan: &DriverPlan) -> Result<(), RunError> {
     match plan {
+        DriverPlan::Agy(plan) => write_json(&turn.agy_plan_path(), plan),
         DriverPlan::Codex(plan) => write_json(&turn.app_server_plan_path(), plan),
         DriverPlan::Pi(plan) => write_json(&turn.pi_plan_path(), plan),
         DriverPlan::Opencode(plan) => write_json(&turn.opencode_plan_path(), plan),
@@ -1188,6 +1198,7 @@ impl RunStore {
                 cli_version: cli_version.as_deref(),
                 supervisor: self.supervisor.is_some(),
                 driver: self.driver.as_ref().map(super::Executable::path),
+                agy_launch: resolution.agy_launch(),
                 codex_exec: meta.force_codex_exec || self.codex_exec,
                 opencode_provider: meta.opencode_provider.as_ref(),
                 opencode_config_dir: account_config_dir.as_deref(),

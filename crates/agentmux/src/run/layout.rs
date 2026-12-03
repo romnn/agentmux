@@ -21,7 +21,7 @@ pub(crate) struct TurnDir {
 }
 
 impl TurnDir {
-    pub(super) fn question(&self) -> PathBuf {
+    pub(crate) fn question(&self) -> PathBuf {
         self.root.join("question.md")
     }
     /// The question as a CLI that reads it as a record takes it, which only a launch whose vendor
@@ -100,6 +100,10 @@ impl TurnDir {
     /// The plan a turn driven over the app-server runs under.
     pub(crate) fn app_server_plan_path(&self) -> PathBuf {
         self.root.join("app-server.json")
+    }
+    /// The plan an Antigravity ACP turn's driver runs under.
+    pub(crate) fn agy_plan_path(&self) -> PathBuf {
+        self.root.join("agy-acp.json")
     }
     /// The plan a pi turn's driver runs under.
     pub(crate) fn pi_plan_path(&self) -> PathBuf {

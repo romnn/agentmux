@@ -499,7 +499,7 @@ pub enum UnsteerableReason {
     CodexExec,
     /// An isolated Codex delegate, which only `codex exec` can run.
     CodexIsolated,
-    /// An agy delegate, which runs a line written to it mid-turn only as a turn of its own.
+    /// An Antigravity delegate using headless stream-json.
     AgyQueuesInput,
 }
 
@@ -530,9 +530,10 @@ impl std::fmt::Display for UnsteerableReason {
                  which a follow-up may also ask for"
             }
             Self::AgyQueuesInput => {
-                "agy runs a message written to it while a turn runs only as a new turn once that \
-                 one has finished, so nothing reaches the running turn. Wait for it and ask with \
-                 `follow_up`, or `cancel` it and go on with `continue_fresh`"
+                "headless agy runs a message written to it while a turn runs only as a new turn \
+                 once that one has finished. Wait for it and ask with `follow_up`, or `cancel` it \
+                 and go on with `continue_fresh`. A new Antigravity consultation over ACP can \
+                 be steered"
             }
         })
     }
