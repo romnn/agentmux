@@ -1,0 +1,273 @@
+//! ACP prompts that belong to one agentmux turn.
+
+use std::collections::HashSet;
+use std::io::Write;
+use std::time::Duration;
+
+use agent_client_protocol::v1::schema::{
+    ContentBlock, PromptResponse, SessionUpdate, StopReason, ToolCallId, ToolCallStatus,
+};
+use tokio::time::Instant;
+
+use super::{capture, record};
+use crate::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply};
+
+pub(super) type PromptResult = agent_client_protocol::Result<Box<PromptResponse>>;
+
+enum Overlap {
+    BothRunning,
+    OriginalFinished(PromptResult),
+    ReplacementFinished(Box<PromptResponse>),
+}
+
+struct Steer {
+    prompt: u64,
+    claim: ClaimedSteer,
+    overlap: Overlap,
+}
+
+pub(super) struct Prompts {
+    mailbox: Mailbox,
+    active: u64,
+    last: u64,
+    pending: Option<Steer>,
+}
+
+impl Prompts {
+    pub(super) fn new(mailbox: Mailbox) -> Self {
+        Self {
+            mailbox,
+            active: 0,
+            last: 0,
+            pending: None,
+        }
+    }
+
+    pub(super) fn next(&mut self) -> Option<(u64, String)> {
+        if self.pending.is_some() {
+            return None;
+        }
+        let claim = self.mailbox.claim_next()?;
+        let Some(text) = claim.request.message().map(str::to_owned) else {
+            self.reply(
+                &claim,
+                &SteerReply::Rejected {
+                    reason: "agy expects an ordinary steer".into(),
+                },
+            );
+            return None;
+        };
+        self.last += 1;
+        self.pending = Some(Steer {
+            prompt: self.last,
+            claim,
+            overlap: Overlap::BothRunning,
+        });
+        Some((self.last, text))
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        update: &SessionUpdate,
+        capture: &mut impl Write,
+    ) -> agent_client_protocol::Result<()> {
+        // Once the first prompt yields, new model activity belongs to the prompt that took over.
+        // Old tool status updates can still arrive and do not establish that it started.
+        if starts_prompt(update)
+            && let Some(steer) = self
+                .pending
+                .take_if(|steer| matches!(steer.overlap, Overlap::OriginalFinished(_)))
+        {
+            if let Overlap::OriginalFinished(Ok(response)) = steer.overlap {
+                record_usage(capture, &response)?;
+            }
+            self.accept(capture, &steer.claim)?;
+            self.active = steer.prompt;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(
+        &mut self,
+        prompt: u64,
+        result: PromptResult,
+        capture: &mut impl Write,
+    ) -> agent_client_protocol::Result<Option<PromptResult>> {
+        if prompt == self.active {
+            let Some(mut steer) = self.pending.take() else {
+                return Ok(Some(result));
+            };
+            if let Overlap::ReplacementFinished(replacement) = steer.overlap {
+                if let Ok(response) = result {
+                    record_usage(capture, &response)?;
+                }
+                return Ok(Some(Ok(replacement)));
+            }
+            steer.overlap = Overlap::OriginalFinished(result);
+            self.pending = Some(steer);
+            return Ok(None);
+        }
+        let Some(mut steer) = self.pending.take_if(|steer| steer.prompt == prompt) else {
+            return Ok(None);
+        };
+        let rejection = match &result {
+            Ok(response) if response.stop_reason == StopReason::Refusal => {
+                Some("agy refused the replacement prompt".to_owned())
+            }
+            Ok(response) if response.stop_reason == StopReason::Cancelled => {
+                Some("agy cancelled the replacement prompt".to_owned())
+            }
+            Ok(_) => None,
+            Err(error) => Some(error.to_string()),
+        };
+        if let Some(reason) = rejection {
+            if let Ok(response) = result {
+                record_usage(capture, &response)?;
+            }
+            self.reply(&steer.claim, &SteerReply::Rejected { reason });
+            return Ok(match steer.overlap {
+                Overlap::OriginalFinished(original) => Some(original),
+                _ => None,
+            });
+        }
+        let response = result?;
+        self.accept(capture, &steer.claim)?;
+        if let Overlap::OriginalFinished(first) = steer.overlap {
+            if let Ok(response) = first {
+                record_usage(capture, &response)?;
+            }
+            return Ok(Some(Ok(response)));
+        }
+        steer.overlap = Overlap::ReplacementFinished(response);
+        self.pending = Some(steer);
+        Ok(None)
+    }
+
+    fn accept(
+        &self,
+        output: &mut impl Write,
+        claim: &ClaimedSteer,
+    ) -> agent_client_protocol::Result<()> {
+        if let Some(text) = claim.request.message() {
+            record(
+                output,
+                &capture::Event::Steer {
+                    text: text.to_owned(),
+                },
+            )?;
+        }
+        self.reply(claim, &SteerReply::Accepted);
+        Ok(())
+    }
+
+    fn reply(&self, claim: &ClaimedSteer, reply: &SteerReply) {
+        if let Err(error) = self.mailbox.write_reply(claim, reply) {
+            tracing::warn!(%error, "cannot answer an agy steer");
+        }
+    }
+}
+
+fn starts_prompt(update: &SessionUpdate) -> bool {
+    match update {
+        SessionUpdate::AgentMessageChunk(chunk) => match &chunk.content {
+            ContentBlock::Text(chunk) => {
+                !chunk.text.trim().is_empty() && capture::terminal_warning(&chunk.text).is_none()
+            }
+            _ => true,
+        },
+        SessionUpdate::AgentThoughtChunk(_) | SessionUpdate::ToolCall(_) => true,
+        _ => false,
+    }
+}
+
+fn record_usage(
+    output: &mut impl Write,
+    response: &PromptResponse,
+) -> agent_client_protocol::Result<()> {
+    if let Some(usage) = &response.usage {
+        record(
+            output,
+            &capture::Event::Spent {
+                usage: capture::prompt_usage(usage),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) struct Progress {
+    last: Instant,
+    tools: HashSet<ToolCallId>,
+}
+
+impl Progress {
+    pub(super) fn new() -> Self {
+        Self {
+            last: Instant::now(),
+            tools: HashSet::new(),
+        }
+    }
+
+    pub(super) fn update(&mut self) {
+        self.last = Instant::now();
+    }
+
+    pub(super) fn observe(&mut self, update: &SessionUpdate) {
+        match update {
+            SessionUpdate::ToolCall(tool) => self.tool(&tool.tool_call_id, tool.status),
+            SessionUpdate::ToolCallUpdate(tool) => {
+                if let Some(status) = tool.fields.status {
+                    self.tool(&tool.tool_call_id, status);
+                }
+            }
+            SessionUpdate::AgentMessageChunk(_) | SessionUpdate::AgentThoughtChunk(_) => {
+                self.update();
+            }
+            _ => {}
+        }
+    }
+
+    fn tool(&mut self, id: &ToolCallId, status: ToolCallStatus) {
+        self.update();
+        match status {
+            ToolCallStatus::Pending | ToolCallStatus::InProgress => {
+                self.tools.insert(id.clone());
+            }
+            _ => {
+                self.tools.remove(id);
+            }
+        }
+    }
+
+    pub(super) fn stalled(&self) -> bool {
+        self.tools.is_empty() && self.last.elapsed() >= Duration::from_mins(15)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use agent_client_protocol::v1::schema::{ToolCall, ToolCallUpdate, ToolCallUpdateFields};
+    use googletest::prelude::*;
+
+    use super::*;
+
+    /// A reported tool pauses the inactivity timer until its terminal update.
+    #[gtest]
+    #[tokio::test(start_paused = true)]
+    async fn a_long_running_tool_does_not_time_out_the_prompt() {
+        let mut progress = Progress::new();
+        let id = ToolCallId::new("shell");
+        progress.observe(&SessionUpdate::ToolCall(
+            ToolCall::new(id.clone(), "Build").status(ToolCallStatus::InProgress),
+        ));
+        tokio::time::advance(Duration::from_mins(30)).await;
+        assert_that!(progress.stalled(), eq(false));
+        progress.observe(&SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            id,
+            ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
+        )));
+        assert_that!(progress.stalled(), eq(false));
+        tokio::time::advance(Duration::from_mins(15)).await;
+        assert_that!(progress.stalled(), eq(true));
+    }
+}

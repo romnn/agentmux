@@ -1185,11 +1185,12 @@ itself cannot go on — a content filter refusing turn after turn however you re
 instruction to a turn that is still running, which the delegate sees before its next model call;
 only a turn `status` reports as `steerable: yes` takes one: a running `claude` turn until it has
 reported its result, a running `codex` turn whose consultation inherits its account's
-settings, because only those are launched over Codex's app-server, and a running `pi` or
-`opencode` turn until it ends. Their steer is confirmed when the delegate takes it between model
+settings, because only those are launched over Codex's app-server, a running `agy` turn
+over Antigravity ACP, and a running `pi` or `opencode` turn until it ends. Their steer is confirmed when the delegate takes it between model
 calls, which on a slow model can take longer than `steer` waits: an unconfirmed steer may still be
-taken, so read the transcript before resending it. One that arrives after the turn has ended is
-refused.
+taken, so read the transcript before resending it. Agentmux refuses to dispatch a steer
+once it sees the turn end. Antigravity can take an in-flight message as its next native prompt.
+Agentmux keeps that reply within the current consultation turn.
 
 Delegate questions appear as `### assistant (question)` in the transcript and in `status`.
 Use `or_delegate_question: true` with `wait` to hear a question while the turn is running. Rearm
@@ -1197,7 +1198,7 @@ the wait with `delegate_questions_seen` set to the last question number it retur
 Claude and opencode questions with a `reply_to` target take an addressed `steer` reply
 with one answer per prompt. Omit the answers to decline. A request still waiting after two minutes
 is declined. Codex app-server questions take a regular `steer` or `follow_up`. Pi dialogs are
-reported and declined. Headless agy questions are reported at settlement and take a `follow_up`.
+reported and declined. AGY questions take a `follow_up`. Headless AGY reports them at settlement.
 
 A turn that fails because the vendor's model is overloaded is resumed by agentmux itself: after a
 short wait it sends "continue" in the same session as the next turn, waiting longer each time the

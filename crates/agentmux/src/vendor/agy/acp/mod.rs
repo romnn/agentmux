@@ -1,0 +1,441 @@
+//! One Antigravity turn over ACP v1, with the run store's steer mailbox.
+
+mod capture;
+mod native;
+mod profile;
+mod prompts;
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use agent_client_protocol::v1::{ConnectionTo, schema as wire};
+use agent_client_protocol::{Agent, ByteStreams, Client, schema::ProtocolVersion};
+use blocking::Unblock;
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use crate::delegate::{
+    Billing, Delegate, DelegateError, DriverPlan, Effort, Invocation, LaunchRequest, ModelId,
+    PreparedLaunch, SandboxMode, SessionRef,
+};
+use crate::driver::mailbox::Mailbox;
+use crate::driver::{
+    DescendantMonitor, DriverOutcome, DriverTimeouts, LAUNCH_RECORD_WAIT, POLL_INTERVAL, Server,
+    adopt_orphans, confirm_launch, contain_descendants, keep_left_running, spawn_server,
+    stop_server,
+};
+use crate::run::{LaunchMode, layout::TurnDir};
+
+pub(super) use capture::fold;
+
+pub(crate) const SUBCOMMAND: &str = "agy-acp";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Plan {
+    turn_dir: PathBuf,
+    cwd: PathBuf,
+    profile: PathBuf,
+    settings: String,
+    sandbox: SandboxMode,
+    model: ModelId,
+    effort: Option<Effort>,
+    resume: Option<SessionRef>,
+    billing: Billing,
+}
+
+impl Plan {
+    fn turn(&self) -> TurnDir {
+        TurnDir {
+            root: self.turn_dir.clone(),
+        }
+    }
+
+    fn mailbox(&self) -> Mailbox {
+        Mailbox::new(self.turn().steer_dir())
+    }
+}
+
+pub(crate) fn prepare(
+    delegate: &Delegate,
+    mut invocation: Invocation,
+    request: &LaunchRequest<'_>,
+    sandbox: SandboxMode,
+) -> Result<PreparedLaunch, DelegateError> {
+    let Some(driver) = request.driver else {
+        return Ok(super::headless::prepare(invocation));
+    };
+    let Some(profile) = super::config_dir(invocation.env()) else {
+        return Ok(super::headless::prepare(invocation));
+    };
+    let settings = invocation
+        .args()
+        .last()
+        .ok_or_else(|| DelegateError::Environment("the agy invocation has no settings".into()))?;
+    let plan = Plan {
+        turn_dir: request.turn.root.clone(),
+        cwd: request.cwd.to_path_buf(),
+        profile: request.cwd.join(profile),
+        settings: settings.clone(),
+        sandbox,
+        model: delegate.model.clone(),
+        effort: delegate.effort.clone(),
+        resume: request.resume.cloned(),
+        billing: invocation.billing(),
+    };
+    invocation.set_driver_command(driver, SUBCOMMAND, &request.turn.agy_plan_path());
+    Ok(PreparedLaunch {
+        invocation,
+        mode: LaunchMode::Driven,
+        driver_plan: Some(DriverPlan::Agy(plan)),
+    })
+}
+
+/// Run the AGY ACP driver for the turn named in its plan.
+#[must_use]
+pub async fn drive(plan_path: &Path) -> i32 {
+    let result = async {
+        let plan: Plan = serde_json::from_reader(std::fs::File::open(plan_path)?)?;
+        confirm_launch(&plan.turn(), LAUNCH_RECORD_WAIT)?;
+        let question = std::fs::read_to_string(plan.turn().question())?;
+        let profile = profile::Profile::open(&plan)?;
+        let adopting = adopt_orphans();
+        contain_descendants();
+        let Server {
+            mut child,
+            to_server,
+        } = spawn_server(
+            "agy",
+            &profile.args(plan.sandbox),
+            &plan.cwd,
+            plan.billing,
+            &profile.environment(),
+            false,
+        )?;
+        let descendants = (!cfg!(windows)).then(|| DescendantMonitor::start(child.id(), adopting));
+        let result = match (child.stdout.take(), to_server.try_clone()) {
+            (Some(output), Ok(input)) => {
+                let io = ByteStreams::new(Unblock::new(input), Unblock::new(output));
+                connect(io, &plan, question).await
+            }
+            _ => Err(wire_error("agy did not provide stdio")),
+        };
+        let left_running = stop_server(
+            &mut child,
+            to_server,
+            descendants.map(DescendantMonitor::stop).unwrap_or_default(),
+        );
+        keep_left_running(&plan.turn(), left_running);
+        Ok::<DriverOutcome, Box<dyn std::error::Error>>(result?)
+    }
+    .await;
+    match result {
+        Ok(outcome) => outcome.exit_code(),
+        Err(error) => {
+            eprintln!("agentmux: agy ACP: {error}");
+            1
+        }
+    }
+}
+
+async fn connect(
+    transport: impl agent_client_protocol::ConnectTo<Client>,
+    plan: &Plan,
+    question: String,
+) -> agent_client_protocol::Result<DriverOutcome> {
+    let (traffic, receiver) = unbounded_channel();
+    let notifications = traffic.clone();
+    let questions = traffic.clone();
+    let mut outcome = DriverOutcome::Failed("agy closed its ACP connection".into());
+    Client
+        .v1()
+        .on_receive_notification(
+            async move |update: wire::SessionNotification, _| {
+                let _ = notifications.send(Traffic::Update(Box::new(update)));
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_request(
+            async |request: wire::RequestPermissionRequest, responder, _| {
+                let outcome = request
+                    .options
+                    .into_iter()
+                    .find(|option| option.kind == wire::PermissionOptionKind::RejectOnce)
+                    .map_or(wire::RequestPermissionOutcome::Cancelled, |option| {
+                        wire::RequestPermissionOutcome::Selected(
+                            wire::SelectedPermissionOutcome::new(option.option_id),
+                        )
+                    });
+                responder.respond(wire::RequestPermissionResponse::new(outcome))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: wire::CreateElicitationRequest, responder, _| {
+                let _ = questions.send(Traffic::Question(Box::new(request)));
+                responder.respond(wire::CreateElicitationResponse::new(
+                    wire::ElicitationAction::Decline,
+                ))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .connect_with(transport, async |connection: ConnectionTo<Agent>| {
+            outcome = run_turn(&connection, plan, question, traffic, receiver).await?;
+            Ok(())
+        })
+        .await?;
+    Ok(outcome)
+}
+
+async fn setup(
+    connection: &ConnectionTo<Agent>,
+    plan: &Plan,
+) -> agent_client_protocol::Result<(wire::SessionId, String)> {
+    let response = connection
+        .send_request(
+            wire::InitializeRequest::new(ProtocolVersion::V1).client_capabilities(
+                wire::ClientCapabilities::new().elicitation(
+                    wire::ElicitationCapabilities::new()
+                        .form(wire::ElicitationFormCapabilities::new()),
+                ),
+            ),
+        )
+        .block_task()
+        .await?;
+    if response.protocol_version != ProtocolVersion::V1 {
+        return Err(wire_error("agy did not negotiate ACP v1"));
+    }
+    let (session, options) = if let Some(resume) = &plan.resume {
+        let session = wire::SessionId::new(resume.as_str());
+        let response = connection
+            .send_request(wire::ResumeSessionRequest::new(
+                session.clone(),
+                plan.cwd.clone(),
+            ))
+            .block_task()
+            .await?;
+        (session, response.config_options)
+    } else {
+        let response = connection
+            .send_request(wire::NewSessionRequest::new(plan.cwd.clone()))
+            .block_task()
+            .await?;
+        (response.session_id, response.config_options)
+    };
+    let requested = plan.model.as_str();
+    let (model, bundled_effort) = requested
+        .rsplit_once('-')
+        .filter(|(_, suffix)| matches!(*suffix, "low" | "medium" | "high" | "xhigh" | "max"))
+        .map_or((requested, None), |(model, suffix)| (model, Some(suffix)));
+    let effort = plan.effort.as_ref().map(Effort::as_str).or(bundled_effort);
+    let options = options.unwrap_or_default();
+    if options.iter().any(|option| option.id.0.as_ref() == "model") {
+        connection
+            .send_request(wire::SetSessionConfigOptionRequest::new(
+                session.clone(),
+                "model",
+                model,
+            ))
+            .block_task()
+            .await
+            .map_err(|error| {
+                if error.code == agent_client_protocol::ErrorCode::INVALID_PARAMS {
+                    wire_error(format!("invalid model selection {requested}: {error}"))
+                } else {
+                    error
+                }
+            })?;
+    } else {
+        return Err(wire_error("agy did not advertise its model selector"));
+    }
+    if let Some(effort) = effort {
+        connection
+            .send_request(wire::SetSessionConfigOptionRequest::new(
+                session.clone(),
+                "thought_level",
+                effort,
+            ))
+            .block_task()
+            .await?;
+    }
+    if plan.sandbox == SandboxMode::WorkspaceWrite {
+        connection
+            .send_request(wire::SetSessionModeRequest::new(
+                session.clone(),
+                "accept-edits",
+            ))
+            .block_task()
+            .await?;
+    }
+    Ok((session, model.to_owned()))
+}
+
+enum Traffic {
+    Update(Box<wire::SessionNotification>),
+    Question(Box<wire::CreateElicitationRequest>),
+    Finished {
+        prompt: u64,
+        result: prompts::PromptResult,
+    },
+}
+
+fn send_prompt(
+    connection: &ConnectionTo<Agent>,
+    session: &wire::SessionId,
+    text: String,
+    prompt: u64,
+    traffic: &UnboundedSender<Traffic>,
+) -> agent_client_protocol::Result<()> {
+    let traffic = traffic.clone();
+    connection
+        .prepare_request(wire::PromptRequest::new(session.clone(), vec![text.into()]))
+        .on_receiving_result(async move |result| {
+            let _ = traffic.send(Traffic::Finished {
+                prompt,
+                result: result.map(Box::new),
+            });
+            Ok(())
+        })
+}
+
+async fn start_session(
+    connection: &ConnectionTo<Agent>,
+    plan: &Plan,
+) -> agent_client_protocol::Result<Option<(wire::SessionId, String)>> {
+    let turn = plan.turn();
+    let timeouts = DriverTimeouts::default();
+    let mut poll = tokio::time::interval(POLL_INTERVAL);
+    let setup = tokio::time::timeout(timeouts.setup_response, setup(connection, plan));
+    tokio::pin!(setup);
+    loop {
+        tokio::select! {
+            result = &mut setup => {
+                return result.map_err(|_| wire_error("agy ACP setup timed out"))?.map(Some);
+            }
+            _ = poll.tick() => {
+                if turn.cancelling().exists() {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+}
+
+async fn cancel_prompt(
+    connection: &ConnectionTo<Agent>,
+    session: wire::SessionId,
+    mut receiver: UnboundedReceiver<Traffic>,
+) -> agent_client_protocol::Result<DriverOutcome> {
+    connection.send_notification(wire::CancelNotification::new(session))?;
+    let _ = tokio::time::timeout(DriverTimeouts::default().interrupt_completion, async {
+        while let Some(message) = receiver.recv().await {
+            if matches!(message, Traffic::Finished { .. }) {
+                break;
+            }
+        }
+    })
+    .await;
+    Ok(DriverOutcome::Cancelled)
+}
+
+async fn run_turn(
+    connection: &ConnectionTo<Agent>,
+    plan: &Plan,
+    question: String,
+    traffic: UnboundedSender<Traffic>,
+    mut receiver: UnboundedReceiver<Traffic>,
+) -> agent_client_protocol::Result<DriverOutcome> {
+    let turn = plan.turn();
+    let mut poll = tokio::time::interval(POLL_INTERVAL);
+    let mut capture = std::io::BufWriter::new(std::io::stdout());
+    let (session, model) = match start_session(connection, plan).await {
+        Ok(Some(started)) => started,
+        Ok(None) => return Ok(DriverOutcome::Cancelled),
+        Err(error) => return fail(&mut capture, error.to_string()),
+    };
+    while receiver.try_recv().is_ok() {}
+    record(
+        &mut capture,
+        &capture::Event::Started {
+            session: session.0.to_string(),
+            model,
+        },
+    )?;
+    let native = native::Transcript::before_prompt(&plan.profile, &session.0);
+    let mut prompts = prompts::Prompts::new(plan.mailbox());
+    let mut progress = prompts::Progress::new();
+    send_prompt(connection, &session, question, 0, &traffic)?;
+    let outcome = loop {
+        tokio::select! {
+            biased;
+            message = receiver.recv() => match message {
+                Some(Traffic::Update(update)) if update.session_id == session => {
+                    progress.observe(&update.update);
+                    prompts.observe(&update.update, &mut capture)?;
+                    record(&mut capture, &capture::Event::Update { update })?;
+                }
+                Some(Traffic::Finished { prompt, result }) => {
+                    if let Some(result) = prompts.finish(prompt, result, &mut capture)? {
+                        break result;
+                    }
+                }
+                Some(Traffic::Question(question)) => {
+                    progress.update();
+                    record(&mut capture, &capture::Event::Question { question })?;
+                }
+                Some(Traffic::Update(_)) => {}
+                None => return Err(wire_error("agy closed the ACP connection")),
+            },
+            _ = poll.tick() => {
+                if turn.cancelling().exists() {
+                    return cancel_prompt(connection, session, receiver).await;
+                }
+                if progress.stalled() {
+                    let detail = native.as_ref().and_then(native::Transcript::terminal_error)
+                        .unwrap_or_else(|| "agy ACP sent no progress for 15 minutes".into());
+                    let outcome = fail(&mut capture, detail)?;
+                    if let Err(error) = cancel_prompt(connection, session, receiver).await {
+                        tracing::warn!(%error, "cannot cancel the stalled agy prompt");
+                    }
+                    return Ok(outcome);
+                }
+                if let Some((prompt, text)) = prompts.next() {
+                    progress.update();
+                    send_prompt(connection, &session, text, prompt, &traffic)?;
+                }
+            }
+        }
+    };
+    let native_error = native.as_ref().and_then(native::Transcript::terminal_error);
+    let terminal = match outcome {
+        Ok(response) => capture::Event::Finished {
+            response,
+            native_error,
+        },
+        Err(error) => {
+            return fail(
+                &mut capture,
+                native_error.unwrap_or_else(|| error.to_string()),
+            );
+        }
+    };
+    record(&mut capture, &terminal)?;
+    Ok(DriverOutcome::TurnEnded)
+}
+
+fn fail(capture: &mut impl Write, detail: String) -> agent_client_protocol::Result<DriverOutcome> {
+    record(capture, &capture::Event::Failed { detail })?;
+    Ok(DriverOutcome::TurnEnded)
+}
+
+fn record(output: &mut impl Write, event: &capture::Event) -> agent_client_protocol::Result<()> {
+    serde_json::to_writer(&mut *output, event).map_err(wire_error)?;
+    writeln!(output)
+        .and_then(|()| output.flush())
+        .map_err(wire_error)
+}
+
+fn wire_error(error: impl std::fmt::Display) -> agent_client_protocol::Error {
+    agent_client_protocol::Error::internal_error()
+        .data(serde_json::Value::String(error.to_string()))
+}

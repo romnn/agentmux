@@ -22,7 +22,9 @@ workspace = true
 clap = ["dep:clap"]
 
 [dependencies]
+agent-client-protocol.workspace = true
 base64.workspace = true
+blocking.workspace = true
 codex-app-server-protocol = { path = "../codex-app-server-protocol" }
 chrono = { workspace = true, features = ["serde"] }
 clap = { workspace = true, optional = true }
@@ -36,9 +38,7 @@ sysinfo.workspace = true
 # Captures what a CLI prints for `--version` without a pipe its descendants could hold open.
 tempfile.workspace = true
 thiserror.workspace = true
-# Only the timer, for the bounded wait in `run`.
-# The binary pulls in the full runtime.
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 toml.workspace = true
 tracing.workspace = true
 ureq.workspace = true
@@ -49,6 +49,7 @@ uuid = { workspace = true, features = ["v4"] }
 nix = { workspace = true, features = ["process", "signal", "user"] }
 
 [target.'cfg(windows)'.dependencies]
+junction.workspace = true
 win32job.workspace = true
 # Stops this process's own std handles being inherited by the detached children it starts.
 windows-sys = { workspace = true, features = ["Win32_Foundation"] }

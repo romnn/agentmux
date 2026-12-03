@@ -234,7 +234,9 @@ fn config_content(NamedProvider { id, provider }: &NamedProvider) -> String {
     definition.insert("models".to_owned(), Value::Object(models));
     let mut providers = serde_json::Map::new();
     providers.insert(id.clone(), Value::Object(definition));
-    json!({ "providers": providers }).to_string()
+    let mut config = json!({ "providers": providers });
+    config.sort_all_objects();
+    config.to_string()
 }
 
 /// Run the turn a plan describes, as the `opencode-serve` subcommand.
@@ -828,7 +830,7 @@ impl TurnDriver<'_> {
                 found.unwrap_or("")
             )));
         }
-        self.record(&json!({"type": "session", "id": id}).to_string())?;
+        self.record(&json!({"id": id, "type": "session"}).to_string())?;
 
         if self.plan.session.continues {
             // An inbox that cannot be read could hide a parked steer, which the question would
@@ -1166,7 +1168,7 @@ impl TurnDriver<'_> {
 
     /// Record a steer opencode took, then tell its sender.
     fn deliver(&mut self, claim: &ClaimedSteer) -> Result<(), String> {
-        let steer = json!({"type": "agentmux.steer", "text": claim.request.message()}).to_string();
+        let steer = json!({"text": claim.request.message(), "type": "agentmux.steer"}).to_string();
         if let Err(reason) = self.record(&steer) {
             self.write_steer_reply(
                 claim,

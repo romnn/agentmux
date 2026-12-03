@@ -1,6 +1,6 @@
 # 50. An agy turn takes no steer, because agy runs a line written mid-turn as a turn of its own
 
-**Status:** accepted · **Date:** 2026-12-01
+**Status:** superseded by [ADR 0059](0059-agy-turns-use-acp.md) · **Date:** 2026-12-01
 
 ## Context
 

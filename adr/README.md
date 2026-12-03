@@ -110,6 +110,8 @@ A new decision gets a record with the next number.
 - [0053](0053-agy-ask-rules-carried-as-deny-rules.md): Under full access, a user's agy ask rules
   for writes and commands are carried as deny rules, because only a deny lets the turn go on.
 
+- [0059](0059-agy-turns-use-acp.md): Antigravity turns use ACP and can be steered.
+
 ## Run lifecycle and transcripts
 
 - [0009](0009-append-only-transcript.md): The transcript is append-only; a settled turn's fold input

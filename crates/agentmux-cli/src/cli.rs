@@ -139,6 +139,11 @@ pub enum Command {
     #[command(name = "codex-app-server", hide = true)]
     CodexAppServer(DriverArgs),
 
+    /// Drive one turn over Antigravity ACP.
+    /// Launched by the run store as a consultation's delegate, never by hand.
+    #[command(name = "agy-acp", hide = true)]
+    AgyAcp(DriverArgs),
+
     /// Drive one pi turn over `pi --mode rpc`.
     ///
     /// Launched by the run store as a consultation's delegate, never by hand.

@@ -732,28 +732,23 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
     on, so a command may write anywhere you can, agentmux's state directory included, and so may
     agy's own file tools, except in the working directory's `.git`.
 
-  `--settings` replaces your whole `permissions` table, so a delegate in your own home carries over
-  the `deny` and `ask` rules of your `~/.gemini/antigravity-cli/settings.json`, and not its `allow`
-  rules; a file there that cannot be parsed refuses the launch. Under `danger_full_access`, your
-  `ask` rules for `write_file` and `command` are carried as `deny` rules, since a consultation has
-  nobody to ask: agy ends the turn on a call it would have to ask about, while a call a `deny` rule
-  refuses fails and the delegate goes on without it. Elsewhere a `deny` rule would refuse more,
-  since agy's terminal sandbox mounts a denied path read-only, so a call your other `ask` rules
-  hold still ends the turn. agy takes none of the
-  `network_access`, `permission_mode` or tool-list options.
+  A delegate carries over the `deny` and `ask` rules of its profile's
+  `~/.gemini/antigravity-cli/settings.json`.
+  Agentmux supplies the effective rules through a private settings file for ACP and through
+  `--settings` for headless turns.
+  A settings file that cannot be parsed refuses the launch.
+  See [ADR 0053](adr/0053-agy-ask-rules-carried-as-deny-rules.md) for how sandbox modes apply
+  your `ask` rules.
 - **One login, so at most one account.** `[accounts.agy.<alias>]` can name a dedicated home with
   `config_dir`, or label the machine's login as the default account. `quota` reports one login.
-- **A turn cannot be steered**: agy runs a message written to it mid-turn only as a new turn once
-  the running one has finished ([ADR 0050](adr/0050-agy-turns-take-no-steer.md)).
+- **Steer a running turn.** `agy acp` is the default with Antigravity 1.5.15 or later.
+  Set `launch = "headless"` under `[agy.defaults]` in `agentmux.toml` to use stream-json.
+  A follow-up can use either interface with the same conversation.
+  [ADR 0059](adr/0059-agy-turns-use-acp.md)
 
-A call agy denied ends a run that still reports success; a turn that then gave no answer is reported
-as failed, naming what was denied or what a refused tool call said. agy's failures are quoted as
-they come; only an unknown model, as `model unavailable`, and an exhausted usage window, as
-`rate limited`, are classified, so an overloaded agy model is not resumed automatically, while an
-exhausted window is, once the `Resets in …` its error names has passed. Its tokens
-are its conversation's running total, with cache reads counted beside the input, and it reports no
-price; while a turn runs, `status` and `list` count what its steps have reported so far, as at
-least that much.
+Agentmux automatically resumes an Antigravity turn after an exhausted usage window when AGY
+reports its reopening time.
+ACP reports usage per turn and headless reports it per conversation.
 
 ### pi, the pi coding agent
 
@@ -901,8 +896,8 @@ agentmux steer <run-id> 'Leave the tests alone; the bug is in src/run.rs.'
 ```
 
 `status` says `steerable: yes` while a turn can take one: a **Claude turn until it has reported
-its result**, a **pi turn until it settles**, an **opencode turn until it ends**, and a **Codex turn whose delegate loads its account's
-configuration**, which is the default, because only `codex app-server` accepts input for a running
+its result**, an **Antigravity ACP turn**, a **pi turn until it settles**, an **opencode turn
+until it ends**, and a **Codex turn whose delegate loads its account's configuration**, which is the default, because only `codex app-server` accepts input for a running
 Codex turn and only such a delegate can run over it:
 
 - `codex exec`, which reads its prompt once, is what an isolated Codex delegate needs: the
@@ -917,6 +912,9 @@ Codex turn and only such a delegate can run over it:
   takes no more; a message sent before then and taken after it is answered as a further turn of
   its own, and that answer is the turn's. A `claude` found only as a Windows `.cmd` shim runs as
   `claude --print`, which reads its question once and cannot be steered.
+
+If Antigravity finishes its native prompt while a steer is in flight, it can take the message as
+its next prompt. Agentmux keeps that reply in the current consultation turn.
 
 `steerable: yes` appears once the turn is running; for the first seconds, while the delegate opens
 its thread, a steer is refused with a request to send it again shortly.
@@ -1004,8 +1002,9 @@ agentmux wait <run-id> --or-delegate-question --delegate-questions-seen 1
   after two minutes. OpenCode enables the question tool on newly created sessions.
 - **Codex over its app-server** can carry on after asking. Reply with an ordinary `steer` while
   it runs or a `follow-up` after settlement.
-- **Pi** reports extension dialogs and declines them automatically. **agy** reports questions from
-  its headless session log when the turn settles. Use a `follow-up` to continue the conversation.
+- **Pi and Antigravity ACP** decline dialogs automatically and report them as questions.
+  Use a `follow-up` to reply to Antigravity.
+  Headless Antigravity reports questions when the turn settles.
 
 A wait is pinned to one turn — the newest when it starts, or `--turn N`, counted from 1 — and a
 follow-up started meanwhile is not returned in its place. `ask`, `result` with `wait_seconds`, and

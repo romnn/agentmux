@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Breaking:** Running Antigravity turns take a steer over ACP and use a new capture format.
+  Restart existing MCP servers with agentmux 0.6.0 before reading ACP consultations.
+  Set `launch = "headless"` under `[agy.defaults]` to use stream-json.
+
 ## v0.5.0
 
 - **pi and agy can run on a dedicated configuration directory.** pi also supports

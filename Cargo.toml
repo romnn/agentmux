@@ -112,6 +112,8 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 # Features are chosen per crate, because the library needs only the timer while the binary
 # needs a full runtime and stdio.
 tokio = { version = "1", default-features = false }
+agent-client-protocol = { version = "5.4", features = ["unstable_end_turn_token_usage"] }
+blocking = "1"
 
 # Model Context Protocol server SDK: `transport-io` is the stdio transport both
 # Claude Code and Codex speak, `macros` provides `#[tool]`/`#[tool_router]`, and
@@ -151,6 +153,7 @@ sysinfo = { version = "0.40.1", default-features = false, features = ["system"] 
 # A kill-on-close job object holds everything a driven Codex turn starts on Windows, where a
 # process's recorded parent cannot be trusted once that parent has exited.
 win32job = "2.0.3"
+junction = { version = "2", default-features = false }
 # Clears the inherit flag on a process's own standard handles, which `CreateProcess` would
 # otherwise hand to every child however its stdio is redirected. Features are chosen per crate.
 windows-sys = "0.61"
