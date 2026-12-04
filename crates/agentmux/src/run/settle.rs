@@ -523,7 +523,12 @@ impl LockedRun<'_> {
 
         // One observation, made only while nothing has settled the turn, so a settled turn's pid
         // is never asked about again.
-        let evidence = if !decided_by_stream(&fold.turn.outcome, dir) && files.exit.is_none() {
+        // A turn already settled, as an older agentmux could settle a stopped failure, is not
+        // observed again.
+        let evidence = if !decided_by_stream(&fold.turn.outcome, dir)
+            && files.exit.is_none()
+            && files.settled.is_none()
+        {
             self.observe_unsettled(files, reaped)?
         } else {
             None
@@ -1081,7 +1086,7 @@ impl RunStore {
     /// `record` settles the outcome the record leaves it.
     ///
     /// Without a record that is the stream's terminal event, where [`decided_by_stream`] says it
-    /// decides.
+    /// decides; a failure it does not decide leaves the turn running until the record does.
     /// With one it is the record, but for a Claude turn reading stream-json input whose last
     /// `result`, `last_result`, still stands:
     ///
@@ -1098,7 +1103,16 @@ impl RunStore {
         vendor: Vendor,
     ) -> Option<SettledBy> {
         let Some(record) = record else {
-            return decided_by_stream(&turn.outcome, dir).then_some(SettledBy::TerminalEvent);
+            if !turn.outcome.is_terminal() {
+                return None;
+            }
+            if !decided_by_stream(&turn.outcome, dir) {
+                // Running until the cancellation decides, so no reader publishes a failure that
+                // settlement would then replace.
+                turn.outcome = Outcome::Running;
+                return None;
+            }
+            return Some(SettledBy::TerminalEvent);
         };
         let reported = match (record, last_result) {
             (ExitRecord::Exited { status, .. }, Some(reported)) => {
@@ -1255,7 +1269,8 @@ mod tests {
     }
 
     /// A turn being cancelled does not settle by the failure its CLI reports as it is stopped, as
-    /// agy's headless stream does with `interrupted`, but waits for the cancellation's record; a
+    /// agy's headless stream does with `interrupted`, but reads as running until the
+    /// cancellation's record decides; a
     /// turn nobody is cancelling settles by its terminal event, and so does an answer finished as
     /// the turn was being cancelled.
     #[gtest]
@@ -1281,6 +1296,7 @@ mod tests {
         let mut turn = interrupted();
         let by = RunStore::settle_outcome(&mut turn, &dir, None, None, Vendor::Agy);
         assert_that!(by, none());
+        assert_that!(turn.outcome, eq(&Outcome::Running));
 
         let mut finished = Turn::new(0, "q");
         finished.outcome = completed();
