@@ -212,8 +212,10 @@ fn read_request(stream: &TcpStream) -> Option<(String, String, Value)> {
     Some((method, path, serde_json::from_slice(&body).ok()?))
 }
 
-/// The real agy executable, resolved, since the wrapper runs it from another directory:
+/// The real agy executable as an absolute path, since the wrapper runs it from another directory:
 /// `AGENTMUX_TEST_AGY`, or `agy` on `PATH`.
+///
+/// Links are kept, so a shim that dispatches on its own name, as mise's do, still runs agy.
 fn real_agy() -> Result<PathBuf> {
     let named = match std::env::var_os("AGENTMUX_TEST_AGY") {
         Some(path) => PathBuf::from(path),
@@ -222,7 +224,7 @@ fn real_agy() -> Result<PathBuf> {
             .find(|path| path.is_file())
             .or_fail()?,
     };
-    std::fs::canonicalize(named).or_fail()
+    std::path::absolute(named).or_fail()
 }
 
 /// `text` as one shell word.
