@@ -106,6 +106,16 @@ pub fn header(status: &RunStatus, caller: Caller, page: Option<&TranscriptPage>)
             "\nsteerable:  yes — `steer` adds an instruction to the running turn"
         );
     }
+    if status.strictly_steerable {
+        let _ = write!(
+            out,
+            "\nstrictly steerable: yes — pass turn={}",
+            status.turns
+        );
+    }
+    for line in report::follow_up_queue_lines(&status.follow_up_queue) {
+        let _ = write!(out, "\n{line}");
+    }
     let _ = writeln!(out, "\ntranscript: {}", status.transcript_path.display());
 
     match page {
@@ -672,7 +682,7 @@ pub fn next_steps(status: &RunStatus) -> String {
 #[must_use]
 pub fn steer_confirmation(status: &RunStatus) -> String {
     format!(
-        "steered:    the delegate accepted the message into its running turn; the transcript \
+        "steered:    the delegate accepted the message; the transcript \
          records it as `### user (steer)`\n{}",
         self::status(status)
     )

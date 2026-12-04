@@ -114,8 +114,11 @@ takes; see [Waiting for a consultation](#waiting-for-a-consultation).
 | `tail`           | The transcript since a cursor, or its newest bytes, plus the next cursor                   |
 | `result`         | The complete transcript, paged, optionally after blocking for the consultation             |
 | `follow_up`      | Ask one more question, resuming the delegate's own session so the brief is retained        |
+| `queue_follow_up` | Queue a separate turn after successful settlement                                          |
+| `withdraw_follow_up` | Remove a pending question before it starts                                                |
+| `resume_follow_up_queue` | Resume dispatch after a hold                                                          |
 | `continue_fresh` | Continue in a new session that reads the old transcript, when the old session cannot go on |
-| `steer`          | Add an instruction to a turn that is still running, read before its next model call        |
+| `steer`          | Steer a running consultation, with an optional turn number for strict delivery            |
 | `wait`           | Block until a turn has settled, with no time limit, or on request when the delegate asks   |
 | `cancel`         | Stop a running consultation or a pending automatic resume, keeping what was collected      |
 | `list`           | Recent consultations with their ids, labels and totals, by `label`, `state` or `since`     |
@@ -123,7 +126,7 @@ takes; see [Waiting for a consultation](#waiting-for-a-consultation).
 
 ### Use from the command line
 
-The same twelve verbs are available directly, as a unified CLI over every vendor:
+The same consultation operations are available on the command line for every vendor.
 
 ```bash
 # One consultation, start to finish.
@@ -137,12 +140,10 @@ agentmux tail <run-id> --follow
 agentmux tail <run-id> --from-end --max-bytes 2000    # just the latest output
 agentmux wait <run-id>    # exits 0 completed, 10 failed, 11 cancelled
 
-# A correction while the turn is still running, from another terminal. Only a Codex turn that
-# loads its account's configuration, which is the default, runs over `codex app-server`, which is
-# what can take one.
+# A correction targeted at the first running turn, from another terminal.
 agentmux start --delegate codex --model sol --effort high \
   'Review the diff against main for correctness bugs. Cite file:line.'
-agentmux steer <run-id> 'Leave the tests alone; the bug is in src/run.rs.'
+agentmux steer <run-id> --turn 1 'Leave the tests alone; the bug is in src/run.rs.'
 
 # One more question, in the delegate's own session.
 # A `--label` labels this turn and the ones after it; without one the turn keeps the current one.
@@ -169,6 +170,18 @@ agentmux status <run-id> --json | jq -r .outcome.state
 agentmux accounts
 agentmux quota
 ```
+
+### Chat in the terminal
+
+```bash
+cargo run -p agentmux-cli --features chat -- chat --delegate codex --model sol
+cargo run -p agentmux-cli --features chat -- chat --resume <run-id>
+```
+
+Type your message and press <kbd>Enter</kbd> to send or queue it. <kbd>Alt</kbd>+<kbd>Enter</kbd>
+adds a newline. Send `/steer <message>` to steer a running turn when supported.
+Chat uses your terminal's scrollback, including tmux copy mode. <kbd>Ctrl</kbd>+<kbd>C</kbd> closes
+chat and leaves the consultation running.
 
 ### Accounts
 
@@ -916,6 +929,9 @@ Codex turn and only such a delegate can run over it:
 If Antigravity finishes its native prompt while a steer is in flight, it can take the message as
 its next prompt. Agentmux keeps that reply in the current consultation turn.
 
+Use `steer --turn` (MCP `steer` with `turn`) to target a specific turn. The strict form is
+available for driven Codex, Pi, and OpenCode and is advertised in `status`.
+
 `steerable: yes` appears once the turn is running; for the first seconds, while the delegate opens
 its thread, a steer is refused with a request to send it again shortly.
 
@@ -962,6 +978,19 @@ then.
 it. When a driven turn fails, or codex sends something agentmux cannot read, the status says so and
 points at these switches: that is what a codex whose app-server protocol has moved looks like.
 A running turn keeps the mode it started in.
+
+### Queuing a follow-up
+
+```bash
+agentmux queue-follow-up <run-id> 'Next, review the session expiry tests.'
+agentmux status <run-id>
+agentmux withdraw-follow-up <run-id> <follow-up-id>
+```
+
+Queued questions start separate turns, in order, after successful settlement. They survive
+disconnects and wait behind any scheduled automatic recovery.
+After a failure or cancellation, use `resume-follow-up-queue` when the consultation can continue.
+MCP exposes the same operations with underscores.
 
 ### Waiting for a consultation
 

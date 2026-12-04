@@ -71,6 +71,7 @@ const STDERR_TAIL: usize = 2000;
 #[derive(Debug)]
 pub(super) struct FoldedTurn {
     pub(super) turn: Turn,
+    pub(super) streaming_reply: Option<String>,
     /// The session this turn announced, if it announced one.
     pub(super) session: Option<SessionRef>,
     /// The newest write to any of this turn's capture files.
@@ -415,6 +416,7 @@ impl LockedRun<'_> {
         let mut transcript = Transcript::default();
         let mut session = None;
         let mut newest = None;
+        let mut streaming_reply = None;
         let mut last_activity: Option<SystemTime> = None;
         let mut pending_rate_limit_lookups = Vec::new();
         let mut finality = BTreeMap::new();
@@ -423,6 +425,7 @@ impl LockedRun<'_> {
         for files in &all_files {
             let folded = self.fold_turn(meta, files)?;
             newest = Some(NewestTurn::of(files, &folded));
+            streaming_reply = folded.streaming_reply;
             pending_rate_limit_lookups.extend(folded.pending_rate_limit_lookup);
             finality.insert(files.index, folded.finality);
             if folded.session.is_some() {
@@ -436,6 +439,7 @@ impl LockedRun<'_> {
 
         Ok(RunState {
             transcript,
+            streaming_reply,
             session,
             newest,
             last_activity,
@@ -561,7 +565,8 @@ impl LockedRun<'_> {
                 RunStore::settle_outcome(&mut turn, dir, record.as_ref(), fold.last_result, vendor)
             }
         };
-        keep_unfinished(&mut turn, fold.unfinished);
+        let streaming_reply = settle_streaming_reply(&mut turn, fold.unfinished);
+        turn.queued_follow_up = read_json(&dir.queued_follow_up())?;
 
         note_launch_record(
             &mut turn,
@@ -607,6 +612,7 @@ impl LockedRun<'_> {
         Ok(FoldedTurn {
             delegate_gone,
             turn,
+            streaming_reply,
             session: turn_session,
             last_activity: last_write(dir),
             settled_by,
@@ -617,6 +623,16 @@ impl LockedRun<'_> {
             finality,
         })
     }
+}
+
+fn settle_streaming_reply(turn: &mut Turn, unfinished: Option<String>) -> Option<String> {
+    if !turn.outcome.is_terminal() {
+        return unfinished;
+    }
+    if let Some(text) = unfinished {
+        turn.messages.push(Message::delegate(Role::Assistant, text));
+    }
+    None
 }
 
 /// Keep the question batch with the settled turn, even if agy later compacts the session.
@@ -1166,17 +1182,6 @@ impl RunStore {
             kind: classify_exit(vendor, &detail),
             detail,
         }
-    }
-}
-
-/// Keep the reply a stream ended in the middle of, once the turn has ended.
-///
-/// Kept only then, after everything else the turn said, so no earlier render showed less of it.
-fn keep_unfinished(turn: &mut Turn, unfinished: Option<String>) {
-    if turn.outcome.is_terminal()
-        && let Some(text) = unfinished
-    {
-        turn.messages.push(Message::delegate(Role::Assistant, text));
     }
 }
 

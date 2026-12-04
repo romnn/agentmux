@@ -958,7 +958,7 @@ impl RunStore {
 
     /// Refuse to launch anything once an agentmux executable this store launches from has been
     /// replaced, rather than launch a child that fails once started.
-    fn refuse_replaced_executables(&self) -> Result<(), RunError> {
+    pub(super) fn refuse_replaced_executables(&self) -> Result<(), RunError> {
         self.supervisor
             .iter()
             .chain(&self.driver)
@@ -987,6 +987,16 @@ impl LockedRun<'_> {
         next: &NextTurn<'_>,
         resolution: Resolution<'_>,
     ) -> Result<(), RunError> {
+        self.launch_turn_from(meta, next, resolution, None)
+    }
+
+    pub(super) fn launch_turn_from(
+        &self,
+        meta: &Meta,
+        next: &NextTurn<'_>,
+        resolution: Resolution<'_>,
+        queued: Option<uuid::Uuid>,
+    ) -> Result<(), RunError> {
         let NextTurn {
             delegate, index, ..
         } = *next;
@@ -1002,7 +1012,12 @@ impl LockedRun<'_> {
         claim_turn(&turn, index, &self.run_id)?;
         // A claim that does not end in a running child is given back, so a refused follow-up
         // does not leave a phantom failed turn in the transcript.
-        let launched = self.store.launch_into(&turn, meta, next, resolution);
+        let launched = (|| {
+            if let Some(id) = queued {
+                write_json(&turn.queued_follow_up(), &id)?;
+            }
+            self.store.launch_into(&turn, meta, next, resolution)
+        })();
         if launched.is_err() {
             std::fs::remove_dir_all(&turn.root)
                 .inspect_err(|err| {

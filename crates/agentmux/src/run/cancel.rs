@@ -67,6 +67,7 @@ impl RunStore {
         // seconds, and a `status` in the meantime should not wait on it.
         let marked = {
             let run = self.lock(run_id)?;
+            run.hold_follow_up_queue()?;
             let newest = self.turn_files(run_id)?.into_iter().last();
             match newest {
                 None => None,

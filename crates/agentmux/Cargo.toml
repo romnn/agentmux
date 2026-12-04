@@ -42,7 +42,7 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 toml.workspace = true
 tracing.workspace = true
 ureq.workspace = true
-uuid = { workspace = true, features = ["v4"] }
+uuid = { workspace = true, features = ["serde", "v4"] }
 
 # Detached process groups, liveness that survives pid reuse, and group-wide termination.
 [target.'cfg(unix)'.dependencies]

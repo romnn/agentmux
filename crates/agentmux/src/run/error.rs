@@ -193,6 +193,9 @@ pub enum RunError {
     /// A steer was refused, or could not be confirmed.
     #[error("{0}")]
     Steer(#[from] SteerError),
+    /// A queued follow-up request was refused.
+    #[error(transparent)]
+    FollowUpQueue(#[from] super::FollowUpQueueError),
     /// Another caller claimed this turn first.
     #[error(
         "consultation {run_id} already has a turn {turn}, started by another caller. Only one \
@@ -364,6 +367,22 @@ pub enum NotResumable {
 /// message whose delivery could not be confirmed arrived after all.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum SteerError {
+    /// The caller targeted a turn that is no longer current.
+    #[error("turn {turn} of consultation {run_id} has been superseded")]
+    Superseded {
+        /// The consultation the caller addressed.
+        run_id: RunId,
+        /// The one-based turn the caller addressed.
+        turn: u32,
+    },
+    /// This transport can take a late steer as another native prompt.
+    #[error(
+        "{vendor} cannot require that a steer joins the active turn; use queue_follow_up for a separate turn"
+    )]
+    StrictUnsupported {
+        /// The delegate whose transport offers only best-effort steering.
+        vendor: Vendor,
+    },
     /// The message has no content.
     #[error("the steer message is empty. Say what the delegate should do differently.")]
     Empty,

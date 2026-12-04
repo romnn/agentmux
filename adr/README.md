@@ -145,6 +145,8 @@ A new decision gets a record with the next number.
 
 - [0058](0058-native-delegate-questions.md) reports questions across vendors and lets `steer`
   answer the ones waiting for a native reply.
+- [0060](0060-steers-and-queued-follow-ups-are-separate.md) gives clients separate operations for
+  steering a numbered turn and scheduling a subsequent one.
 
 ## Codex integration
 

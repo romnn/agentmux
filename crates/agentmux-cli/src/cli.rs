@@ -2,14 +2,8 @@
 //!
 //! Changes when the CLI's arguments change.
 //!
-//! The same twelve verbs the MCP server exposes, plus `mcp` to serve them, `accounts` to show what
-//! this machine defines, and `prune` to remove consultations by hand.
-//! Four more are hidden: `supervise`, the process the run store launches for every turn to start
-//! its delegate and settle it, and `codex-app-server`, `pi-rpc` and `opencode-serve`, the drivers
-//! it launches as the delegate of a Codex turn it runs over `codex app-server`, of a pi turn and
-//! of an opencode turn.
-//! A human debugging a delegation and an agent calling the tool are exercising exactly the same
-//! code path, which is the point: if `agentmux ask` works from a terminal, the tool works.
+//! The CLI and MCP tools use the same run store. Hidden commands run the turn supervisor,
+//! follow-up queue worker and provider drivers.
 
 use std::path::{Path, PathBuf};
 
@@ -77,6 +71,10 @@ pub enum Command {
     /// Begin a consultation and return immediately.
     Start(StartArgs),
 
+    /// Chat with a delegate in the terminal.
+    #[cfg(feature = "chat")]
+    Chat(Box<ChatArgs>),
+
     /// Report how a consultation is doing.
     Status(RunArgs),
 
@@ -89,6 +87,15 @@ pub enum Command {
     /// Ask a finished consultation one more question, in the delegate's own session.
     #[command(name = "follow-up", alias = "followup")]
     FollowUp(FollowUpArgs),
+
+    /// Queue a separate turn after the current turn settles successfully.
+    QueueFollowUp(QueueFollowUpArgs),
+
+    /// Remove a pending follow-up from the queue.
+    WithdrawFollowUp(WithdrawFollowUpArgs),
+
+    /// Resume dispatch of pending follow-ups.
+    ResumeFollowUpQueue(RunArgs),
 
     /// Continue a consultation whose session cannot go on in a new one, which reads its
     /// transcript and the working tree first.
@@ -161,6 +168,10 @@ pub enum Command {
     /// Launched by the run store for every turn, never by hand.
     #[command(name = "supervise", hide = true)]
     Supervise(SuperviseArgs),
+
+    /// Dispatch a consultation's saved queue.
+    #[command(hide = true)]
+    DriveFollowUps(DriverArgs),
 }
 
 /// How a Codex turn that can be steered is launched.
@@ -264,12 +275,37 @@ pub struct QuotaArgs {
     pub delegate: Option<Vendor>,
 }
 
+/// Open a new or existing consultation in the terminal.
+#[cfg(feature = "chat")]
+#[derive(Debug, Args)]
+pub struct ChatArgs {
+    /// Which vendor to start a new consultation with.
+    #[arg(long, value_enum, required_unless_present = "resume")]
+    pub delegate: Option<Vendor>,
+
+    /// The model identifier or configured alias to use.
+    #[arg(long, required_unless_present = "resume")]
+    pub model: Option<String>,
+
+    /// Which configured account to use for a new consultation.
+    #[arg(long, conflicts_with = "resume")]
+    pub account: Option<String>,
+
+    /// Open an existing consultation by ID.
+    #[arg(long, conflicts_with_all = ["delegate", "model"])]
+    pub resume: Option<RunIdArg>,
+
+    /// Directory to work in for a new consultation.
+    #[arg(short = 'C', long, conflicts_with = "resume")]
+    pub cwd: Option<PathBuf>,
+}
+
 /// Whether the delegate loads the user's configuration, and what it may do.
 ///
 /// On `start` and `ask` an omitted flag takes the machine's default, which `agentmux accounts`
 /// lists; on `follow-up` it keeps what the newest turn ran with.
 /// A value beyond the machine's limits is refused, never lowered to fit.
-#[derive(Debug, Args)]
+#[derive(Debug, Args, Default)]
 pub struct PermissionArgs {
     /// Skip the user's own CLI configuration: settings, hooks and MCP servers.
     ///
@@ -693,11 +729,47 @@ impl ContinueFreshArgs {
     }
 }
 
+/// Arguments for a follow-up that will be sent as a separate turn.
+#[derive(Debug, Args)]
+pub struct QueueFollowUpArgs {
+    /// The consultation id.
+    pub run_id: RunIdArg,
+    /// The question, or omit it to read from stdin.
+    pub question: Option<String>,
+    /// Read the question from a file instead.
+    #[arg(long, short = 'f', conflicts_with = "question")]
+    pub file: Option<PathBuf>,
+}
+
+impl QueueFollowUpArgs {
+    /// Read the question from the supplied source.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the supplied question cannot be read or is empty.
+    pub fn text(&self) -> Result<String> {
+        supplied_text(self.question.as_deref(), self.file.as_deref())
+    }
+}
+
+/// Arguments for withdrawing a queued follow-up.
+#[derive(Debug, Args)]
+pub struct WithdrawFollowUpArgs {
+    /// The consultation id.
+    pub run_id: RunIdArg,
+    /// The queue entry's identifier.
+    pub follow_up_id: String,
+}
+
 /// Arguments for `agentmux steer`: which consultation, and what to tell its running turn.
 #[derive(Debug, Args)]
 pub struct SteerArgs {
     /// The consultation id.
     pub run_id: RunIdArg,
+
+    /// Require delivery within this numbered turn. Fails if the transport cannot guarantee it.
+    #[arg(long, conflicts_with = "reply_to", value_parser = clap::value_parser!(u32).range(1..))]
+    pub turn: Option<u32>,
 
     /// The instruction.
     /// Omit it to read from stdin.
@@ -847,6 +919,38 @@ mod tests {
     use googletest::prelude::*;
 
     use super::{Cli, Command};
+
+    #[cfg(feature = "chat")]
+    #[gtest]
+    fn chat_can_start_or_resume_a_consultation() -> Result<()> {
+        let run_id = "20261020T005204-388ea0d8";
+        let open = |args: &[&str]| {
+            Cli::try_parse_from(["agentmux", "chat"].into_iter().chain(args.iter().copied()))
+        };
+        let Command::Chat(new) = open(&["--delegate", "pi", "--model", "ollama/qwen"])?.command
+        else {
+            return fail!("expected chat arguments");
+        };
+        assert_that!(new.delegate, some(anything()));
+        assert_that!(new.resume, none());
+        let Command::Chat(existing) = open(&["--resume", run_id])?.command else {
+            return fail!("expected chat arguments");
+        };
+        assert_that!(existing.resume, some(anything()));
+        assert_that!(existing.delegate, none());
+        assert_that!(
+            open(&[
+                "--resume",
+                run_id,
+                "--delegate",
+                "pi",
+                "--model",
+                "ollama/qwen"
+            ]),
+            err(anything())
+        );
+        Ok(())
+    }
 
     /// The permission flags of `agentmux follow-up <id> q <flags>`.
     fn follow_up_permissions(flags: &[&str]) -> Result<super::PermissionArgs> {

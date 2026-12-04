@@ -2,6 +2,8 @@
 //!
 //! Changes when wiring changes.
 
+#[cfg(feature = "chat")]
+mod chat;
 mod cli;
 mod report;
 
@@ -60,11 +62,16 @@ async fn steer(store: &RunStore, args: &SteerArgs, json: bool) -> Result<()> {
             store.answer_question(args.run_id.id(), reply).await?,
             "the delegate accepted the question reply",
         )
+    } else if let Some(number) = args.turn {
+        let target = store.pin_turn(args.run_id.id(), Some(number))?;
+        (
+            store.steer_turn(&target, &args.text()?).await?,
+            "the delegate accepted the message into the requested turn",
+        )
     } else {
         (
             store.steer(args.run_id.id(), &args.text()?).await?,
-            "the delegate accepted the message into its running turn; the transcript \
-             records it as `### user (steer)`",
+            "the delegate accepted the message and the transcript records it as `### user (steer)`",
         )
     };
     if !json {
@@ -77,6 +84,34 @@ async fn steer(store: &RunStore, args: &SteerArgs, json: bool) -> Result<()> {
 async fn main() -> Result<()> {
     color_eyre::install()?;
     let cli = Cli::parse();
+    init_logging(&cli.command);
+
+    if let Some(status) = drive(&cli.command).await {
+        std::process::exit(status);
+    }
+    // The supervisor is no front end either: the store it opens is the one its plan names, and
+    // the environment it was started with is its delegate's, which it hands on.
+    if let Command::Supervise(args) = &cli.command {
+        std::process::exit(agentmux::run::supervise(&args.plan_path, agentmux::host_env()).await);
+    }
+    if let Command::DriveFollowUps(args) = &cli.command {
+        std::process::exit(
+            agentmux::run::drive_follow_up_queue(&args.plan_path, agentmux::host_env()).await,
+        );
+    }
+
+    let store = open_store(&cli)?;
+    run_command(cli, store).await
+}
+
+fn init_logging(command: &Command) {
+    #[cfg(not(feature = "chat"))]
+    let _ = command;
+    // The terminal UI owns both output streams while it is open.
+    #[cfg(feature = "chat")]
+    if matches!(command, Command::Chat(_)) {
+        return;
+    }
     // stdout is the JSON-RPC channel under `agentmux mcp`; anything else on it corrupts the
     // protocol.
     // Logging goes to stderr for every subcommand, so the two never diverge.
@@ -87,17 +122,9 @@ async fn main() -> Result<()> {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
         )
         .init();
+}
 
-    if let Some(status) = drive(&cli.command).await {
-        std::process::exit(status);
-    }
-    // The supervisor is no front end either: the store it opens is the one its plan names, and
-    // the environment it was started with is its delegate's, which it hands on.
-    if let Command::Supervise(args) = &cli.command {
-        std::process::exit(agentmux::run::supervise(&args.plan_path, agentmux::host_env()).await);
-    }
-
-    let store = open_store(&cli)?;
+async fn run_command(cli: Cli, store: RunStore) -> Result<()> {
     match cli.command {
         Command::Accounts => {
             // Resolved from the current directory, so the answer is the one a consultation started
@@ -108,6 +135,8 @@ async fn main() -> Result<()> {
         }
         Command::Quota(args) => report::quota(&store.quota(args.delegate)?, cli.json),
         Command::Mcp(args) => serve(store, &args).await,
+        #[cfg(feature = "chat")]
+        Command::Chat(args) => chat::run(store, *args, cli.json).await,
         Command::Ask(args) => {
             let status = store.start(&start_request(&args.delegate, &args.question)?)?;
             store
@@ -146,6 +175,22 @@ async fn main() -> Result<()> {
             let status = store.continue_fresh(args.run_id.id(), args.text()?.as_deref())?;
             report::status(&status, cli.json)
         }
+        Command::QueueFollowUp(args) => {
+            let entry = store.queue_follow_up(args.run_id.id(), &args.text()?)?;
+            report::queued_follow_up(&entry, cli.json)
+        }
+        Command::WithdrawFollowUp(args) => {
+            let id = args
+                .follow_up_id
+                .parse()
+                .wrap_err("reading the follow-up id")?;
+            store.withdraw_follow_up(args.run_id.id(), id)?;
+            report::status(&store.status(args.run_id.id())?, cli.json)
+        }
+        Command::ResumeFollowUpQueue(args) => {
+            store.resume_follow_up_queue(args.run_id.id())?;
+            report::status(&store.status(args.run_id.id())?, cli.json)
+        }
         Command::Steer(args) => steer(&store, &args, cli.json).await,
         Command::Wait(args) => {
             let waited = report::wait(&store, &args, cli.json).await?;
@@ -167,7 +212,8 @@ async fn main() -> Result<()> {
         | Command::CodexAppServer(_)
         | Command::PiRpc(_)
         | Command::OpencodeServe(_)
-        | Command::Supervise(_) => Ok(()),
+        | Command::Supervise(_)
+        | Command::DriveFollowUps(_) => Ok(()),
         Command::Prune(args) => {
             if let Some(run_id) = args.run_id {
                 store.remove(run_id.id())?;

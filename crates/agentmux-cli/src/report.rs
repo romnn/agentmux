@@ -14,8 +14,9 @@ use std::time::Duration;
 use agentmux::quota::AccountQuota;
 use agentmux::report::{self, Warning};
 use agentmux::run::{
-    Asked, AutoResume, HookReopening, RunError, RunId, RunLabel, RunStatus, RunStore, RunSummary,
-    SettledOrAsked, SettledTurn, TranscriptPage, TurnQuestion, TurnRef, WaitFor, Waited,
+    Asked, AutoResume, HookReopening, QueuedFollowUp, RunError, RunId, RunLabel, RunStatus,
+    RunStore, RunSummary, SettledOrAsked, SettledTurn, TranscriptPage, TurnQuestion, TurnRef,
+    WaitFor, Waited,
 };
 use agentmux::transcript::{Outcome, TurnState};
 use color_eyre::eyre::Result;
@@ -23,6 +24,20 @@ use serde::Serialize;
 use strum::VariantArray as _;
 
 use crate::cli::{TailArgs, WaitArgs};
+
+/// Print the identifier used to withdraw a newly queued follow-up.
+///
+/// # Errors
+///
+/// Returns an error when the JSON form cannot be serialised.
+pub fn queued_follow_up(entry: &QueuedFollowUp, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(entry)?);
+    } else {
+        println!("queued follow-up {}", entry.id);
+    }
+    Ok(())
+}
 
 /// Print a consultation's state.
 ///
@@ -74,8 +89,16 @@ pub fn status(status: &RunStatus, json: bool) -> Result<()> {
     }
     println!("  transcript  {}", status.transcript_path.display());
     println!("  events      {}", status.events_path.display());
-    if status.steerable {
+    if status.strictly_steerable {
+        println!(
+            "  steer       agentmux steer {} --turn {} '…'",
+            status.run_id, status.turns
+        );
+    } else if status.steerable {
         println!("  steer       agentmux steer {} '…'", status.run_id);
+    }
+    for line in report::follow_up_queue_lines(&status.follow_up_queue) {
+        println!("  {line}");
     }
     // A follow-up would take the place of the resume agentmux is about to send, and one into a
     // session a content filter keeps refusing would be refused too.
