@@ -4,6 +4,7 @@ use std::path::Path;
 
 use chrono::Utc;
 
+use crate::delegate::PermissionOptions;
 use crate::transcript::{FailureKind, Outcome};
 
 use super::RunStore;
@@ -25,9 +26,10 @@ impl RunStore {
     /// Continue a consultation in a new one, run as its newest turn ran, whose first question
     /// points the delegate at the old transcript and adds `question`.
     ///
-    /// The delegate, account, effort, permissions and isolation are the newest turn's, held to
-    /// the machine file's current limits; the working directory, the environment the caller
-    /// asked for, pricing, retention and label carry over.
+    /// The delegate, account, effort, permissions and isolation are the newest turn's, with
+    /// `overrides` applied as [`RunStore::follow_up_with`] applies them, held to the machine
+    /// file's current limits; the working directory, the environment the caller asked for,
+    /// pricing, retention and label carry over.
     /// For a consultation whose session cannot go on, such as one whose context a content
     /// filter refuses turn after turn.
     /// The new consultation records which one it continues, and the old one which consultation
@@ -37,7 +39,9 @@ impl RunStore {
     ///
     /// # Errors
     ///
-    /// Returns [`RunError::NotFound`] when there is no such consultation,
+    /// Returns [`RunError::NotFound`] when there is no such consultation, [`RunError::Delegate`]
+    /// with [`DelegateError::NotForVendor`](crate::delegate::DelegateError::NotForVendor) for an
+    /// override of another vendor,
     /// [`RunError::StillRunning`] while its newest turn has not settled, its delegate has not
     /// exited, or agentmux has
     /// scheduled an automatic resume of it, and whatever [`RunStore::start`] refuses the new
@@ -46,6 +50,7 @@ impl RunStore {
         &self,
         run_id: &RunId,
         question: Option<&str>,
+        overrides: PermissionOptions,
     ) -> Result<RunStatus, RunError> {
         let meta = self.meta(run_id)?;
         // Held until the successor is linked, so nothing can remove the consultation, or begin a
@@ -73,6 +78,7 @@ impl RunStore {
         }
         let mut delegate = self.current_delegate(&meta, Some(newest.index))?;
         delegate.isolation = Some(delegate.recorded_isolation());
+        let mut delegate = delegate.with_options(overrides)?;
         if let Some(asked_for) = &meta.rewritten_from {
             delegate.model.clone_from(asked_for);
         }

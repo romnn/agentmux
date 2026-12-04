@@ -157,7 +157,7 @@ async fn connect(
         )
         .on_receive_request(
             async |request: wire::RequestPermissionRequest, responder, _| {
-                let outcome = permission_answer(plan.sandbox, request.options);
+                let outcome = permission_answer(plan.sandbox, request);
                 responder.respond(wire::RequestPermissionResponse::new(outcome))
             },
             agent_client_protocol::on_receive_request!(),
@@ -179,25 +179,34 @@ async fn connect(
     Ok(outcome)
 }
 
-/// The answer to agy's request to run a tool call, which agentmux decides by `sandbox` alone.
+/// The answer to agy's request to run a tool call, which agentmux decides by `sandbox` and the
+/// call's kind.
 ///
 /// agy 1.5.23 applies none of the permission rules in its settings over ACP: it asks about every
-/// command and native write it does not run on its own, those the rules allow or deny included.
-/// So [`SandboxMode::DangerFullAccess`] allows every request, which lifts every limit, the user's
-/// deny rules included, and [`SandboxMode::ReadOnly`] refuses every one, which keeps a command
+/// command and native write it does not run on its own, and every read outside the working
+/// directory, those the rules allow or deny included.
+/// Every mode allows a read or a search, as the headless launch's `read_file(*)` rule does, so a
+/// delegate reads the whole disk, a continuation's brief included.
+/// [`SandboxMode::DangerFullAccess`] allows every other request too, which lifts every limit, the
+/// user's deny rules included, and [`SandboxMode::ReadOnly`] refuses them, which keeps a command
 /// from leaving the terminal sandbox and agy's own file tools from writing.
 /// A [`SandboxMode::WorkspaceWrite`] turn runs headless instead, since ACP's sandbox would not
 /// let its commands write the working directory.
 fn permission_answer(
     sandbox: SandboxMode,
-    options: Vec<wire::PermissionOption>,
+    request: wire::RequestPermissionRequest,
 ) -> wire::RequestPermissionOutcome {
-    let kind = if sandbox == SandboxMode::DangerFullAccess {
+    let reads = matches!(
+        request.tool_call.fields.kind,
+        Some(wire::ToolKind::Read | wire::ToolKind::Search)
+    );
+    let kind = if reads || sandbox == SandboxMode::DangerFullAccess {
         wire::PermissionOptionKind::AllowOnce
     } else {
         wire::PermissionOptionKind::RejectOnce
     };
-    options
+    request
+        .options
         .into_iter()
         .find(|option| option.kind == kind)
         .map_or(wire::RequestPermissionOutcome::Cancelled, |option| {
@@ -457,25 +466,49 @@ mod tests {
 
     use super::*;
 
-    /// The two options agy 1.5.23 offers with every permission request.
-    fn agy_options() -> Vec<wire::PermissionOption> {
-        vec![
-            wire::PermissionOption::new("allow", "Allow", wire::PermissionOptionKind::AllowOnce),
-            wire::PermissionOption::new("deny", "Deny", wire::PermissionOptionKind::RejectOnce),
-        ]
-    }
-
-    /// Only a delegate with full access has agy's requests to run a tool call allowed: over ACP
-    /// agy asks about every command it runs outside its sandbox, which is every command there.
-    #[gtest]
-    fn only_full_access_allows_what_agy_asks_about() {
-        let chosen = |sandbox| match permission_answer(sandbox, agy_options()) {
+    /// The option agentmux picks for a request about a tool call of `kind`, among the two agy
+    /// 1.5.23 offers with every request.
+    fn chosen(sandbox: SandboxMode, kind: wire::ToolKind) -> Option<String> {
+        let request = wire::RequestPermissionRequest::new(
+            "session",
+            wire::ToolCallUpdate::new("call", wire::ToolCallUpdateFields::new().kind(kind)),
+            vec![
+                wire::PermissionOption::new(
+                    "allow",
+                    "Allow",
+                    wire::PermissionOptionKind::AllowOnce,
+                ),
+                wire::PermissionOption::new("deny", "Deny", wire::PermissionOptionKind::RejectOnce),
+            ],
+        );
+        match permission_answer(sandbox, request) {
             wire::RequestPermissionOutcome::Selected(selected) => {
                 Some(selected.option_id.0.to_string())
             }
             _ => None,
-        };
-        assert_that!(chosen(SandboxMode::DangerFullAccess), some(eq("allow")));
-        assert_that!(chosen(SandboxMode::ReadOnly), some(eq("deny")));
+        }
+    }
+
+    /// Only a delegate with full access has agy's requests to run a command or write allowed:
+    /// over ACP agy asks about every command it runs outside its sandbox, which is every command
+    /// there.
+    #[gtest]
+    fn only_full_access_allows_what_agy_asks_about() {
+        for kind in [wire::ToolKind::Execute, wire::ToolKind::Edit] {
+            assert_that!(
+                chosen(SandboxMode::DangerFullAccess, kind),
+                some(eq("allow"))
+            );
+            assert_that!(chosen(SandboxMode::ReadOnly, kind), some(eq("deny")));
+        }
+    }
+
+    /// Every delegate may read any file, as a headless one may, so a read agy asks about outside
+    /// the working directory, such as a continuation's brief, is allowed.
+    #[gtest]
+    fn every_delegate_may_read_anywhere() {
+        for kind in [wire::ToolKind::Read, wire::ToolKind::Search] {
+            assert_that!(chosen(SandboxMode::ReadOnly, kind), some(eq("allow")));
+        }
     }
 }

@@ -164,6 +164,7 @@ fn the_required_arguments_are_the_unguessable_ones() {
         "wait",
         "cancel",
         "resume_follow_up_queue",
+        "continue_fresh",
     ] {
         assert_that!(required(name), eq(&set(&["run_id"])), "{name}");
     }

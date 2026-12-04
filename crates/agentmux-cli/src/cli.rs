@@ -708,6 +708,11 @@ pub struct ContinueFreshArgs {
     /// Read the question from a file instead.
     #[arg(long, short = 'f', conflicts_with = "question")]
     pub file: Option<PathBuf>,
+
+    /// Changes to the isolation or permissions the new consultation runs with; whatever is
+    /// omitted keeps what the old one's newest turn ran with.
+    #[command(flatten)]
+    pub permissions: PermissionArgs,
 }
 
 impl ContinueFreshArgs {

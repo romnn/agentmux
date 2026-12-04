@@ -467,7 +467,10 @@ is refused however it is worded. `status` counts the refused turns in a row as
 continue-fresh <run-id> '…'`) instead of a follow-up. That starts a new consultation with the same
 delegate, model, effort, permissions, working directory, environment and label, whose first
 question names the old consultation, gives its transcript's path, says the working tree may hold
-its uncommitted work, and then asks the new question. The new consultation's `meta.json` records
+its uncommitted work, and then asks the new question. It takes the same permission changes as a
+follow-up, such as `sandbox` (`--sandbox`), and what it is not given keeps what the old
+consultation's newest turn ran with; unlike a follow-up, it may change an agy delegate's
+`ignore_user_config`, since it starts a new session. The new consultation's `meta.json` records
 `continues`, the old one's `continued-by.json` names its successor, and each one's `status` points
 at the other. A Claude delegate is given `--add-dir` for the old consultation's directory, so it
 can read the transcript; an agy delegate reads the whole disk anyway. Why it works this way is in
@@ -715,9 +718,9 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   rules for MCP calls, browser actions and downloads, which win over any rule allowing them, and
   `useG1Credits: false`, so a model whose quota is used up stops rather than spending AI credits.
   Over ACP, which runs `read_only` and `danger_full_access` turns, agy 1.5.23 applies none of these
-  rules: agentmux answers what agy asks about instead, refusing everything under `read_only` and
-  allowing everything under `danger_full_access`, MCP calls, browser actions and downloads
-  included.
+  rules: agentmux answers what agy asks about instead, allowing reads in every mode, your
+  `read_file` deny rules notwithstanding, refusing everything else under `read_only` and allowing
+  everything under `danger_full_access`, MCP calls, browser actions and downloads included.
   Every mode allows reading any file on the disk, as a Codex delegate can, because headless agy
   ends its turn on any call it would have to ask about. `read_only`, the default, runs commands in agy's terminal
   sandbox, so a reviewer can run `git diff` or `rg`, and a command whose write the sandbox blocks

@@ -233,6 +233,12 @@ pub struct ContinueFreshParams {
     #[serde(default)]
     #[schemars(with = "String")]
     pub question: Option<String>,
+
+    /// Changes to the isolation or permissions the new consultation runs with; whatever is
+    /// omitted keeps what the old one's newest turn ran with.
+    #[serde(flatten)]
+    #[schemars(flatten)]
+    pub permissions: PermissionParams,
 }
 
 /// Arguments for `wait`: which turn to wait for, and which page of the transcript to return.
@@ -651,9 +657,13 @@ impl AgentMux {
                        typically when a content filter refused two or more turns in a row, which \
                        suggests the session's context rather than your wording is what it \
                        refuses. Starts a new consultation run as the old one's newest turn ran — \
-                       delegate, account, effort, permissions, working directory and label — with \
-                       the model it asked for under this machine's current model rules, whose \
-                       first question gives the old transcript's path, says the working tree may \
+                       delegate, account, effort, permissions, working directory and label — \
+                       with the permission changes it is given applied, as `follow_up` applies \
+                       them: what it is not given keeps what the newest turn ran with, and an agy \
+                       delegate's `ignore_user_config` may change, since the session is new. It \
+                       runs the model the old one asked for under this machine's current model \
+                       rules, and its first question gives the old transcript's path, says the \
+                       working tree may \
                        hold the old consultation's uncommitted work, and then asks `question`. \
                        Each consultation's `status` names the other. Returns the new \
                        consultation's id immediately, like `start`; collect it with `wait`."
@@ -662,9 +672,14 @@ impl AgentMux {
         &self,
         Parameters(params): Parameters<ContinueFreshParams>,
     ) -> Result<CallToolResult, ErrorData> {
+        let overrides = params.permissions.options()?;
         let status = self
             .store
-            .continue_fresh(&run_id(&params.run_id)?, params.question.as_deref())
+            .continue_fresh(
+                &run_id(&params.run_id)?,
+                params.question.as_deref(),
+                overrides,
+            )
             .map_err(|error| run_error(&error))?;
         Ok(text(render::status(&status)))
     }
@@ -1348,8 +1363,24 @@ mod tests {
     use rmcp::handler::server::wrapper::Parameters;
     use rmcp::model::ErrorCode;
 
-    use super::{AgentMux, SteerParams};
+    use super::{AgentMux, ContinueFreshParams, SteerParams};
     use crate::params::QuotaParams;
+
+    /// `continue_fresh` takes a permission change at the top level of its arguments, as
+    /// `follow_up` does, rather than dropping it as an unknown field.
+    #[gtest]
+    fn continue_fresh_takes_a_sandbox_at_the_top_level() -> Result<()> {
+        let params: ContinueFreshParams = serde_json::from_value(serde_json::json!({
+            "run_id": "20261204T015502-26fcd5d5",
+            "sandbox": "danger_full_access",
+        }))
+        .or_fail()?;
+        assert_that!(
+            params.permissions.options().or_fail()?.sandbox,
+            some(eq(SandboxMode::DangerFullAccess))
+        );
+        Ok(())
+    }
 
     /// A machine file defining aliases for both vendors and blocking two Codex models.
     const MODEL_RULES: &str = indoc::indoc! {r#"
