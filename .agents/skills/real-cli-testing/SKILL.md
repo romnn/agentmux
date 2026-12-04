@@ -63,13 +63,13 @@ endpoint, a keyless loopback `[opencode.providers.scripted]` of the test's machi
 a turn that offers a tool which runs a command or writes a file. CI's `opencode` job downloads a
 pinned release binary and checks its digest.
 
-The tests share the endpoint in `tests/scripted/`.
-
 `crates/agentmux-cli/tests/codex_model.rs` runs the pinned codex against a scripted Responses
 endpoint through an `[accounts.codex.mock]`, over the app-server and with `codex exec`; CI's
 `codex` job installs the release `codex-app-server-codegen pin` names. It asks for a model Codex's
 catalogue does not know, which gets Codex's whole tool set: some catalogued models are offered no
 tools.
+
+The tests share the endpoint in `tests/scripted/`.
 
 ## Live tests
 
