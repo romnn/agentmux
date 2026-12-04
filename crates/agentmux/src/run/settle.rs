@@ -523,7 +523,7 @@ impl LockedRun<'_> {
 
         // One observation, made only while nothing has settled the turn, so a settled turn's pid
         // is never asked about again.
-        let evidence = if !fold.turn.outcome.is_terminal() && files.exit.is_none() {
+        let evidence = if awaits_departure(files, &fold.turn.outcome) {
             self.observe_unsettled(files, reaped)?
         } else {
             None
@@ -543,7 +543,7 @@ impl LockedRun<'_> {
         // Another caller may have settled this turn first with a different reading, and the
         // record it wrote is the one every later fold reads, so this fold reads it too rather
         // than publishing the reading it happened to make.
-        let record = if fold.turn.outcome.is_terminal() {
+        let record = if decided_by_stream(&fold.turn.outcome, dir) {
             None
         } else {
             RunStore::settle_unfinished(dir, files.exit.as_ref(), evidence)?
@@ -1080,7 +1080,8 @@ impl RunStore {
     /// Say what decided a folded turn's outcome, if anything has, and give a turn an exit
     /// `record` settles the outcome the record leaves it.
     ///
-    /// Without a record that is the stream's terminal event, if it has one.
+    /// Without a record that is the stream's terminal event, where [`decided_by_stream`] says it
+    /// decides; a failure it does not decide leaves the turn running until the record does.
     /// With one it is the record, but for a Claude turn reading stream-json input whose last
     /// `result`, `last_result`, still stands:
     ///
@@ -1097,10 +1098,16 @@ impl RunStore {
         vendor: Vendor,
     ) -> Option<SettledBy> {
         let Some(record) = record else {
-            return turn
-                .outcome
-                .is_terminal()
-                .then_some(SettledBy::TerminalEvent);
+            if !turn.outcome.is_terminal() {
+                return None;
+            }
+            if !decided_by_stream(&turn.outcome, dir) {
+                // Running until the cancellation decides, so no reader publishes a failure that
+                // settlement would then replace.
+                turn.outcome = Outcome::Running;
+                return None;
+            }
+            return Some(SettledBy::TerminalEvent);
         };
         let reported = match (record, last_result) {
             (ExitRecord::Exited { status, .. }, Some(reported)) => {
@@ -1185,6 +1192,27 @@ impl RunStore {
     }
 }
 
+/// Whether a turn's child is still to be observed: nothing has recorded its departure or settled
+/// it, and its stream has not decided its `outcome`.
+///
+/// A turn already settled is not observed again, as one an older agentmux settled by a failure
+/// reported while it was being cancelled would otherwise be.
+fn awaits_departure(files: &TurnFiles, outcome: &Outcome) -> bool {
+    files.exit.is_none() && files.settled.is_none() && !decided_by_stream(outcome, &files.dir)
+}
+
+/// Whether a turn's stream decided its `outcome`, so it settles by its terminal event rather than
+/// by an exit record.
+///
+/// A failure while the turn is being cancelled, as its marker in `dir` says, is not decided: a CLI
+/// stopped by the cancellation may report the stop as a failure of its own, such as agy's
+/// `interrupted`, and the cancellation's record, written once the CLI has gone, decides instead.
+/// An answer the CLI finished as it was stopped still stands.
+fn decided_by_stream(outcome: &Outcome, dir: &TurnDir) -> bool {
+    let stopped = matches!(outcome, Outcome::Failed { .. }) && dir.cancelling().exists();
+    outcome.is_terminal() && !stopped
+}
+
 /// Classify a failure a `vendor` CLI described only outside its event stream: agy's as its own
 /// reports are, the others' by the phrases they share, and anything unfamiliar as a launch that
 /// failed.
@@ -1242,6 +1270,49 @@ mod tests {
             usage: Usage::default(),
             cost_usd: None,
         }
+    }
+
+    /// A turn being cancelled does not settle by the failure its CLI reports as it is stopped, as
+    /// agy's headless stream does with `interrupted`, but reads as running until the
+    /// cancellation's record decides; a
+    /// turn nobody is cancelling settles by its terminal event, and so does an answer finished as
+    /// the turn was being cancelled.
+    #[gtest]
+    fn a_turn_being_cancelled_waits_for_the_cancellation() -> Result<()> {
+        let root = tempfile::tempdir().or_fail()?;
+        let dir = TurnDir {
+            root: root.path().to_path_buf(),
+        };
+        let interrupted = || {
+            let mut turn = Turn::new(0, "q");
+            turn.outcome = Outcome::Failed {
+                kind: FailureKind::Unclassified,
+                detail: "interrupted".to_owned(),
+            };
+            turn
+        };
+
+        let mut turn = interrupted();
+        let by = RunStore::settle_outcome(&mut turn, &dir, None, None, Vendor::Agy);
+        assert_that!(by, some(eq(SettledBy::TerminalEvent)));
+
+        std::fs::write(dir.cancelling(), "").or_fail()?;
+        let mut turn = interrupted();
+        let by = RunStore::settle_outcome(&mut turn, &dir, None, None, Vendor::Agy);
+        assert_that!(by, none());
+        assert_that!(turn.outcome, eq(&Outcome::Running));
+
+        let mut finished = Turn::new(0, "q");
+        finished.outcome = completed();
+        let by = RunStore::settle_outcome(&mut finished, &dir, None, None, Vendor::Agy);
+        assert_that!(by, some(eq(SettledBy::TerminalEvent)));
+
+        let cancelled = ExitRecord::Cancelled { events_len: 0 };
+        let mut turn = interrupted();
+        let by = RunStore::settle_outcome(&mut turn, &dir, Some(&cancelled), None, Vendor::Agy);
+        assert_that!(by, some(eq(SettledBy::ExitRecord)));
+        assert_that!(turn.outcome, eq(&Outcome::Cancelled));
+        Ok(())
     }
 
     /// A Claude turn reading stream-json input settles with its last `result` only where nothing

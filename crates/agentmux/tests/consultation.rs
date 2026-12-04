@@ -1640,6 +1640,49 @@ async fn a_child_that_finishes_as_it_is_stopped_is_reported_finished() -> Result
     Ok(())
 }
 
+/// A failure the CLI reports while its turn is being cancelled, as agy reports its stop as
+/// `interrupted`, is not published: the turn reads as running until the cancellation decides, and
+/// the cancelled transcript only extends what was read meanwhile.
+#[gtest]
+#[tokio::test]
+async fn a_failure_reported_while_cancelling_is_not_published() -> Result<()> {
+    let harness = harness([Script::running(indoc::indoc! {r#"
+        {"type":"thread.started","thread_id":"01a0"}
+        {"type":"item.completed","item":{"id":"i0","type":"agent_message","text":"partial"}}
+    "#})])?;
+    let started = harness.store.start(&request(codex()?, "q"))?;
+    let turn = harness
+        .store
+        .root()
+        .join("runs")
+        .join(started.run_id.as_str())
+        .join("turns/0001");
+
+    // The moment between the CLI reporting its stop and the cancellation's record.
+    std::fs::write(turn.join("cancelling"), "").or_fail()?;
+    let mut events = std::fs::OpenOptions::new()
+        .append(true)
+        .open(turn.join("events.jsonl"))
+        .or_fail()?;
+    std::io::Write::write_all(
+        &mut events,
+        b"{\"type\":\"turn.failed\",\"error\":{\"message\":\"interrupted\"}}\n",
+    )
+    .or_fail()?;
+    let meanwhile = harness.store.page(&started.run_id, 0, usize::MAX)?;
+    assert_that!(
+        harness.store.status(&started.run_id)?.outcome,
+        matches_pattern!(Outcome::Running)
+    );
+    assert_that!(meanwhile.text, not(contains_substring("interrupted")));
+
+    let cancelled = harness.store.cancel(&started.run_id).await?;
+    assert_that!(cancelled.outcome, matches_pattern!(Outcome::Cancelled));
+    let settled = harness.store.page(&started.run_id, 0, usize::MAX)?;
+    assert_that!(settled.text, starts_with(meanwhile.text.as_str()));
+    Ok(())
+}
+
 /// Nothing written after a cancellation was recorded is part of the consultation.
 ///
 /// The cancelled footer is the last thing the transcript says, and a caller may already hold a
