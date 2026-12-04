@@ -31,8 +31,11 @@ against recorded fixtures.
 `crates/agentmux-cli/tests/agy_model.rs` runs the real agy, driven by the `agentmux` built with
 the test, against a Gemini endpoint the test serves on loopback. It exercises agy's own transport,
 permission requests, tools and sandbox for free and deterministically, which is where agentmux's
-agy bugs have been. CI's `agy` job installs a pinned agy release from Google's archive, checks its
-checksum, and runs it; locally it uses `AGENTMUX_TEST_AGY` or the `agy` on `PATH`:
+agy bugs have been: a full-access turn over ACP, and what each sandbox mode lets a command write
+over each launch, measured on the host. CI's `agy` job installs a pinned agy release from Google's
+archive on Linux and macOS, checks its checksum, allows the user namespaces agy's Linux sandbox
+needs, and runs them; locally they use `AGENTMUX_TEST_AGY` or the `agy` on `PATH`, and the sandbox
+test needs a working terminal sandbox:
 
 ```bash
 cargo nextest run -p agentmux-cli --test agy_model --run-ignored only --no-tests fail
