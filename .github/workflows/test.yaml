@@ -149,6 +149,40 @@ jobs:
       - name: Scripted-model tests
         run: cargo nextest run -p agentmux-cli --test codex_model --run-ignored only --no-tests fail
 
+  # The pinned opencode against a scripted chat-completions endpoint, through a provider of the
+  # test's machine file (crates/agentmux-cli/tests/opencode_model.rs).
+  opencode:
+    name: opencode (scripted model)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      OPENCODE_VERSION: 2.4.4
+      OPENCODE_SHA256: c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install: false
+          cache: true
+          env: false
+      - run: mise install aqua:nextest-rs/nextest/cargo-nextest
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      # npm carries only opencode 1.x; 2.x is a release binary.
+      - name: Install opencode
+        run: |
+          dir="$RUNNER_TEMP/opencode"
+          mkdir -p "$dir"
+          curl -fsSL --retry 5 -o "$dir/opencode.tar.gz" \
+            "https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_VERSION/opencode-linux-x64.tar.gz"
+          echo "$OPENCODE_SHA256  $dir/opencode.tar.gz" | shasum -a 256 --check
+          tar -xzf "$dir/opencode.tar.gz" -C "$dir" opencode
+          echo "AGENTMUX_TEST_OPENCODE=$dir/opencode" >> "$GITHUB_ENV"
+      - name: Scripted-model tests
+        run: cargo nextest run -p agentmux-cli --test opencode_model --run-ignored only --no-tests fail
+
   publish:
     name: publish (dry-run)
     runs-on: ubuntu-24.04
