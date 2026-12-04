@@ -23,7 +23,28 @@ against recorded fixtures.
 | Driver protocol ordering and deadlines | A scripted `Peer`; `tests/pi.rs`, `tests/opencode.rs` |
 | Driver process launch and teardown     | The CLI against the mock `codex` binary      |
 | A Claude turn's input and supervisor   | The CLI against a fake `claude` shell script |
+| How agentmux drives a real CLI         | The real CLI against a scripted model        |
 | Compatibility with the installed CLIs  | Live tests                                   |
+
+## The real CLI against a scripted model
+
+`crates/agentmux-cli/tests/agy_model.rs` runs the real agy, driven by the `agentmux` built with
+the test, against a Gemini endpoint the test serves on loopback. It exercises agy's own transport,
+permission requests, tools and sandbox for free and deterministically, which is where agentmux's
+agy bugs have been. CI's `agy` job installs a pinned agy release from Google's archive, checks its
+checksum, and runs it; locally it uses `AGENTMUX_TEST_AGY` or the `agy` on `PATH`:
+
+```bash
+cargo nextest run -p agentmux-cli --test agy_model --run-ignored only --no-tests fail
+```
+
+agy reaches the endpoint through a wrapper script named `agy`, first on the store's `PATH`, that
+sets a dummy `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL` and runs the real agy, since agentmux
+removes both from a delegate's environment; the test's home holds agy settings with
+`modelProvider: "gemini"`. Each test scripts exactly the requests it expects on the turn's model
+route, answers anything else with an error, and asserts what it saw, so a CLI that never reached
+the endpoint or a launch that fell back to another transport fails. agy also titles each
+conversation with another model, which the endpoint answers with plain text.
 
 ## Live tests
 
