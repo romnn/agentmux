@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Breaking: a follow-up of a codex consultation on an API-key account started before this
+  release is refused by `codex exec`,** since the conversation was saved on Codex's built-in
+  provider; `continue_fresh` starts it anew.
+
 - **A codex account's `base_url` and API key reach codex again,** over the app-server and with
   `codex exec`: codex no longer reads `OPENAI_BASE_URL` or `OPENAI_API_KEY`, so agentmux now
   defines a model provider for the account with `--config`, and `quota` reports an account with a

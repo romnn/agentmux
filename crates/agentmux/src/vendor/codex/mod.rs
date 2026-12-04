@@ -488,10 +488,19 @@ fn provider_args(env: &BTreeMap<String, String>) -> Vec<String> {
         provider.insert("env_key".to_owned(), CREDENTIAL_VARS.api_key.into());
     }
     config_args(vec![
-        format!("model_providers.agentmux={}", toml::Value::Table(provider)),
-        "model_provider=\"agentmux\"".to_owned(),
+        format!(
+            "model_providers.{PROVIDER_ID}={}",
+            toml::Value::Table(provider)
+        ),
+        format!("model_provider=\"{PROVIDER_ID}\""),
     ])
 }
+
+/// The id of the provider [`provider_args`] defines, which Codex saves with each thread.
+///
+/// Not plainly `agentmux`, a name a user may already have given a provider of their own, whose
+/// settings, such as its headers, Codex would merge into this one.
+const PROVIDER_ID: &str = "agentmux_account";
 
 /// The endpoint of an account that names a key but no `base_url`: `OpenAI`'s own.
 const OPENAI_API_BASE_URL: &str = "https://api.openai.com/v1";

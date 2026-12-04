@@ -1612,12 +1612,12 @@ fn a_codex_api_account_runs_on_a_provider_of_its_own() -> Result<()> {
         configured(&machine.args(0)?),
         elements_are![
             all!(
-                starts_with("model_providers.agentmux="),
+                starts_with("model_providers.agentmux_account="),
                 contains_substring(r#"base_url = "http://localhost:11434/v1""#),
                 contains_substring(r#"env_key = "OPENAI_API_KEY""#),
                 contains_substring(r#"wire_api = "responses""#)
             ),
-            eq(r#"model_provider="agentmux""#)
+            eq(r#"model_provider="agentmux_account""#)
         ]
     );
     assert_that!(configured(&machine.args(1)?), is_empty());

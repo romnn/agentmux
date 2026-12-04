@@ -25,10 +25,11 @@ beside `codex exec`'s, with a login exchange of its own.
 ## Decision
 
 **A codex account with a key or a `base_url` runs on a provider agentmux defines with `--config`
-on every launch** (`vendor::codex::provider_args`): `model_providers.agentmux` with the account's
+on every launch** (`vendor::codex::provider_args`): `model_providers.agentmux_account` with the account's
 `base_url`, or OpenAI's own endpoint when it names none, `wire_api = "responses"`, and
 `env_key = "OPENAI_API_KEY"` when it has a key, which agentmux sets from the account as before;
-`model_provider = "agentmux"` selects it.
+`model_provider = "agentmux_account"` selects it; its id is not plainly `agentmux`, a name a
+user may already have given a provider of their own.
 A consultation on the CLI's own login defines none.
 No login is written to the codex home; Codex saves the provider's id with each thread.
 
@@ -39,12 +40,13 @@ No login is written to the codex home; Codex saves the provider's id with each t
 - A key in the launch environment is what the delegate spends, even beside a stored `chatgpt`
   login, so `quota` reports such an account as having no subscription window.
 - A thread started on the built-in provider before this change keeps it: `codex exec` refuses to
-  resume it on `agentmux`, and the app-server resumes it on the built-in provider.
+  resume it on `agentmux_account`, and the app-server resumes it on the built-in provider.
   `continue_fresh` starts it anew.
-- The endpoint is now an argument, so it is in the turn's recorded arguments and its app-server
-  plan; a URL that carries a secret in its path is kept there.
-- A table `model_providers.agentmux` in an inheriting user's own configuration is merged with
-  agentmux's, as Codex merges its configuration layers, its `http_headers` included.
+- The endpoint is now an argument, so it is in the turn's recorded arguments, its app-server plan
+  and the launch line `AGENTMUX_LOG=info` prints; a URL that carries a secret in its path is kept
+  and shown there.
+- A table `model_providers.agentmux_account` in an inheriting user's own configuration would be
+  merged with agentmux's, as Codex merges its configuration layers, its `http_headers` included.
 - `a_codex_api_account_runs_on_a_provider_of_its_own` (`crates/agentmux/tests/permissions.rs`) pins
   the overrides, and `a_codex_turn_on_an_api_account_runs_its_command`
   (`crates/agentmux-cli/tests/codex_model.rs`) runs the pinned codex against a scripted endpoint
