@@ -19,7 +19,9 @@ use clap::Parser as _;
 use color_eyre::eyre::{Result, WrapErr as _, bail};
 use strum::VariantArray as _;
 
-use crate::cli::{Cli, CodexLaunchArg, Command, DelegateArgs, McpArgs, QuestionArgs, SteerArgs};
+use crate::cli::{
+    Cli, CodexLaunchArg, Command, ContinueFreshArgs, DelegateArgs, McpArgs, QuestionArgs, SteerArgs,
+};
 
 /// musl's allocator serialises enough under the multi-threaded runtime to show up in wall-clock
 /// time, and the Linux release is built against musl so that it runs on any host's glibc.
@@ -42,6 +44,15 @@ fn start_request(delegate: &DelegateArgs, question: &QuestionArgs) -> Result<Sta
         force_codex_exec: false,
         label: question.label.clone(),
     })
+}
+
+fn continue_fresh(store: &RunStore, args: &ContinueFreshArgs, json: bool) -> Result<()> {
+    let status = store.continue_fresh(
+        args.run_id.id(),
+        args.text()?.as_deref(),
+        args.permissions.options()?,
+    )?;
+    report::status(&status, json)
 }
 
 async fn steer(store: &RunStore, args: &SteerArgs, json: bool) -> Result<()> {
@@ -171,14 +182,7 @@ async fn run_command(cli: Cli, store: RunStore) -> Result<()> {
                 .await?;
             report::answer(&store, &status.run_id, cli.json)
         }
-        Command::ContinueFresh(args) => {
-            let status = store.continue_fresh(
-                args.run_id.id(),
-                args.text()?.as_deref(),
-                args.permissions.options()?,
-            )?;
-            report::status(&status, cli.json)
-        }
+        Command::ContinueFresh(args) => continue_fresh(&store, &args, cli.json),
         Command::QueueFollowUp(args) => {
             let entry = store.queue_follow_up(args.run_id.id(), &args.text()?)?;
             report::queued_follow_up(&entry, cli.json)
