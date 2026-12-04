@@ -9,6 +9,8 @@
   commands can write the working directory, `target/` included, and its `.git` stays protected:
   over ACP agy 1.5.23 mounted the working directory read-only and let its own file tools write
   `.git`.
+- **`continue_fresh` takes the same permission changes as `follow_up`,** such as `sandbox`,
+  rather than ignoring them; one past the machine file's limits is refused.
 
 - **Chat with any supported delegate in the terminal.**
   Build with the `chat` feature to enable `agentmux chat`.

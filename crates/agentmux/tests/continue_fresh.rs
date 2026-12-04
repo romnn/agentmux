@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agentmux::delegate::SandboxMode;
-use agentmux::delegate::{AccountChoice, Delegate, Effort, ModelId, Permissions};
+use agentmux::delegate::{
+    AccountChoice, Delegate, Effort, ModelId, PermissionOptions, Permissions,
+};
 use agentmux::run::{Retention, RunError, RunLabel, RunStore, StartRequest, TURN_END_NOTICE};
 use agentmux::testing::{Script, ScriptedLauncher, fixtures};
 use agentmux::vendor::claude::ClaudePermissions;
@@ -103,9 +105,11 @@ fn a_session_the_filter_keeps_refusing_continues_afresh() -> Result<()> {
     assert_that!(refused.content_flagged_in_a_row, eq(2));
     assert_that!(refused.suggests_continue_fresh(), eq(true));
 
-    let fresh = harness
-        .store
-        .continue_fresh(&old.run_id, Some("Finish the limit check."))?;
+    let fresh = harness.store.continue_fresh(
+        &old.run_id,
+        Some("Finish the limit check."),
+        PermissionOptions::default(),
+    )?;
     assert_that!(fresh.run_id, not(eq(&old.run_id)));
     assert_that!(fresh.continues, some(eq(&old.run_id)));
     assert_that!(
@@ -172,7 +176,9 @@ fn a_fresh_session_with_no_question_carries_on() -> Result<()> {
         Script::completed(fixtures::CODEX_HAPPY),
     ])?;
     let old = harness.store.start(&request(codex()?)?)?;
-    harness.store.continue_fresh(&old.run_id, None)?;
+    harness
+        .store
+        .continue_fresh(&old.run_id, None, PermissionOptions::default())?;
     let launches = harness.launcher.launches();
     let brief = launches.last().or_fail()?;
     assert_that!(
@@ -203,7 +209,10 @@ fn a_claude_delegate_may_read_the_old_transcript() -> Result<()> {
         permissions: Permissions::Claude(ClaudePermissions::default()),
     };
     let old = harness.store.start(&request(claude)?)?;
-    let fresh = harness.store.continue_fresh(&old.run_id, Some("go on"))?;
+    let fresh =
+        harness
+            .store
+            .continue_fresh(&old.run_id, Some("go on"), PermissionOptions::default())?;
     let copy_dir = copy_dir_of(&fresh.transcript_path)?;
     let copy = std::fs::read_to_string(copy_dir.join("transcript.md")).or_fail()?;
 
@@ -248,7 +257,9 @@ fn a_running_consultation_is_not_continued_afresh() -> Result<()> {
     let harness = harness([Script::running("")])?;
     let old = harness.store.start(&request(codex()?)?)?;
     assert_that!(
-        harness.store.continue_fresh(&old.run_id, None),
+        harness
+            .store
+            .continue_fresh(&old.run_id, None, PermissionOptions::default()),
         err(matches_pattern!(RunError::StillRunning { .. }))
     );
     assert_that!(harness.launcher.launches().len(), eq(1));
@@ -264,9 +275,53 @@ async fn a_delegate_that_survived_its_cancellation_is_not_continued_beside() -> 
     let old = harness.store.start(&request(codex()?)?)?;
     harness.store.cancel(&old.run_id).await?;
     assert_that!(
-        harness.store.continue_fresh(&old.run_id, None),
+        harness
+            .store
+            .continue_fresh(&old.run_id, None, PermissionOptions::default()),
         err(matches_pattern!(RunError::StillRunning { .. }))
     );
     assert_that!(harness.launcher.launches().len(), eq(1));
+    Ok(())
+}
+
+/// A fresh session runs with the permission changes it is asked for, as a follow-up would, held
+/// to the machine file's limits, rather than silently keeping the old consultation's.
+#[gtest]
+fn a_fresh_session_takes_the_permissions_it_is_asked_for() -> Result<()> {
+    let harness = harness([
+        Script::completed(FLAGGED),
+        Script::completed(fixtures::CODEX_HAPPY),
+    ])?;
+    let read_only = Delegate {
+        permissions: Permissions::Codex(CodexPermissions {
+            sandbox: Some(SandboxMode::ReadOnly),
+            network_access: None,
+        }),
+        ..codex()?
+    };
+    let old = harness.store.start(&request(read_only)?)?;
+    let sandbox = |sandbox| PermissionOptions {
+        sandbox: Some(sandbox),
+        ..PermissionOptions::default()
+    };
+
+    // Past the built-in limit, refused before anything starts.
+    assert_that!(
+        harness
+            .store
+            .continue_fresh(&old.run_id, None, sandbox(SandboxMode::DangerFullAccess)),
+        err(displays_as(contains_substring("exceeds")))
+    );
+    let fresh =
+        harness
+            .store
+            .continue_fresh(&old.run_id, None, sandbox(SandboxMode::WorkspaceWrite))?;
+    assert_that!(
+        fresh.delegate.permissions,
+        matches_pattern!(Permissions::Codex(matches_pattern!(CodexPermissions {
+            sandbox: some(eq(&SandboxMode::WorkspaceWrite)),
+            ..
+        })))
+    );
     Ok(())
 }

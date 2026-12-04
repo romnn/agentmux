@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agentmux::delegate::SandboxMode;
-use agentmux::delegate::{AccountChoice, Delegate, Effort, Isolation, ModelId, Permissions};
+use agentmux::delegate::{
+    AccountChoice, Delegate, Effort, Isolation, ModelId, PermissionOptions, Permissions,
+};
 use agentmux::run::{AutoResume, Retention, RunStatus, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher};
 use agentmux::transcript::{FailureKind, Outcome, ResumeReason, UsageWindow};
@@ -179,7 +181,9 @@ fn a_session_the_filter_keeps_refusing_is_pointed_at_a_fresh_one() -> Result<()>
         ]
     );
 
-    let fresh = store.continue_fresh(&status.run_id, None).or_fail()?;
+    let fresh = store
+        .continue_fresh(&status.run_id, None, PermissionOptions::default())
+        .or_fail()?;
     let old = agentmux_mcp::render::status(&store.status(&status.run_id).or_fail()?);
     assert_that!(
         old,

@@ -2025,7 +2025,9 @@ fn a_fresh_continuation_keeps_the_permissions_it_ran_with() -> Result<()> {
             permission_mode = "plan"
             tools = ["Read", "Edit"]"#},
     ))?;
-    machine.store.continue_fresh(&started.run_id, None)?;
+    machine
+        .store
+        .continue_fresh(&started.run_id, None, PermissionOptions::default())?;
 
     let tools = |args: &[String]| {
         args.windows(2)

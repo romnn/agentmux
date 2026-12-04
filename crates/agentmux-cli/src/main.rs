@@ -172,7 +172,11 @@ async fn run_command(cli: Cli, store: RunStore) -> Result<()> {
             report::answer(&store, &status.run_id, cli.json)
         }
         Command::ContinueFresh(args) => {
-            let status = store.continue_fresh(args.run_id.id(), args.text()?.as_deref())?;
+            let status = store.continue_fresh(
+                args.run_id.id(),
+                args.text()?.as_deref(),
+                args.permissions.options()?,
+            )?;
             report::status(&status, cli.json)
         }
         Command::QueueFollowUp(args) => {

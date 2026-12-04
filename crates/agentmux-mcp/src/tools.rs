@@ -233,6 +233,12 @@ pub struct ContinueFreshParams {
     #[serde(default)]
     #[schemars(with = "String")]
     pub question: Option<String>,
+
+    /// Changes to the isolation or permissions the new consultation runs with; whatever is
+    /// omitted keeps what the old one's newest turn ran with.
+    #[serde(flatten)]
+    #[schemars(flatten)]
+    pub permissions: PermissionParams,
 }
 
 /// Arguments for `wait`: which turn to wait for, and which page of the transcript to return.
@@ -651,7 +657,9 @@ impl AgentMux {
                        typically when a content filter refused two or more turns in a row, which \
                        suggests the session's context rather than your wording is what it \
                        refuses. Starts a new consultation run as the old one's newest turn ran — \
-                       delegate, account, effort, permissions, working directory and label — with \
+                       delegate, account, effort, permissions, working directory and label — \
+                       with the permission changes it is given applied, as `follow_up` applies \
+                       them, and with \
                        the model it asked for under this machine's current model rules, whose \
                        first question gives the old transcript's path, says the working tree may \
                        hold the old consultation's uncommitted work, and then asks `question`. \
@@ -662,9 +670,14 @@ impl AgentMux {
         &self,
         Parameters(params): Parameters<ContinueFreshParams>,
     ) -> Result<CallToolResult, ErrorData> {
+        let overrides = params.permissions.options()?;
         let status = self
             .store
-            .continue_fresh(&run_id(&params.run_id)?, params.question.as_deref())
+            .continue_fresh(
+                &run_id(&params.run_id)?,
+                params.question.as_deref(),
+                overrides,
+            )
             .map_err(|error| run_error(&error))?;
         Ok(text(render::status(&status)))
     }
