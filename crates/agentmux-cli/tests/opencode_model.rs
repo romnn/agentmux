@@ -38,6 +38,12 @@ const COMPLETIONS_ROUTE: &str = "/v1/chat/completions";
 /// The id of the one tool call the script makes.
 const CALL_ID: &str = "call_probe";
 
+/// What the file the delegate reads holds, which neither the question nor the call names.
+const PROBE_TEXT: &str = "The colour of the probe is teal.";
+
+/// Tools that run a command or write a file, which agentmux's read-only session must not offer.
+const WRITING_TOOLS: [&str; 5] = ["bash", "shell", "edit", "write", "patch"];
+
 /// What the scripted endpoint saw, in order, but for opencode's requests that offer no tools.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Seen {
@@ -47,6 +53,8 @@ enum Seen {
     ReadResult(String),
     /// A request the script did not expect, answered with an error.
     Unexpected(String),
+    /// A turn request that offered a tool which runs a command or writes a file.
+    Offered(String),
 }
 
 /// One streamed chat completion whose only choice says `delta`, then ends for `finish_reason`.
@@ -83,13 +91,17 @@ fn completions(file: &Path, reply: &str) -> Result<Endpoint<Seen>> {
                     Reply::Refused,
                 );
             }
-            let offers_read = body
+            let offered: Vec<&str> = body
                 .pointer("/tools")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .any(|tool| tool.pointer("/function/name").and_then(Value::as_str) == Some("read"));
-            if !offers_read {
+                .filter_map(|tool| tool.pointer("/function/name").and_then(Value::as_str))
+                .collect();
+            if let Some(tool) = offered.iter().find(|tool| WRITING_TOOLS.contains(tool)) {
+                return (Some(Seen::Offered((*tool).to_owned())), Reply::Refused);
+            }
+            if !offered.contains(&"read") {
                 // opencode asks for side answers, such as a title, without its tools.
                 let text = json!({"role": "assistant", "content": "Probe"});
                 return (None, Reply::Events(completion_events(&text, "stop")));
@@ -164,7 +176,7 @@ async fn an_opencode_turn_on_a_machine_provider_reads_its_file() -> Result<()> {
     let checkout = root.path().join("checkout");
     std::fs::create_dir_all(&checkout).or_fail()?;
     let file = checkout.join("notes.txt");
-    std::fs::write(&file, "The colour of the probe is TEAL.\n").or_fail()?;
+    std::fs::write(&file, format!("{PROBE_TEXT}\n")).or_fail()?;
     let endpoint = completions(&file, "PROBE_FINISHED")?;
 
     // A keyless provider on loopback, which bills nothing.
@@ -224,12 +236,13 @@ async fn an_opencode_turn_on_a_machine_provider_reads_its_file() -> Result<()> {
     }
     settled.or_fail()??;
 
-    // opencode asked to read the file, read it, and sent back what it holds.
+    // opencode offered no tool that writes, asked to read the file, read it, and sent back what it
+    // holds.
     assert_that!(
         endpoint.seen(),
         elements_are![
             eq(&Seen::Question),
-            matches_pattern!(Seen::ReadResult(contains_substring("TEAL")))
+            matches_pattern!(Seen::ReadResult(contains_substring(PROBE_TEXT)))
         ]
     );
     let (status, page) = store.view(&id, 0, usize::MAX)?;

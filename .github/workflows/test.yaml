@@ -170,7 +170,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      # npm carries only opencode 1.x; 2.x is a release binary.
+      # The release binary, pinned by its digest.
       - name: Install opencode
         run: |
           dir="$RUNNER_TEMP/opencode"

@@ -59,8 +59,9 @@ result, so the script finds the result among all the messages.
 
 `crates/agentmux-cli/tests/opencode_model.rs` runs opencode against a scripted chat-completions
 endpoint, a keyless loopback `[opencode.providers.scripted]` of the test's machine file, and has it
-`read` a file of the checkout; opencode 2.x names that tool's argument `path`. CI's `opencode` job
-downloads a pinned release binary, since npm carries only opencode 1.x.
+`read` a file of the checkout; opencode 2.x names that tool's argument `path`. The endpoint refuses
+a turn that offers a tool which runs a command or writes a file. CI's `opencode` job downloads a
+pinned release binary and checks its digest.
 
 The tests share the endpoint in `tests/scripted/`.
 
