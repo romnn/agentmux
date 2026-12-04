@@ -55,14 +55,21 @@ Anthropic endpoint, which it reaches through an `[accounts.claude.mock]` with a 
 exercised; its `claude` wrapper only turns off Claude's updater and other traffic. CI's `claude`
 job installs a pinned Claude Code from npm. Claude reads a tool call's input from
 `input_json_delta` events, not from the block that starts it, and appends messages after a tool
-result, so the script finds the result among all the messages. Both tests share the endpoint in
-`tests/scripted/`.
+result, so the script finds the result among all the messages.
+
+`crates/agentmux-cli/tests/opencode_model.rs` runs opencode against a scripted chat-completions
+endpoint, a keyless loopback `[opencode.providers.scripted]` of the test's machine file, and has it
+`read` a file of the checkout; opencode 2.x names that tool's argument `path`. The endpoint refuses
+a turn that offers a tool which runs a command or writes a file. CI's `opencode` job downloads a
+pinned release binary and checks its digest.
 
 `crates/agentmux-cli/tests/codex_model.rs` runs the pinned codex against a scripted Responses
 endpoint through an `[accounts.codex.mock]`, over the app-server and with `codex exec`; CI's
 `codex` job installs the release `codex-app-server-codegen pin` names. It asks for a model Codex's
 catalogue does not know, which gets Codex's whole tool set: some catalogued models are offered no
 tools.
+
+The tests share the endpoint in `tests/scripted/`.
 
 ## Live tests
 
