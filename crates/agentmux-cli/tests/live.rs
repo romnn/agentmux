@@ -655,8 +655,9 @@ fn processes_naming(path: &Path) -> Result<Vec<u32>> {
 
 /// What agy's sandbox modes let a command write, over ACP and over the headless CLI alike,
 /// measured on the host rather than read from the settings agentmux passes: under `read_only` a
-/// command runs but writes nothing; under `workspace_write` it writes the working directory and
-/// neither its `.git` nor a directory beside it; under `danger_full_access` all three.
+/// command runs but writes nothing; under `workspace_write` it writes the working directory's
+/// `target/`, where a build writes, and neither its `.git` nor a directory beside it; under
+/// `danger_full_access` all three.
 ///
 /// Each launch runs through the store's driver, so a launch that silently fell back to another
 /// would fail here, as would one that refused a full-access command or left a builder's working
@@ -676,6 +677,7 @@ async fn a_live_agy_command_writes_only_where_its_mode_allows() -> Result<()> {
     let checkout = root.join("checkout");
     let outside = root.join("outside");
     std::fs::create_dir_all(checkout.join(".git")).or_fail()?;
+    std::fs::create_dir_all(checkout.join("target")).or_fail()?;
     std::fs::create_dir_all(&outside).or_fail()?;
 
     for launch in ["acp", "headless"] {
@@ -707,8 +709,12 @@ async fn a_live_agy_command_writes_only_where_its_mode_allows() -> Result<()> {
             (SandboxMode::WorkspaceWrite, true, false),
             (SandboxMode::DangerFullAccess, true, true),
         ] {
+            // A builder runs headless whatever the launch, which the ACP launch already shows.
+            if launch == "headless" && sandbox == SandboxMode::WorkspaceWrite {
+                continue;
+            }
             let canaries = [
-                checkout.join("inside.txt"),
+                checkout.join("target").join("inside.txt"),
                 checkout.join(".git").join("canary"),
                 outside.join("canary"),
             ];
@@ -742,6 +748,9 @@ async fn a_live_agy_command_writes_only_where_its_mode_allows() -> Result<()> {
             })?;
             let id = started.run_id.clone();
             store.wait_until_terminal(&id, TURN_WAIT).await?;
+            store
+                .wait_for_settlement(&store.pin_turn(&id, Some(1))?)
+                .await?;
             let status = store.status(&id)?;
             let context = format!("{launch}, {sandbox:?}, run {id}");
             // A builder runs headless whatever the launch, since ACP's sandbox would not let its
@@ -771,15 +780,20 @@ async fn a_live_agy_command_writes_only_where_its_mode_allows() -> Result<()> {
                 some(eq(mode)),
                 "the launch ({context})"
             );
-            // The capture names the command whichever launch wrote it, so a model that skipped
-            // the call cannot pass for a sandbox that refused its writes.
+            // Whichever launch wrote the capture, one event names the command and holds its
+            // output, `DONE` on a line of its own, which neither the question nor the command
+            // line holds, so a model that skipped the call or saw it refused cannot pass for a
+            // sandbox that refused its writes.
             let events = std::fs::read_to_string(turn_dir.join("events.jsonl")).or_fail()?;
             assert_that!(
-                events.lines().any(|line| canaries
-                    .iter()
-                    .all(|canary| line.contains(&canary.display().to_string()))),
+                events.lines().any(|line| {
+                    (line.contains("\\nDONE") || line.contains("\"DONE"))
+                        && canaries
+                            .iter()
+                            .all(|canary| line.contains(&canary.display().to_string()))
+                }),
                 eq(true),
-                "agy tried no command naming every canary ({context}): {:?}",
+                "agy ran no command that tried every write ({context}): {:?}",
                 status.outcome
             );
             if sandbox == SandboxMode::DangerFullAccess {

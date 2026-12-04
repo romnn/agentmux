@@ -1069,6 +1069,7 @@ fn an_agy_builder_runs_headless_where_others_run_over_acp() -> Result<()> {
         store,
         launcher,
         home,
+        _state,
         ..
     } = Machine::new(
         "[agy.limits]\nmax_sandbox = \"danger_full_access\"\n",
@@ -1092,12 +1093,21 @@ fn an_agy_builder_runs_headless_where_others_run_over_acp() -> Result<()> {
             label: None,
         })?;
     }
-    let over_acp: Vec<bool> = launcher
+    // ACP turns start the driver's `agy-acp`; a headless turn is agy's own stream-json CLI.
+    let launches: Vec<(bool, bool)> = launcher
         .launches()
         .iter()
-        .map(|launch| launch.args.first().is_some_and(|arg| arg == "agy-acp"))
+        .map(|launch| {
+            (
+                launch.args.first().is_some_and(|arg| arg == "agy-acp"),
+                launch.has_flag_with("--output-format", "stream-json"),
+            )
+        })
         .collect();
-    assert_that!(over_acp, elements_are![eq(&true), eq(&false), eq(&true)]);
+    assert_that!(
+        launches,
+        elements_are![eq(&(true, false)), eq(&(false, true)), eq(&(true, false))]
+    );
     Ok(())
 }
 

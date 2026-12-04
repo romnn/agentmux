@@ -278,15 +278,6 @@ async fn setup(
             .block_task()
             .await?;
     }
-    if plan.sandbox == SandboxMode::WorkspaceWrite {
-        connection
-            .send_request(wire::SetSessionModeRequest::new(
-                session.clone(),
-                "accept-edits",
-            ))
-            .block_task()
-            .await?;
-    }
     Ok((session, model.to_owned()))
 }
 
@@ -485,7 +476,6 @@ mod tests {
             _ => None,
         };
         assert_that!(chosen(SandboxMode::DangerFullAccess), some(eq("allow")));
-        assert_that!(chosen(SandboxMode::WorkspaceWrite), some(eq("deny")));
         assert_that!(chosen(SandboxMode::ReadOnly), some(eq("deny")));
     }
 }
