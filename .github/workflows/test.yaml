@@ -89,6 +89,34 @@ jobs:
       - name: Scripted-model tests
         run: cargo nextest run -p agentmux-cli --test agy_model --run-ignored only --no-tests fail
 
+  # The real Claude Code against a scripted Anthropic endpoint, through an API-key account of
+  # the test's own (crates/agentmux-cli/tests/claude_model.rs).
+  claude:
+    name: claude (scripted model)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CLAUDE_CODE_VERSION: 2.1.336
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install: false
+          cache: true
+          env: false
+      - run: mise install aqua:nextest-rs/nextest/cargo-nextest
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Install Claude Code
+        run: |
+          prefix="$RUNNER_TEMP/claude-code"
+          npm install --global --prefix "$prefix" "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+          echo "AGENTMUX_TEST_CLAUDE=$prefix/bin/claude" >> "$GITHUB_ENV"
+      - name: Scripted-model tests
+        run: cargo nextest run -p agentmux-cli --test claude_model --run-ignored only --no-tests fail
+
   publish:
     name: publish (dry-run)
     runs-on: ubuntu-24.04

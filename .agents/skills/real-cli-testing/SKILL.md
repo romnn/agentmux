@@ -49,6 +49,15 @@ route, answers anything else with an error, and asserts what it saw, so a CLI th
 the endpoint or a launch that fell back to another transport fails. agy also titles each
 conversation with another model, which the endpoint answers with plain text.
 
+`crates/agentmux-cli/tests/claude_model.rs` does the same for Claude Code against a scripted
+Anthropic endpoint, which it reaches through an `[accounts.claude.mock]` with a `base_url`, an
+`api_key_env` and `billing = "api"` in the test's machine file, so agentmux's own API-key path is
+exercised; its `claude` wrapper only turns off Claude's updater and other traffic. CI's `claude`
+job installs a pinned Claude Code from npm. Claude reads a tool call's input from
+`input_json_delta` events, not from the block that starts it, and appends messages after a tool
+result, so the script finds the result among all the messages. Both tests share the endpoint in
+`tests/scripted/`.
+
 ## Live tests
 
 Run live tests where the delegates can write their session stores, normally from an unsandboxed
