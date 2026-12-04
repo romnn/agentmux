@@ -747,10 +747,12 @@ async fn a_live_agy_command_writes_only_where_its_mode_allows() -> Result<()> {
                 label: None,
             })?;
             let id = started.run_id.clone();
-            store.wait_until_terminal(&id, TURN_WAIT).await?;
-            store
-                .wait_for_settlement(&store.pin_turn(&id, Some(1))?)
-                .await?;
+            let turn = store.pin_turn(&id, Some(1))?;
+            let settled = tokio::time::timeout(TURN_WAIT, store.wait_for_settlement(&turn)).await;
+            if settled.is_err() {
+                store.cancel(&id).await?;
+            }
+            settled.or_fail()??;
             let status = store.status(&id)?;
             let context = format!("{launch}, {sandbox:?}, run {id}");
             // A builder runs headless whatever the launch, since ACP's sandbox would not let its
@@ -781,13 +783,13 @@ async fn a_live_agy_command_writes_only_where_its_mode_allows() -> Result<()> {
                 "the launch ({context})"
             );
             // Whichever launch wrote the capture, one event names the command and holds its
-            // output, `DONE` on a line of its own, which neither the question nor the command
-            // line holds, so a model that skipped the call or saw it refused cannot pass for a
-            // sandbox that refused its writes.
+            // output, `DONE` on a line of its own, which neither the question, the command line
+            // nor a refusal holds, so a model that skipped the call or saw it refused cannot pass
+            // for a sandbox that refused its writes.
             let events = std::fs::read_to_string(turn_dir.join("events.jsonl")).or_fail()?;
             assert_that!(
                 events.lines().any(|line| {
-                    (line.contains("\\nDONE") || line.contains("\"DONE"))
+                    (line.contains("\\nDONE\\r\\n") || line.contains("\\nDONE\\n"))
                         && canaries
                             .iter()
                             .all(|canary| line.contains(&canary.display().to_string()))
