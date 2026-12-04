@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A cancelled headless agy turn settles as cancelled, not failed,** where agy reported its stop
+  as `interrupted` before agentmux recorded the cancellation; `wait` now exits 11 for it.
+
 - **Breaking: a follow-up of a codex consultation on an API-key account started before this
   release is refused by `codex exec`,** since the conversation was saved on Codex's built-in
   provider; `continue_fresh` starts it anew.
