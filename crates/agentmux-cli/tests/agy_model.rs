@@ -17,13 +17,12 @@
 
 #![cfg(unix)]
 
+mod scripted;
+
 use std::collections::BTreeMap;
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 
 use agentmux::delegate::{AccountChoice, Delegate, Isolation, ModelId, Permissions, SandboxMode};
 use agentmux::launch::ProcessLauncher;
@@ -33,21 +32,12 @@ use googletest::prelude::*;
 use indoc::formatdoc;
 use serde_json::{Value, json};
 
+use scripted::{Endpoint, Reply, Request, TURN_WAIT, printed, real_executable, shell_quoted};
+
 /// The model the consultation asks for, and the route agy sends its turn to, which drops the
 /// effort agentmux selects separately.
 const MODEL: &str = "gemini-4-carbon-low";
 const MODEL_ROUTE: &str = "/v1beta/models/gemini-4-carbon:streamGenerateContent?alt=sse";
-
-/// How long a scripted turn is given, which takes seconds; a test's turns all fit well inside
-/// nextest's limit for a test, so a stalled turn is cancelled rather than left running when
-/// nextest ends the test.
-const TURN_WAIT: Duration = Duration::from_secs(20);
-
-/// Whether `output` holds `marker` on a line of its own, as the command's own output does, and a
-/// refusal that quotes the command line does not.
-fn printed(output: &str, marker: &str) -> bool {
-    output.lines().any(|line| line.trim_end() == marker)
-}
 
 /// What the scripted endpoint saw, in order, but for agy's title requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,90 +52,42 @@ enum Seen {
 
 /// A scripted Gemini endpoint that answers the question with one `run_command` call of
 /// `command`, and the command's result with `reply`.
-struct Gemini {
-    address: String,
-    seen: Arc<Mutex<Vec<Seen>>>,
-}
-
-impl Gemini {
-    fn serve(command: &str, reply: &str) -> Result<Self> {
-        let listener = TcpListener::bind("127.0.0.1:0").or_fail()?;
-        let address = format!("http://{}", listener.local_addr().or_fail()?);
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let (command, reply, log) = (command.to_owned(), reply.to_owned(), Arc::clone(&seen));
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let (command, reply, log) = (command.clone(), reply.clone(), Arc::clone(&log));
-                std::thread::spawn(move || answer(stream, &command, &reply, &log));
-            }
-        });
-        Ok(Self { address, seen })
-    }
-
-    fn seen(&self) -> Vec<Seen> {
-        self.seen
-            .lock()
-            .map(|seen| seen.clone())
-            .unwrap_or_default()
-    }
-}
-
-/// Answer one HTTP request on `stream`, as the Gemini API's `streamGenerateContent` does, with a
-/// single server-sent event, and close the connection.
-fn answer(mut stream: TcpStream, command: &str, reply: &str, seen: &Mutex<Vec<Seen>>) {
-    let record = |step| {
-        if let Ok(mut seen) = seen.lock() {
-            seen.push(step);
-        }
-    };
-    let Some((method, path, body)) = read_request(&stream) else {
-        record(Seen::Unexpected(
-            "a request that is not JSON over HTTP".to_owned(),
-        ));
-        return;
-    };
-    let parts = if method == "POST" && path == MODEL_ROUTE {
-        let (step, parts) = script(&body, command, reply);
-        record(step);
-        parts
-    } else if method == "POST"
-        && path.starts_with("/v1beta/models/")
-        && path.ends_with(":streamGenerateContent?alt=sse")
-    {
-        // agy titles each conversation with a smaller model of its own choosing.
-        Some(json!([{"text": "Probe"}]))
-    } else {
-        record(Seen::Unexpected(format!("{method} {path}")));
-        None
-    };
-    let (status, content_type, body) = if let Some(parts) = parts {
-        let event = json!({
-            "candidates": [{
-                "content": {"role": "model", "parts": parts},
-                "finishReason": "STOP",
-                "index": 0,
-            }],
-            "usageMetadata": {
-                "promptTokenCount": 10,
-                "candidatesTokenCount": 5,
-                "totalTokenCount": 15,
-            },
-        });
-        (
-            "200 OK",
-            "text/event-stream",
-            format!("data: {event}\r\n\r\n"),
-        )
-    } else {
-        let body = r#"{"error":{"code":400,"message":"unexpected request"}}"#;
-        ("400 Bad Request", "application/json", body.to_owned())
-    };
-    let response = format!(
-        "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n\
-         connection: close\r\n\r\n{body}",
-        body.len()
-    );
-    let _ = stream.write_all(response.as_bytes());
+fn gemini(command: &str, reply: &str) -> Result<Endpoint<Seen>> {
+    let (command, reply) = (command.to_owned(), reply.to_owned());
+    Endpoint::serve(
+        move |request| {
+            let Request { method, path, body } = request;
+            let (step, parts) = if method == "POST" && path == MODEL_ROUTE {
+                let (step, parts) = script(body, &command, &reply);
+                (Some(step), parts)
+            } else if method == "POST"
+                && path.starts_with("/v1beta/models/")
+                && path.ends_with(":streamGenerateContent?alt=sse")
+            {
+                // agy titles each conversation with a smaller model of its own choosing.
+                (None, Some(json!([{"text": "Probe"}])))
+            } else {
+                (Some(Seen::Unexpected(format!("{method} {path}"))), None)
+            };
+            let reply = parts.map_or(Reply::Refused, |parts| {
+                let event = json!({
+                    "candidates": [{
+                        "content": {"role": "model", "parts": parts},
+                        "finishReason": "STOP",
+                        "index": 0,
+                    }],
+                    "usageMetadata": {
+                        "promptTokenCount": 10,
+                        "candidatesTokenCount": 5,
+                        "totalTokenCount": 15,
+                    },
+                });
+                Reply::Events(format!("data: {event}\r\n\r\n"))
+            });
+            (step, reply)
+        },
+        Seen::Unexpected("a request that is not JSON over HTTP".to_owned()),
+    )
 }
 
 /// What the turn's route answers `body` with, and what it saw: the question gets the call, the
@@ -191,54 +133,6 @@ fn script(body: &Value, command: &str, reply: &str) -> (Seen, Option<Value>) {
     (Seen::Unexpected(last.to_string()), None)
 }
 
-/// The method, path and JSON body of the HTTP request on `stream`, which agy's client sends with
-/// a `content-length`.
-fn read_request(stream: &TcpStream) -> Option<(String, String, Value)> {
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    reader.read_line(&mut line).ok()?;
-    let mut request_line = line.split_whitespace();
-    let method = request_line.next()?.to_owned();
-    let path = request_line.next()?.to_owned();
-    let mut length = 0;
-    loop {
-        line.clear();
-        reader.read_line(&mut line).ok()?;
-        let header = line.trim_end();
-        if header.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = header.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            length = value.trim().parse().ok()?;
-        }
-    }
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body).ok()?;
-    Some((method, path, serde_json::from_slice(&body).ok()?))
-}
-
-/// The real agy executable as an absolute path, since the wrapper runs it from another directory:
-/// `AGENTMUX_TEST_AGY`, or `agy` on `PATH`.
-///
-/// Links are kept, so a shim that dispatches on its own name, as mise's do, still runs agy.
-fn real_agy() -> Result<PathBuf> {
-    let named = match std::env::var_os("AGENTMUX_TEST_AGY") {
-        Some(path) => PathBuf::from(path),
-        None => std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .map(|dir| dir.join("agy"))
-            .find(|path| path.is_file())
-            .or_fail()?,
-    };
-    std::path::absolute(named).or_fail()
-}
-
-/// `text` as one shell word.
-fn shell_quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
-
 /// A directory holding an `agy` that runs the real one against `endpoint` with a dummy key.
 fn wrapper_dir(root: &Path, endpoint: &str) -> Result<PathBuf> {
     let dir = root.join("bin");
@@ -251,7 +145,7 @@ fn wrapper_dir(root: &Path, endpoint: &str) -> Result<PathBuf> {
             export GEMINI_API_KEY=mock GOOGLE_GEMINI_BASE_URL='{endpoint}'
             export AGY_CLI_DISABLE_AUTO_UPDATE=true
             exec {agy} "$@"
-        "#, agy = shell_quoted(&real_agy()?.to_string_lossy())},
+        "#, agy = shell_quoted(&real_executable("AGENTMUX_TEST_AGY", "agy")?.to_string_lossy())},
     )
     .or_fail()?;
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).or_fail()?;
@@ -283,7 +177,7 @@ async fn consult(
     command: &str,
     reply: &str,
 ) -> Result<Consulted> {
-    let gemini = Gemini::serve(command, reply)?;
+    let gemini = gemini(command, reply)?;
     let home = root.join("home");
     let settings = home.join(".gemini/antigravity-cli");
     std::fs::create_dir_all(&settings).or_fail()?;
