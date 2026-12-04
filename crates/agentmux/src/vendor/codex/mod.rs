@@ -55,16 +55,19 @@ pub(crate) fn prepare(
         codex_temp,
         ..
     } = request;
+    let endpoint = provider_args(invocation.env());
 
     // Driven over the app-server
     if let Some(driver) = driver
         && isolation.inherits()
         && !codex_exec
     {
+        let mut args = codex_app_server_args(delegate.effort.as_ref(), permissions, codex_temp);
+        args.extend(endpoint);
         let driver_plan = crate::appserver::DriverPlan {
             settings: AppServerSettings {
                 program: Vendor::Codex.program().to_owned(),
-                args: codex_app_server_args(delegate.effort.as_ref(), permissions, codex_temp),
+                args,
                 model: delegate.model.clone(),
                 sandbox: permissions.sandbox(),
                 network_access: permissions.network_access,
@@ -99,6 +102,7 @@ pub(crate) fn prepare(
     }
     // Before the trailing `-` that makes `codex exec` read the prompt from stdin.
     invocation.insert_args_before_last(temp_exclusion_args(codex_temp));
+    invocation.insert_args_before_last(endpoint);
     Ok(PreparedLaunch {
         invocation,
         mode: LaunchMode::DirectCli,
@@ -460,6 +464,46 @@ fn temp_exclusion_args(temp: CodexTempRoots) -> Vec<String> {
     }
     config_args(overrides)
 }
+
+/// The overrides that run a turn on the model provider its account names: its endpoint and the
+/// key agentmux sets for it in `env` ([`CREDENTIAL_VARS`]), or none for an account with neither.
+///
+/// Codex's built-in provider reads neither variable, so the endpoint goes in a provider of
+/// agentmux's own, defined with `--config`, and the key is read from the variable its `env_key`
+/// names, on either launch; see ADR 0063.
+fn provider_args(env: &BTreeMap<String, String>) -> Vec<String> {
+    let base_url = env.get(CREDENTIAL_VARS.base_url);
+    let keyed = env.contains_key(CREDENTIAL_VARS.api_key);
+    if base_url.is_none() && !keyed {
+        return Vec::new();
+    }
+    let mut provider = toml::Table::new();
+    provider.insert("name".to_owned(), "agentmux".into());
+    provider.insert(
+        "base_url".to_owned(),
+        base_url.map_or(OPENAI_API_BASE_URL, String::as_str).into(),
+    );
+    provider.insert("wire_api".to_owned(), "responses".into());
+    if keyed {
+        provider.insert("env_key".to_owned(), CREDENTIAL_VARS.api_key.into());
+    }
+    config_args(vec![
+        format!(
+            "model_providers.{PROVIDER_ID}={}",
+            toml::Value::Table(provider)
+        ),
+        format!("model_provider=\"{PROVIDER_ID}\""),
+    ])
+}
+
+/// The id of the provider [`provider_args`] defines, which Codex saves with each thread.
+///
+/// Not plainly `agentmux`, a name a user may already have given a provider of their own, whose
+/// settings, such as its headers, Codex would merge into this one.
+const PROVIDER_ID: &str = "agentmux_account";
+
+/// The endpoint of an account that names a key but no `base_url`: `OpenAI`'s own.
+const OPENAI_API_BASE_URL: &str = "https://api.openai.com/v1";
 
 /// Each of `overrides` as a `--config` argument.
 fn config_args(overrides: Vec<String>) -> Vec<String> {

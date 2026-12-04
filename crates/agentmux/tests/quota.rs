@@ -424,31 +424,14 @@ fn probing_a_missing_config_dir_creates_nothing() -> Result<()> {
     Ok(())
 }
 
-/// A Codex `chatgpt` login outranks a key the environment merely happens to export.
-///
-/// `OPENAI_API_KEY` is exported on plenty of machines by something that is not agentmux, and Codex
-/// ignores it in favour of the login its `auth.json` records — measured: a delegate launched with
-/// both is refused by the API as a `chatgpt` account.
-/// Reading the key alone would report every such account as having no window, which is the one
-/// thing `quota` exists to say, withheld because of a variable nobody set for agentmux.
+/// A Codex account's key is what its delegate spends, even beside a stored `chatgpt` login, since
+/// agentmux runs it on a provider of its own that sends the key (ADR 0063).
 #[gtest]
-fn a_codex_chatgpt_login_outranks_a_key_in_the_environment() -> Result<()> {
+fn a_codex_key_outranks_a_stored_login() -> Result<()> {
     let target = codex_target_with(
         Some(r#"{"auth_mode":"chatgpt","tokens":{"access_token":"t"}}"#),
         None,
     )?;
-
-    assert_that!(target, matches_pattern!(ProbeTarget::Window { .. }));
-    Ok(())
-}
-
-/// A Codex account whose stored login *is* the key is still billed per token.
-///
-/// The rule reads what the vendor wrote down rather than assuming a precedence in either
-/// direction, so `apikey` must still answer `NoSubscriptionWindow`.
-#[gtest]
-fn a_codex_apikey_login_still_reports_no_window() -> Result<()> {
-    let target = codex_target_with(Some(r#"{"auth_mode":"apikey"}"#), None)?;
 
     assert_that!(target, eq(&ProbeTarget::NoSubscriptionWindow));
     Ok(())
@@ -469,22 +452,8 @@ fn a_codex_endpoint_outranks_even_a_stored_login() -> Result<()> {
     Ok(())
 }
 
-/// A Codex key with no stored login behind it is billed per token.
-///
-/// Nothing on disk says the vendor would prefer anything else, and a vendor that says nothing is
-/// not guessed at.
-#[gtest]
-fn a_codex_key_with_no_stored_login_reports_no_window() -> Result<()> {
-    let target = codex_target_with(None, None)?;
-
-    assert_that!(target, eq(&ProbeTarget::NoSubscriptionWindow));
-    Ok(())
-}
-
-/// Resolve the target of a Codex account that supplies a key, against whatever login is on disk.
-///
-/// The key is in the host environment as well as on the account, because that is the machine this
-/// guards: one where something unrelated exported `OPENAI_API_KEY`.
+/// Resolve the target of a Codex account that supplies a key, beside `auth_json` as the login
+/// Codex stored, if any.
 fn codex_target_with(auth_json: Option<&str>, base_url: Option<&str>) -> Result<ProbeTarget> {
     let home = tempfile::tempdir().or_fail()?;
     if let Some(auth_json) = auth_json {

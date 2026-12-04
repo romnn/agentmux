@@ -8,61 +8,23 @@ use codex_app_server_protocol::rollout::{
     EventMsg, RateLimitSnapshot, RateLimitWindow, RolloutItem,
 };
 
-use crate::config::home_dir;
 use crate::delegate::Vendor;
 use crate::quota::{Observation, Origin, PROBE_TIMEOUT, ProbeRequest, ProbeTarget, probe_command};
 use crate::transcript::UsageWindow;
 
 /// The window a Codex identity's environment, `env`, lets a probe read.
 ///
-/// A key in the environment does not by itself make an account key-only: Codex may prefer the
-/// login it recorded, and [`stored_login_wins`] is what asks.
-pub(crate) fn probe_target(
-    env: &BTreeMap<String, String>,
-    host_env: &BTreeMap<String, String>,
-) -> ProbeTarget {
+/// A key or an endpoint in the environment is what the delegate runs on, whatever login Codex
+/// stored, since agentmux puts it on a provider of its own (ADR 0063); neither is the vendor's
+/// subscription window.
+pub(crate) fn probe_target(env: &BTreeMap<String, String>) -> ProbeTarget {
     let vars = super::CREDENTIAL_VARS;
-    let config_dir = env.get(vars.config_dir).map(PathBuf::from);
-    // An endpoint of the identity's own is not the vendor's window whatever the login says, so it
-    // answers before the login is consulted at all.
-    if env.contains_key(vars.base_url) {
+    if env.contains_key(vars.base_url) || env.contains_key(vars.api_key) {
         return ProbeTarget::NoSubscriptionWindow;
     }
-    if env.contains_key(vars.api_key) && !stored_login_wins(config_dir.as_deref(), host_env) {
-        return ProbeTarget::NoSubscriptionWindow;
+    ProbeTarget::Window {
+        config_dir: env.get(vars.config_dir).map(PathBuf::from),
     }
-    ProbeTarget::Window { config_dir }
-}
-
-/// Whether the login Codex stored on disk outranks a key in the environment.
-///
-/// The precedence here is measured, not assumed.
-/// Codex records the mode it authenticated in at `auth.json`, and a `chatgpt` login there is the
-/// one it uses even when `OPENAI_API_KEY` is exported: a delegate launched with both is refused
-/// by the API as a `chatgpt` account.
-///
-/// Reading the key alone would therefore report every Codex account on a machine with a stray key
-/// in its environment as having no window to read, which is the one thing `quota` exists to say.
-///
-fn stored_login_wins(config_dir: Option<&Path>, host_env: &BTreeMap<String, String>) -> bool {
-    // This is the CLI's own default when the identity names no directory, and also where it
-    // wrote the file the last time a person logged in.
-    let Some(dir) = config_dir
-        .map(Path::to_path_buf)
-        .or_else(|| home_dir(host_env).map(|home| home.join(".codex")))
-    else {
-        return false;
-    };
-    let Ok(text) = std::fs::read_to_string(dir.join("auth.json")) else {
-        return false;
-    };
-    let Ok(auth) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return false;
-    };
-    // Only the mode is read.
-    // Whether the stored tokens still work is the probe's business, and it reports that as
-    // `Unavailable` with a reason, which is honest where "billed per token" would be false.
-    auth.get("auth_mode").and_then(serde_json::Value::as_str) == Some("chatgpt")
 }
 
 /// Ask Codex over the app-server protocol.

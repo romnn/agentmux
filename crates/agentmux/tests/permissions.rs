@@ -1574,6 +1574,56 @@ impl Machine {
     }
 }
 
+/// A Codex consultation on an API-key account runs on a model provider agentmux defines with
+/// `--config`, which carries the account's endpoint and names the variable holding its key, since
+/// Codex reads neither from `OPENAI_BASE_URL` and `OPENAI_API_KEY`; one on the CLI's own login
+/// defines none.
+#[gtest]
+fn a_codex_api_account_runs_on_a_provider_of_its_own() -> Result<()> {
+    let machine = Machine::new(
+        indoc::indoc! {r#"
+            [accounts.codex.local]
+            base_url = "http://localhost:11434/v1"
+            api_key = "ollama"
+            billing = "api"
+        "#},
+        ScriptedLauncher::new(codex_turns(2)),
+    )?;
+    let local = Delegate {
+        account: AccountChoice::Named(AccountAlias::parse("local").or_fail()?),
+        isolation: Some(Isolation::Isolated),
+        ..codex(None, None)?
+    };
+    machine.store.start(&machine.request(local))?;
+    let login = Delegate {
+        isolation: Some(Isolation::Isolated),
+        ..codex(None, None)?
+    };
+    machine.store.start(&machine.request(login))?;
+
+    let configured = |args: &[String]| -> Vec<String> {
+        args.windows(2)
+            .filter(|pair| pair.first().is_some_and(|flag| flag == "--config"))
+            .filter_map(|pair| pair.get(1).cloned())
+            .filter(|value| value.starts_with("model_provider"))
+            .collect()
+    };
+    assert_that!(
+        configured(&machine.args(0)?),
+        elements_are![
+            all!(
+                starts_with("model_providers.agentmux_account="),
+                contains_substring(r#"base_url = "http://localhost:11434/v1""#),
+                contains_substring(r#"env_key = "OPENAI_API_KEY""#),
+                contains_substring(r#"wire_api = "responses""#)
+            ),
+            eq(r#"model_provider="agentmux_account""#)
+        ]
+    );
+    assert_that!(configured(&machine.args(1)?), is_empty());
+    Ok(())
+}
+
 /// A second Codex turn, resuming the session `fixtures::CODEX_HAPPY` opened.
 const CODEX_SECOND_TURN: &str = indoc::indoc! {r#"
     {"type":"thread.started","thread_id":"01a0784a-915b-7d92-a381-b53d765296c4"}
