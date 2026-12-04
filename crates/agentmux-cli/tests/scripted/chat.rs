@@ -3,11 +3,12 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use googletest::prelude::*;
 use serde_json::{Value, json};
 
-use super::conversation::{self, Heard, Message, Role};
+use super::conversation::{self, Answer, Gate, Heard, Message, Role};
 use super::{Endpoint, Reply, Request};
 
 /// The route an OpenAI-compatible client sends every model request to, below its `base_url`.
@@ -130,7 +131,7 @@ fn script(body: &Value, file: &str, reply: &str) -> (Seen, Option<Value>, &'stat
     (Seen::Unexpected(messages.to_string()), None, "stop")
 }
 
-/// The user and assistant messages a chat-completions request shows the model, in order.
+/// The user, assistant and tool messages a chat-completions request shows the model, in order.
 fn messages(body: &Value) -> Vec<Message> {
     body.pointer("/messages")
         .and_then(Value::as_array)
@@ -140,6 +141,7 @@ fn messages(body: &Value) -> Vec<Message> {
             let role = match message.get("role").and_then(Value::as_str) {
                 Some("user") => Role::User,
                 Some("assistant") => Role::Assistant,
+                Some("tool") => Role::Tool,
                 _ => return None,
             };
             // Content is a string, or a list of text parts.
@@ -156,10 +158,12 @@ fn messages(body: &Value) -> Vec<Message> {
         .collect()
 }
 
-/// A scripted chat-completions endpoint that holds [`conversation`] with the delegate.
-pub fn conversing() -> Result<Endpoint<Heard>> {
+/// A scripted chat-completions endpoint that holds [`conversation`] with the delegate, whose held
+/// answers wait on `gate`.
+pub fn conversing(gate: Gate) -> Result<Endpoint<Heard>> {
+    let calls = AtomicUsize::new(0);
     Endpoint::serve(
-        |request| {
+        move |request| {
             let Request {
                 method, path, body, ..
             } = request;
@@ -180,10 +184,28 @@ pub fn conversing() -> Result<Endpoint<Heard>> {
                 let text = json!({"role": "assistant", "content": "Probe"});
                 return (None, Reply::Events(completion_events(&text, "stop")));
             }
-            let (heard, text) = conversation::answer(&messages(body));
-            let reply = text.map_or(Reply::Refused, |text| {
-                let delta = json!({"role": "assistant", "content": text});
-                Reply::Events(completion_events(&delta, "stop"))
+            let (heard, answer) = conversation::answer(&messages(body), &gate);
+            let reply = answer.map_or(Reply::Refused, |answer| match answer {
+                Answer::Text(text) => {
+                    let delta = json!({"role": "assistant", "content": text});
+                    Reply::Events(completion_events(&delta, "stop"))
+                }
+                Answer::KeepWorking => {
+                    let call = calls.fetch_add(1, Ordering::Relaxed);
+                    let delta = json!({"role": "assistant", "tool_calls": [{"index": 0,
+                        "id": format!("call_work_{call}"), "type": "function",
+                        "function": {"name": "read",
+                            "arguments": json!({"path": "notes.txt"}).to_string()}}]});
+                    Reply::Events(completion_events(&delta, "tool_calls"))
+                }
+                Answer::Read(path) => {
+                    let call = calls.fetch_add(1, Ordering::Relaxed);
+                    let delta = json!({"role": "assistant", "tool_calls": [{"index": 0,
+                        "id": format!("call_read_{call}"), "type": "function",
+                        "function": {"name": "read",
+                            "arguments": json!({"path": path}).to_string()}}]});
+                    Reply::Events(completion_events(&delta, "tool_calls"))
+                }
             });
             (Some(heard), reply)
         },

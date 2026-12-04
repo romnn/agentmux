@@ -2,13 +2,30 @@
 //! that a scripted endpoint answers, the same way for every harness.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use googletest::prelude::*;
 use serde_json::Value;
 
-use super::Endpoint;
 use super::cli::Agentmux;
-use super::conversation::{FIRST, FIRST_ANSWER, Heard, SECOND, SECOND_ANSWER};
+use super::conversation::{
+    CONTINUE, CONTINUED_ANSWER, FAIL, FIRST, FIRST_ANSWER, Gate, HELD_ANSWER, HOLD, Heard, SECOND,
+    SECOND_ANSWER, STEER, STEERED_ANSWER, WORK,
+};
+use super::mcp::{Mcp, start_arguments};
+use super::{Endpoint, TURN_WAIT};
+
+/// What a launch does with a steer while its turn runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Steering {
+    /// It delivers the steer within the turn.
+    Takes,
+    /// It refuses it, saying the turn cannot be steered.
+    Refuses,
+}
+
+/// How long the processes of a cancelled turn are given to be gone once it has settled.
+const EXIT_GRACE: Duration = Duration::from_secs(5);
 
 /// Run one consultation through the commands of its life, with `delegate` as its delegate
 /// arguments, and check each against what the endpoint heard and what the run store kept:
@@ -18,6 +35,8 @@ use super::conversation::{FIRST, FIRST_ANSWER, Heard, SECOND, SECOND_ANSWER};
 ///   first turn and not the newest; each turn must run as `mode`, the launch its
 ///   `invocation.json` records;
 /// - `status`, `tail`, `result` and `list` of the finished consultation;
+/// - `accounts`, which reads the harness's machine file, and `quota` of the delegate's vendor,
+///   which says what each of its identities has left, an API-key account nothing;
 /// - `ask` for another one, which must complete on the same launch;
 /// - `prune` of the first, which leaves nothing of it behind and the other one in place.
 pub async fn run_through_the_commands(
@@ -76,6 +95,8 @@ pub async fn run_through_the_commands(
     verify_that!(ids, contains(eq(&id.as_str())))
         .with_failure_message(|| format!("list: {listed}"))?;
 
+    accounts_and_quota(agentmux, checkout, delegate).await?;
+
     let asked = agentmux
         .json(
             checkout,
@@ -111,6 +132,43 @@ pub async fn run_through_the_commands(
         .with_failure_message(|| "prune left the run".to_owned())?;
     verify_that!(agentmux.run_dir(&asked_id).exists(), eq(true))
         .with_failure_message(|| "prune removed another run".to_owned())?;
+    Ok(())
+}
+
+/// `accounts` must read the harness's machine file, and `quota` of the vendor `delegate` names must
+/// report on that vendor's identities alone, giving the scripted API-key account no window.
+async fn accounts_and_quota(agentmux: &Agentmux, checkout: &Path, delegate: &[&str]) -> Result<()> {
+    let accounts = agentmux.json(checkout, &["accounts"]).await?;
+    verify_that!(
+        accounts.get("source").and_then(Value::as_str),
+        some(ends_with("agentmux.toml"))
+    )
+    .with_failure_message(|| format!("accounts: {accounts}"))?;
+    let vendor = delegate
+        .iter()
+        .skip_while(|arg| **arg != "--delegate")
+        .nth(1)
+        .or_fail()?;
+    let quota = agentmux
+        .json(checkout, &["quota", "--delegate", vendor])
+        .await?;
+    let identities = quota.as_array().or_fail()?;
+    verify_that!(identities, not(is_empty())).with_failure_message(|| format!("quota: {quota}"))?;
+    for identity in identities {
+        verify_that!(
+            identity.get("vendor").and_then(Value::as_str),
+            some(eq(*vendor))
+        )
+        .with_failure_message(|| format!("quota: {quota}"))?;
+        let state = identity
+            .pointer("/observation/state")
+            .and_then(Value::as_str);
+        verify_that!(state, some(anything())).with_failure_message(|| format!("quota: {quota}"))?;
+        if identity.get("account").and_then(Value::as_str) == Some("mock") {
+            verify_that!(state, some(eq("unavailable")))
+                .with_failure_message(|| format!("quota: {quota}"))?;
+        }
+    }
     Ok(())
 }
 
@@ -167,4 +225,480 @@ fn launched(agentmux: &Agentmux, id: &str, turn: &str) -> Result<Option<String>>
         .get("mode")
         .and_then(Value::as_str)
         .map(ToOwned::to_owned))
+}
+
+/// Steer a running turn and cancel another, with `delegate` as their delegate arguments, on a
+/// launch that runs as `mode` and does `steering` with a steer:
+///
+/// - one that takes it is steered while it works, a tool call at a time: `steer` succeeds, the
+///   model sees the steer and answers, and the same turn completes with the steer in its
+///   transcript;
+/// - one that refuses it is held at its first model call: `steer` fails, saying the turn cannot be
+///   steered, and the turn completes once let go;
+/// - a turn held at its first model call is cancelled: `cancel` succeeds, `wait` exits 11, and
+///   every process the turn recorded has exited.
+pub async fn steer_and_cancel(
+    agentmux: &Agentmux,
+    endpoint: &Endpoint<Heard>,
+    gate: &Gate,
+    checkout: &Path,
+    delegate: &[&str],
+    mode: &str,
+    steering: Steering,
+) -> Result<()> {
+    match steering {
+        Steering::Takes => {
+            let id = agentmux
+                .start(checkout, &[delegate, &[WORK]].concat())
+                .await?;
+            // Steered once the model is at work and the turn says it takes a steer.
+            let deadline = Instant::now() + TURN_WAIT;
+            loop {
+                let status = agentmux.json(checkout, &["status", &id]).await?;
+                let steerable = status.get("steerable").and_then(Value::as_bool);
+                if endpoint.seen().contains(&Heard::Working) && steerable == Some(true) {
+                    break;
+                }
+                verify_that!(Instant::now() < deadline, eq(true)).with_failure_message(|| {
+                    format!("never steerable: {status} {:?}", endpoint.seen())
+                })?;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let steered = agentmux.run(checkout, &["steer", &id, STEER]).await?;
+            verify_that!(steered.code, some(eq(0)))
+                .with_failure_message(|| format!("steer: {steered:?}"))?;
+            settled(agentmux, checkout, &id, 1, STEERED_ANSWER).await?;
+            let status = agentmux.json(checkout, &["status", &id]).await?;
+            verify_that!(status.get("turns").and_then(Value::as_u64), some(eq(1)))
+                .with_failure_message(|| format!("status: {status}"))?;
+            let seen = endpoint.seen();
+            verify_that!(seen.last(), some(eq(&Heard::Steered)))
+                .with_failure_message(|| format!("seen: {seen:?}"))?;
+            verify_that!(
+                seen.split_last().map(|(_, working)| working.to_vec()),
+                some(each(eq(&Heard::Working)))
+            )
+            .with_failure_message(|| format!("seen: {seen:?}"))?;
+            let result = agentmux.json(checkout, &["result", &id]).await?;
+            verify_that!(answered(&result), some(contains_substring(STEER)))
+                .with_failure_message(|| format!("result: {result}"))?;
+            verify_that!(launched(agentmux, &id, "0001")?, some(eq(mode)))?;
+        }
+        Steering::Refuses => {
+            let id = agentmux
+                .start(checkout, &[delegate, &[HOLD]].concat())
+                .await?;
+            verify_that!(held(gate).await?, eq(true))
+                .with_failure_message(|| format!("never held: {:?}", endpoint.seen()))?;
+            let steered = agentmux.run(checkout, &["steer", &id, STEER]).await?;
+            gate.release();
+            verify_that!(steered.code, not(some(eq(0))))
+                .with_failure_message(|| format!("steer: {steered:?}"))?;
+            verify_that!(steered.stderr, contains_substring("cannot be steered"))
+                .with_failure_message(|| format!("steer: {steered:?}"))?;
+            settled(agentmux, checkout, &id, 1, HELD_ANSWER).await?;
+            verify_that!(launched(agentmux, &id, "0001")?, some(eq(mode)))?;
+        }
+    }
+
+    let id = agentmux
+        .start(checkout, &[delegate, &[HOLD]].concat())
+        .await?;
+    let result = cancel_held(agentmux, gate, checkout, &id).await;
+    gate.release();
+    result?;
+    verify_that!(launched(agentmux, &id, "0001")?, some(eq(mode)))
+}
+
+/// Continue a finished consultation, with `delegate` as its delegate arguments, in a fresh one on a
+/// launch that runs as `mode`: `continue-fresh` starts a successor whose brief names a copy of the
+/// old transcript, the model reads that copy with the CLI's own tool, which must give it the old
+/// first answer, and answers; and each consultation's `status` names the other.
+pub async fn continue_fresh(
+    agentmux: &Agentmux,
+    endpoint: &Endpoint<Heard>,
+    checkout: &Path,
+    delegate: &[&str],
+    mode: &str,
+) -> Result<()> {
+    let id = agentmux
+        .start(checkout, &[delegate, &[FIRST]].concat())
+        .await?;
+    settled(agentmux, checkout, &id, 1, FIRST_ANSWER).await?;
+    let continued = agentmux
+        .json(checkout, &["continue-fresh", &id, CONTINUE])
+        .await?;
+    let successor = continued
+        .get("run_id")
+        .and_then(Value::as_str)
+        .or_fail()?
+        .to_owned();
+    verify_that!(successor, not(eq(&id)))?;
+    settled(agentmux, checkout, &successor, 1, CONTINUED_ANSWER).await?;
+    verify_that!(launched(agentmux, &successor, "0001")?, some(eq(mode)))?;
+    verify_that!(
+        endpoint.seen(),
+        elements_are![
+            eq(&Heard::First),
+            eq(&Heard::Reading),
+            eq(&Heard::Continued { read: true })
+        ]
+    )?;
+    let old = agentmux.json(checkout, &["status", &id]).await?;
+    verify_that!(
+        old.get("continued_by").and_then(Value::as_str),
+        some(eq(successor.as_str()))
+    )
+    .with_failure_message(|| format!("status: {old}"))?;
+    let new = agentmux.json(checkout, &["status", &successor]).await?;
+    verify_that!(
+        new.get("continues").and_then(Value::as_str),
+        some(eq(id.as_str()))
+    )
+    .with_failure_message(|| format!("status: {new}"))
+}
+
+/// What a question queued and then withdrawn asks, which the model is never to see.
+const WITHDRAWN: &str = "WITHDRAWN QUESTION: this must never reach the model.";
+
+/// Queue follow-ups on turns held at the model, with `delegate` as their delegate arguments, on a
+/// launch that runs as `mode`:
+///
+/// - one queued and one queued and withdrawn while the first turn runs: once the turn completes,
+///   the first is the next turn and the withdrawn one never reaches the model;
+/// - one queued while a turn runs that then fails: the queue holds it, and `resume-follow-up-queue`
+///   makes it the next turn, in the failed turn's session.
+pub async fn queue_follow_ups(
+    agentmux: &Agentmux,
+    endpoint: &Endpoint<Heard>,
+    gate: &Gate,
+    checkout: &Path,
+    delegate: &[&str],
+    mode: &str,
+) -> Result<()> {
+    let id = agentmux
+        .start(checkout, &[delegate, &[HOLD]].concat())
+        .await?;
+    let queued = queue_while_held(agentmux, gate, checkout, &id).await;
+    gate.release();
+    queued?;
+    settled(agentmux, checkout, &id, 1, HELD_ANSWER).await?;
+    dispatched(agentmux, checkout, &id, 2).await?;
+    settled(agentmux, checkout, &id, 2, SECOND_ANSWER).await?;
+    verify_that!(launched(agentmux, &id, "0002")?, some(eq(mode)))?;
+    let status = agentmux.json(checkout, &["status", &id]).await?;
+    verify_that!(status.get("turns").and_then(Value::as_u64), some(eq(2)))
+        .with_failure_message(|| format!("status: {status}"))?;
+    // An empty queue is left out of the status.
+    verify_that!(
+        status
+            .pointer("/follow_up_queue/pending")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len),
+        eq(0)
+    )
+    .with_failure_message(|| format!("status: {status}"))?;
+    verify_that!(
+        endpoint.seen(),
+        elements_are![eq(&Heard::Held), eq(&Heard::Second { remembered: false })]
+    )?;
+
+    let id = agentmux
+        .start(checkout, &[delegate, &[FAIL]].concat())
+        .await?;
+    verify_that!(held(gate).await?, eq(true))
+        .with_failure_message(|| format!("never held: {:?}", endpoint.seen()))?;
+    let queued = agentmux
+        .json(checkout, &["queue-follow-up", &id, SECOND])
+        .await;
+    gate.release();
+    queued?;
+    let failed = agentmux
+        .run(checkout, &["wait", &id, "--turn", "1", "--timeout", "20s"])
+        .await?;
+    verify_that!(failed.code, some(eq(10))).with_failure_message(|| format!("wait: {failed:?}"))?;
+    // The queue holds the follow-up rather than dispatching it.
+    let deadline = Instant::now() + TURN_WAIT;
+    loop {
+        let status = agentmux.json(checkout, &["status", &id]).await?;
+        verify_that!(status.get("turns").and_then(Value::as_u64), some(eq(1)))
+            .with_failure_message(|| format!("status: {status}"))?;
+        if status.pointer("/follow_up_queue/held").is_some() {
+            break;
+        }
+        verify_that!(Instant::now() < deadline, eq(true))
+            .with_failure_message(|| format!("the queue never held: {status}"))?;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    agentmux
+        .json(checkout, &["resume-follow-up-queue", &id])
+        .await?;
+    dispatched(agentmux, checkout, &id, 2).await?;
+    settled(agentmux, checkout, &id, 2, SECOND_ANSWER).await?;
+    verify_that!(launched(agentmux, &id, "0002")?, some(eq(mode)))?;
+    let status = agentmux.json(checkout, &["status", &id]).await?;
+    verify_that!(status.get("turns").and_then(Value::as_u64), some(eq(2)))
+        .with_failure_message(|| format!("status: {status}"))
+}
+
+/// Wait up to [`TURN_WAIT`] for consultation `id` to have `turns` turns, as the follow-up queue's
+/// worker starts the next one once the last has settled.
+async fn dispatched(agentmux: &Agentmux, checkout: &Path, id: &str, turns: u64) -> Result<()> {
+    let deadline = Instant::now() + TURN_WAIT;
+    loop {
+        let status = agentmux.json(checkout, &["status", id]).await?;
+        if status.get("turns").and_then(Value::as_u64) >= Some(turns) {
+            return Ok(());
+        }
+        verify_that!(Instant::now() < deadline, eq(true))
+            .with_failure_message(|| format!("turn {turns} never started: {status}"))?;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Once consultation `id`'s turn is held at the model, queue [`SECOND`], and queue and withdraw
+/// [`WITHDRAWN`].
+async fn queue_while_held(
+    agentmux: &Agentmux,
+    gate: &Gate,
+    checkout: &Path,
+    id: &str,
+) -> Result<()> {
+    verify_that!(held(gate).await?, eq(true))
+        .with_failure_message(|| "the turn to queue after never reached the model".to_owned())?;
+    agentmux
+        .json(checkout, &["queue-follow-up", id, SECOND])
+        .await?;
+    let withdrawn = agentmux
+        .json(checkout, &["queue-follow-up", id, WITHDRAWN])
+        .await?;
+    let entry = withdrawn.get("id").and_then(Value::as_str).or_fail()?;
+    agentmux
+        .json(checkout, &["withdraw-follow-up", id, entry])
+        .await?;
+    let status = agentmux.json(checkout, &["status", id]).await?;
+    let pending: Vec<&str> = status
+        .pointer("/follow_up_queue/pending")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get("question").and_then(Value::as_str))
+        .collect();
+    verify_that!(pending, elements_are![eq(&SECOND)])
+        .with_failure_message(|| format!("status: {status}"))
+}
+
+/// The tools `agentmux mcp` offers, one for each command a consultation goes through.
+const TOOLS: [&str; 15] = [
+    "ask",
+    "start",
+    "status",
+    "tail",
+    "result",
+    "wait",
+    "follow_up",
+    "continue_fresh",
+    "steer",
+    "queue_follow_up",
+    "withdraw_follow_up",
+    "resume_follow_up_queue",
+    "cancel",
+    "list",
+    "quota",
+];
+
+/// Run a consultation through `agentmux mcp` as an MCP host does, with `delegate`'s arguments as
+/// its `start` parameters, on a launch that runs as `mode`: the server offers every tool, and
+/// `start`, `wait`, `follow_up`, `wait` again and `result` carry the consultation through two turns,
+/// the second shown the first's answer.
+pub async fn over_mcp(
+    agentmux: &Agentmux,
+    endpoint: &Endpoint<Heard>,
+    checkout: &Path,
+    delegate: &[&str],
+    mode: &str,
+) -> Result<()> {
+    let mut mcp = Mcp::start(agentmux, checkout).await?;
+    let tools = mcp.tools().await?;
+    for tool in TOOLS {
+        verify_that!(tools, contains(eq(tool)))?;
+    }
+    let mut arguments = start_arguments(delegate)?;
+    arguments.insert("question".to_owned(), FIRST.into());
+    arguments.insert("cwd".to_owned(), checkout.to_string_lossy().as_ref().into());
+    let started = mcp.call("start", Value::Object(arguments)).await?;
+    let id = started
+        .lines()
+        .find_map(|line| line.strip_prefix("run_id:"))
+        .map(str::trim)
+        .or_fail()?
+        .to_owned();
+    let waited = mcp
+        .call("wait", serde_json::json!({"run_id": id, "turn": 1}))
+        .await?;
+    verify_that!(waited, contains_substring(FIRST_ANSWER))?;
+    mcp.call(
+        "follow_up",
+        serde_json::json!({"run_id": id, "question": SECOND, "wait_seconds": 0}),
+    )
+    .await?;
+    let waited = mcp
+        .call("wait", serde_json::json!({"run_id": id, "turn": 2}))
+        .await?;
+    verify_that!(waited, contains_substring(SECOND_ANSWER))?;
+    let result = mcp
+        .call("result", serde_json::json!({"run_id": id}))
+        .await?;
+    verify_that!(
+        result,
+        all!(
+            contains_substring(FIRST_ANSWER),
+            contains_substring(SECOND_ANSWER)
+        )
+    )?;
+    mcp.close().await?;
+    for turn in ["0001", "0002"] {
+        verify_that!(launched(agentmux, &id, turn)?, some(eq(mode)))
+            .with_failure_message(|| format!("turn {turn}"))?;
+    }
+    verify_that!(
+        endpoint.seen(),
+        elements_are![eq(&Heard::First), eq(&Heard::Second { remembered: true })]
+    )
+}
+
+/// Chat with a delegate in `agentmux chat`, run with `args` in a terminal of its own, on a launch
+/// that runs as `mode`: the question and a follow-up typed into it are answered on its screen, as
+/// turns of one consultation whose second is shown the first's answer, and Ctrl-C leaves it.
+#[cfg(feature = "chat")]
+pub async fn chat(
+    agentmux: &Agentmux,
+    endpoint: &Endpoint<Heard>,
+    checkout: &Path,
+    args: &[&str],
+    mode: &str,
+) -> Result<()> {
+    let terminal = super::terminal::Terminal::agentmux(agentmux, checkout, args)?;
+    terminal.shows("Ready").await?;
+    terminal.enter(FIRST)?;
+    terminal.shows(FIRST_ANSWER).await?;
+    let listed = agentmux.json(checkout, &["list"]).await?;
+    let id = listed
+        .pointer("/0/run_id")
+        .and_then(Value::as_str)
+        .or_fail()?
+        .to_owned();
+    settled(agentmux, checkout, &id, 1, FIRST_ANSWER).await?;
+    terminal.enter(SECOND)?;
+    terminal.shows(SECOND_ANSWER).await?;
+    settled(agentmux, checkout, &id, 2, SECOND_ANSWER).await?;
+    terminal.keys(&["C-c"])?;
+    let deadline = Instant::now() + TURN_WAIT;
+    while !terminal.has_exited() {
+        verify_that!(Instant::now() < deadline, eq(true))
+            .with_failure_message(|| "chat did not leave on Ctrl-C".to_owned())?;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    for turn in ["0001", "0002"] {
+        verify_that!(launched(agentmux, &id, turn)?, some(eq(mode)))
+            .with_failure_message(|| format!("turn {turn}"))?;
+    }
+    verify_that!(
+        endpoint.seen(),
+        elements_are![eq(&Heard::First), eq(&Heard::Second { remembered: true })]
+    )
+}
+
+/// Cancel consultation `id` once its turn is held at the model, and check how it ended.
+async fn cancel_held(agentmux: &Agentmux, gate: &Gate, checkout: &Path, id: &str) -> Result<()> {
+    verify_that!(held(gate).await?, eq(true))
+        .with_failure_message(|| "the turn to cancel never reached the model".to_owned())?;
+    let cancelled = agentmux.run(checkout, &["cancel", id]).await?;
+    verify_that!(cancelled.code, some(eq(0)))
+        .with_failure_message(|| format!("cancel: {cancelled:?}"))?;
+    let waited = agentmux
+        .run(checkout, &["wait", id, "--turn", "1", "--timeout", "20s"])
+        .await?;
+    verify_that!(waited.code, some(eq(11))).with_failure_message(|| format!("wait: {waited:?}"))?;
+    let status = agentmux.json(checkout, &["status", id]).await?;
+    verify_that!(state(&status), some(eq("cancelled")))
+        .with_failure_message(|| format!("status: {status}"))?;
+    let turn = agentmux.run_dir(id).join("turns").join("0001");
+    let recorded = recorded_processes(&turn)?;
+    verify_that!(recorded, not(is_empty()))
+        .with_failure_message(|| format!("no process recorded in {}", turn.display()))?;
+    let deadline = Instant::now() + EXIT_GRACE;
+    loop {
+        let alive: Vec<_> = recorded
+            .iter()
+            .filter(|&&(pid, started)| is_running(pid, started))
+            .collect();
+        if alive.is_empty() {
+            return Ok(());
+        }
+        verify_that!(Instant::now() < deadline, eq(true))
+            .with_failure_message(|| format!("still running after cancel: {alive:?}"))?;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Wait up to [`TURN_WAIT`] for a request `gate` holds, and say whether one arrived.
+async fn held(gate: &Gate) -> Result<bool> {
+    let gate = gate.clone();
+    tokio::task::spawn_blocking(move || gate.arrived(TURN_WAIT))
+        .await
+        .or_fail()
+}
+
+/// Every process a turn's records in `turn` name, as its pid and start time, wherever they name
+/// one: the delegate, its supervisor or driver, and what a driver launched.
+fn recorded_processes(turn: &Path) -> Result<Vec<(u32, u64)>> {
+    fn collect(value: &Value, found: &mut Vec<(u32, u64)>) {
+        match value {
+            Value::Object(fields) => {
+                let pid = fields.get("pid").and_then(Value::as_u64);
+                let started = fields.get("started").and_then(Value::as_u64);
+                if let (Some(pid), Some(started)) = (pid, started)
+                    && let Ok(pid) = u32::try_from(pid)
+                {
+                    found.push((pid, started));
+                }
+                fields.values().for_each(|value| collect(value, found));
+            }
+            Value::Array(values) => values.iter().for_each(|value| collect(value, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(turn).or_fail()?.flatten() {
+        let path = entry.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+            && let Ok(text) = std::fs::read_to_string(&path)
+            && let Ok(value) = serde_json::from_str::<Value>(&text)
+        {
+            collect(&value, &mut found);
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    Ok(found)
+}
+
+/// Whether the process `pid` that started at `started` is still running, rather than gone, exited
+/// and not yet waited for, or another process that took its pid.
+fn is_running(pid: u32, started: u64) -> bool {
+    let pid = sysinfo::Pid::from_u32(pid);
+    let Ok(mut system) = sysinfo::System::new() else {
+        return false;
+    };
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+    system.process(pid).is_some_and(|process| {
+        process.start_time() == started
+            && !matches!(
+                process.status(),
+                sysinfo::ProcessStatus::Zombie | sysinfo::ProcessStatus::Dead
+            )
+    })
 }

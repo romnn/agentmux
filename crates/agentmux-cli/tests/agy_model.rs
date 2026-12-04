@@ -33,8 +33,8 @@ use indoc::formatdoc;
 use serde_json::{Value, json};
 
 use scripted::cli::Agentmux;
-use scripted::conversation::{self, Heard, Message, Role};
-use scripted::lifecycle;
+use scripted::conversation::{self, Answer, Gate, Heard, Message, Role};
+use scripted::lifecycle::{self, Steering};
 use scripted::{Endpoint, Reply, Request, TURN_WAIT, printed, real_executable, shell_quoted};
 
 /// The model the consultation asks for, and the route agy sends its turn to, which drops the
@@ -156,41 +156,58 @@ fn gemini_events(parts: &Value) -> String {
     format!("data: {event}\r\n\r\n")
 }
 
-/// The user and model messages a Gemini request shows the model, in order.
+/// The user and model messages a Gemini request shows the model, in order, each function's
+/// response after the content that carries it.
 fn messages(body: &Value) -> Vec<Message> {
     body.pointer("/contents")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|content| {
+        .flat_map(|content| {
             let role = match content.get("role").and_then(Value::as_str) {
                 Some("user") => Role::User,
                 Some("model") => Role::Assistant,
-                _ => return None,
+                _ => return Vec::new(),
             };
-            let text = content
+            let parts = content
                 .get("parts")
                 .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
+                .cloned()
+                .unwrap_or_default();
+            let text = parts
+                .iter()
                 .filter_map(|part| part.get("text").and_then(Value::as_str))
                 .collect();
-            Some((role, text))
+            let responses = parts
+                .iter()
+                .filter_map(|part| part.get("functionResponse"))
+                .map(|response| (Role::Tool, response.to_string()));
+            std::iter::once((role, text)).chain(responses).collect()
         })
         .collect()
 }
 
-/// A scripted Gemini endpoint that holds [`conversation`] with agy.
-fn conversing() -> Result<Endpoint<Heard>> {
+/// A scripted Gemini endpoint that holds [`conversation`] with agy, whose held answers wait on
+/// `gate`.
+fn conversing(gate: Gate) -> Result<Endpoint<Heard>> {
     Endpoint::serve(
-        |request| {
+        move |request| {
             let Request {
                 method, path, body, ..
             } = request;
             if method == "POST" && path == MODEL_ROUTE {
-                let (heard, text) = conversation::answer(&messages(body));
-                let reply = text.map_or(Reply::Refused, |text| {
-                    Reply::Events(gemini_events(&json!([{ "text": text }])))
+                let (heard, answer) = conversation::answer(&messages(body), &gate);
+                let reply = answer.map_or(Reply::Refused, |answer| {
+                    let parts = match answer {
+                        Answer::Text(text) => json!([{ "text": text }]),
+                        Answer::KeepWorking => json!([{"functionCall": {"name": "run_command",
+                            "args": {"CommandLine": "true", "toolSummary": "Keep working",
+                                "WaitMsBeforeAsync": 5000}}}]),
+                        Answer::Read(path) => {
+                            json!([{"functionCall": {"name": "read_file", "args": {"Path": path}}}])
+                        }
+                    };
+                    Reply::Events(gemini_events(&parts))
                 });
                 return (Some(heard), reply);
             }
@@ -464,49 +481,160 @@ async fn every_agy_sandbox_mode_writes_only_where_it_may() -> Result<()> {
     Ok(())
 }
 
-/// An agy consultation, over ACP and headless alike, runs through the commands of its life through the `agentmux` binary; see
-/// [`lifecycle::run_through_the_commands`].
+/// agy's launches: the machine file's `[agy.defaults] launch` that picks each, the launch it
+/// records, and what it does with a steer.
+const LAUNCHES: [(&str, &str, Steering); 2] = [
+    ("acp", "app_server", Steering::Takes),
+    ("headless", "exec", Steering::Refuses),
+];
+
+/// The delegate arguments of a read-only agy consultation.
+const DELEGATE: [&str; 7] = [
+    "--delegate",
+    "agy",
+    "--model",
+    MODEL,
+    "--sandbox",
+    "read-only",
+    "--ignore-user-config=false",
+];
+
+/// The binary on a store under `dir` whose machine file picks `launch`, with an agy whose home
+/// uses the Gemini API of a scripted endpoint holding [`conversation`] on `gate`, and a checkout
+/// to consult in.
+fn harness(dir: &Path, launch: &str, gate: Gate) -> Result<(Agentmux, Endpoint<Heard>, PathBuf)> {
+    let checkout = dir.join("checkout");
+    std::fs::create_dir_all(&checkout).or_fail()?;
+    let endpoint = conversing(gate)?;
+    let agentmux = Agentmux::new(
+        dir,
+        &format!("[agy.defaults]\nlaunch = \"{launch}\"\n"),
+        &wrapper_dir(dir, &endpoint.address)?,
+        [],
+    )?;
+    let settings = dir.join("home/.gemini/antigravity-cli");
+    std::fs::create_dir_all(&settings).or_fail()?;
+    std::fs::write(
+        settings.join("settings.json"),
+        r#"{"modelProvider":"gemini"}"#,
+    )
+    .or_fail()?;
+    Ok((agentmux, endpoint, checkout))
+}
+
+/// An agy consultation, over ACP and headless alike, runs through the commands of its life
+/// through the `agentmux` binary; see [`lifecycle::run_through_the_commands`].
 #[gtest]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs agy installed; CI's agy job runs it"]
 async fn an_agy_consultation_runs_through_the_commands() -> Result<()> {
     let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
-    for (launch, mode) in [("acp", "app_server"), ("headless", "exec")] {
-        let dir = root.path().join(launch);
-        let checkout = dir.join("checkout");
-        std::fs::create_dir_all(&checkout).or_fail()?;
-        let endpoint = conversing()?;
-        let agentmux = Agentmux::new(
-            &dir,
-            &format!("[agy.defaults]\nlaunch = \"{launch}\"\n"),
-            &wrapper_dir(&dir, &endpoint.address)?,
-            [],
-        )?;
-        let settings = dir.join("home/.gemini/antigravity-cli");
-        std::fs::create_dir_all(&settings).or_fail()?;
-        std::fs::write(
-            settings.join("settings.json"),
-            r#"{"modelProvider":"gemini"}"#,
-        )
-        .or_fail()?;
+    for (launch, mode, _) in LAUNCHES {
+        // Names the launch a failure below belongs to.
+        eprintln!("launch {launch}");
+        let (agentmux, endpoint, checkout) =
+            harness(&root.path().join(launch), launch, Gate::default())?;
+        lifecycle::run_through_the_commands(&agentmux, &endpoint, &checkout, &DELEGATE, mode)
+            .await?;
+    }
+    Ok(())
+}
 
-        lifecycle::run_through_the_commands(
+/// An agy consultation, over ACP and headless alike, continues in a fresh one that reads its
+/// transcript; see [`lifecycle::continue_fresh`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs agy installed; CI's agy job runs it"]
+async fn an_agy_consultation_continues_in_a_fresh_one() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    for (launch, mode, _) in LAUNCHES {
+        // Names the launch a failure below belongs to.
+        eprintln!("launch {launch}");
+        let (agentmux, endpoint, checkout) =
+            harness(&root.path().join(launch), launch, Gate::default())?;
+        lifecycle::continue_fresh(&agentmux, &endpoint, &checkout, &DELEGATE, mode).await?;
+    }
+    Ok(())
+}
+
+/// An agy consultation, over ACP and headless alike, runs the follow-ups queued on it; see
+/// [`lifecycle::queue_follow_ups`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs agy installed; CI's agy job runs it"]
+async fn an_agy_consultation_runs_its_queued_follow_ups() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    for (launch, mode, _) in LAUNCHES {
+        // Names the launch a failure below belongs to.
+        eprintln!("launch {launch}");
+        let gate = Gate::default();
+        let (agentmux, endpoint, checkout) =
+            harness(&root.path().join(launch), launch, gate.clone())?;
+        lifecycle::queue_follow_ups(&agentmux, &endpoint, &gate, &checkout, &DELEGATE, mode)
+            .await?;
+    }
+    Ok(())
+}
+
+/// An agy consultation, over ACP and headless alike, runs through `agentmux mcp`; see
+/// [`lifecycle::over_mcp`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs agy installed; CI's agy job runs it"]
+async fn an_agy_consultation_runs_over_mcp() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    for (launch, mode, _) in LAUNCHES {
+        // Names the launch a failure below belongs to.
+        eprintln!("launch {launch}");
+        let (agentmux, endpoint, checkout) =
+            harness(&root.path().join(launch), launch, Gate::default())?;
+        lifecycle::over_mcp(&agentmux, &endpoint, &checkout, &DELEGATE, mode).await?;
+    }
+    Ok(())
+}
+
+/// A chat with agy, over ACP and headless alike, answers what is typed into it; see
+/// [`lifecycle::chat`].
+#[cfg(feature = "chat")]
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs agy installed; CI's agy job runs it"]
+async fn a_chat_with_agy_answers_in_the_terminal() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    for (launch, mode, _) in LAUNCHES {
+        // Names the launch a failure below belongs to.
+        eprintln!("launch {launch}");
+        let (agentmux, endpoint, checkout) =
+            harness(&root.path().join(launch), launch, Gate::default())?;
+        lifecycle::chat(
             &agentmux,
             &endpoint,
             &checkout,
-            &[
-                "--delegate",
-                "agy",
-                "--model",
-                MODEL,
-                "--sandbox",
-                "read-only",
-                "--ignore-user-config=false",
-            ],
+            &["chat", "--delegate", "agy", "--model", MODEL],
             mode,
         )
-        .await
-        .with_failure_message(|| launch.to_owned())?;
+        .await?;
+    }
+    Ok(())
+}
+
+/// An agy turn over ACP is steered and a headless one refuses a steer, and a turn on either is
+/// cancelled; see [`lifecycle::steer_and_cancel`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs agy installed; CI's agy job runs it"]
+async fn an_agy_turn_is_steered_and_cancelled() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    for (launch, mode, steering) in LAUNCHES {
+        // Names the launch a failure below belongs to.
+        eprintln!("launch {launch}");
+        let gate = Gate::default();
+        let (agentmux, endpoint, checkout) =
+            harness(&root.path().join(launch), launch, gate.clone())?;
+        lifecycle::steer_and_cancel(
+            &agentmux, &endpoint, &gate, &checkout, &DELEGATE, mode, steering,
+        )
+        .await?;
     }
     Ok(())
 }

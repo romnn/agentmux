@@ -67,8 +67,8 @@ impl Agentmux {
         Ok(Self { env, state })
     }
 
-    /// Run `agentmux` with `args`, in `cwd`.
-    pub async fn run(&self, cwd: &Path, args: &[&str]) -> Result<Ran> {
+    /// `agentmux` with `args`, in `cwd`, in the test's environment, killed if dropped.
+    pub fn command(&self, cwd: &Path, args: &[&str]) -> tokio::process::Command {
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_agentmux"));
         command
             .args(args)
@@ -77,6 +77,17 @@ impl Agentmux {
             .envs(&self.env)
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);
+        command
+    }
+
+    /// The test's environment, which a process run some other way, such as in a terminal, needs.
+    pub fn env(&self) -> &BTreeMap<String, String> {
+        &self.env
+    }
+
+    /// Run `agentmux` with `args`, in `cwd`.
+    pub async fn run(&self, cwd: &Path, args: &[&str]) -> Result<Ran> {
+        let mut command = self.command(cwd, args);
         let output = tokio::time::timeout(COMMAND_WAIT, command.output())
             .await
             .or_fail()?

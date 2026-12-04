@@ -29,9 +29,11 @@ use googletest::prelude::*;
 use indoc::formatdoc;
 use serde_json::json;
 
+use scripted::Endpoint;
 use scripted::chat::{self, PROBE_TEXT, QUESTION, Seen, completions};
 use scripted::cli::Agentmux;
-use scripted::lifecycle;
+use scripted::conversation::{Gate, Heard};
+use scripted::lifecycle::{self, Steering};
 use scripted::{TURN_WAIT, real_executable, shell_quoted};
 
 /// A directory holding a `pi` that runs the real one.
@@ -147,17 +149,29 @@ async fn a_pi_turn_on_an_account_directory_reads_its_file() -> Result<()> {
     Ok(())
 }
 
-/// A pi consultation on an account with an agent directory of its own runs through the commands of its life through the `agentmux` binary; see
-/// [`lifecycle::run_through_the_commands`].
-#[gtest]
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs pi installed; CI's pi job runs it"]
-async fn a_pi_consultation_runs_through_the_commands() -> Result<()> {
-    let root = tempfile::tempdir().or_fail()?;
-    let checkout = root.path().join("checkout");
+/// The delegate arguments of a pi consultation on the scripted account.
+const DELEGATE: [&str; 8] = [
+    "--delegate",
+    "pi",
+    "--model",
+    "scripted/scripted-model",
+    "--account",
+    "mock",
+    "--ignore-user-config=false",
+    "--enable-extensions=false",
+];
+
+/// The launch a pi turn records.
+const MODE: &str = "app_server";
+
+/// The binary on a store under `dir`, whose `[accounts.pi.mock]` names an agent directory with a
+/// provider on a scripted endpoint holding [`conversation`] on `gate`, and a checkout to consult
+/// in.
+fn harness(dir: &Path, gate: Gate) -> Result<(Agentmux, Endpoint<Heard>, PathBuf)> {
+    let checkout = dir.join("checkout");
     std::fs::create_dir_all(&checkout).or_fail()?;
-    let endpoint = chat::conversing()?;
-    let agent_dir = root.path().join("pi-agent");
+    let endpoint = chat::conversing(gate)?;
+    let agent_dir = dir.join("pi-agent");
     std::fs::create_dir_all(&agent_dir).or_fail()?;
     let models = json!({"providers": {"scripted": {
         "baseUrl": format!("{}/v1", endpoint.address),
@@ -167,29 +181,103 @@ async fn a_pi_consultation_runs_through_the_commands() -> Result<()> {
     }}});
     std::fs::write(agent_dir.join("models.json"), models.to_string()).or_fail()?;
     let agentmux = Agentmux::new(
-        root.path(),
+        dir,
         &formatdoc! {r#"
             [accounts.pi.mock]
             config_dir = "{dir}"
         "#, dir = agent_dir.display()},
-        &wrapper_dir(root.path())?,
+        &wrapper_dir(dir)?,
         [],
     )?;
-    lifecycle::run_through_the_commands(
+    Ok((agentmux, endpoint, checkout))
+}
+
+/// A pi consultation on an account with an agent directory of its own runs through the commands
+/// of its life through the `agentmux` binary; see [`lifecycle::run_through_the_commands`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs pi installed; CI's pi job runs it"]
+async fn a_pi_consultation_runs_through_the_commands() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
+    lifecycle::run_through_the_commands(&agentmux, &endpoint, &checkout, &DELEGATE, MODE).await
+}
+
+/// A pi consultation continues in a fresh one that reads its transcript; see
+/// [`lifecycle::continue_fresh`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs pi installed; CI's pi job runs it"]
+async fn a_pi_consultation_continues_in_a_fresh_one() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
+    lifecycle::continue_fresh(&agentmux, &endpoint, &checkout, &DELEGATE, MODE).await
+}
+
+/// A pi consultation runs the follow-ups queued on it; see
+/// [`lifecycle::queue_follow_ups`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs pi installed; CI's pi job runs it"]
+async fn a_pi_consultation_runs_its_queued_follow_ups() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let gate = Gate::default();
+    let (agentmux, endpoint, checkout) = harness(root.path(), gate.clone())?;
+    lifecycle::queue_follow_ups(&agentmux, &endpoint, &gate, &checkout, &DELEGATE, MODE).await
+}
+
+/// A pi consultation runs through `agentmux mcp`; see [`lifecycle::over_mcp`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs pi installed; CI's pi job runs it"]
+async fn a_pi_consultation_runs_over_mcp() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
+    lifecycle::over_mcp(&agentmux, &endpoint, &checkout, &DELEGATE, MODE).await
+}
+
+/// A chat with pi answers what is typed into it; see [`lifecycle::chat`].
+#[cfg(feature = "chat")]
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs pi installed; CI's pi job runs it"]
+async fn a_chat_with_pi_answers_in_the_terminal() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
+    lifecycle::chat(
         &agentmux,
         &endpoint,
         &checkout,
         &[
+            "chat",
             "--delegate",
             "pi",
             "--model",
             "scripted/scripted-model",
             "--account",
             "mock",
-            "--ignore-user-config=false",
-            "--enable-extensions=false",
         ],
-        "app_server",
+        MODE,
+    )
+    .await
+}
+
+/// A pi turn is steered, and another is cancelled; see [`lifecycle::steer_and_cancel`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs pi installed; CI's pi job runs it"]
+async fn a_pi_turn_is_steered_and_cancelled() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let gate = Gate::default();
+    let (agentmux, endpoint, checkout) = harness(root.path(), gate.clone())?;
+    lifecycle::steer_and_cancel(
+        &agentmux,
+        &endpoint,
+        &gate,
+        &checkout,
+        &DELEGATE,
+        MODE,
+        Steering::Takes,
     )
     .await
 }

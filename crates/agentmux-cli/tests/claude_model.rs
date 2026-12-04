@@ -24,6 +24,7 @@ use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use agentmux::delegate::{AccountAlias, AccountChoice, Delegate, Isolation, ModelId, Permissions};
 use agentmux::launch::ProcessLauncher;
@@ -35,8 +36,8 @@ use indoc::formatdoc;
 use serde_json::{Value, json};
 
 use scripted::cli::Agentmux;
-use scripted::conversation::{self, Heard, Message, Role};
-use scripted::lifecycle;
+use scripted::conversation::{self, Answer, Gate, Heard, Message, Role};
+use scripted::lifecycle::{self, Steering};
 use scripted::{Endpoint, Reply, Request, TURN_WAIT, printed, real_executable, shell_quoted};
 
 /// The route Claude sends every model request to.
@@ -185,37 +186,66 @@ fn script(body: &Value, command: &str, reply: &str) -> (Seen, Option<Value>, &'s
     (Seen::Unexpected(messages.to_string()), None, "end_turn")
 }
 
-/// The user and assistant messages an Anthropic request shows the model, in order.
+/// The user and assistant messages an Anthropic request shows the model, in order, each tool
+/// result after the message that carries it.
 fn messages(body: &Value) -> Vec<Message> {
     body.pointer("/messages")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|message| {
+        .flat_map(|message| {
             let role = match message.get("role").and_then(Value::as_str) {
                 Some("user") => Role::User,
                 Some("assistant") => Role::Assistant,
-                _ => return None,
+                _ => return Vec::new(),
             };
-            // Content is a string, or a list of blocks, whose text blocks are read.
-            let text = match message.get("content") {
-                Some(Value::String(text)) => text.clone(),
-                Some(Value::Array(blocks)) => blocks
-                    .iter()
-                    .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
-                    .filter_map(|block| block.get("text").and_then(Value::as_str))
-                    .collect(),
-                _ => String::new(),
-            };
-            Some((role, text))
+            // Content is a string, or a list of blocks, whose text blocks are read, and a tool
+            // result's own text.
+            match message.get("content") {
+                Some(Value::String(text)) => vec![(role, text.clone())],
+                Some(Value::Array(blocks)) => {
+                    let text = blocks
+                        .iter()
+                        .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+                        .filter_map(|block| block.get("text").and_then(Value::as_str))
+                        .collect();
+                    let results = blocks
+                        .iter()
+                        .filter(|block| {
+                            block.get("type").and_then(Value::as_str) == Some("tool_result")
+                        })
+                        .map(|block| {
+                            (
+                                Role::Tool,
+                                block.get("content").map(texts).unwrap_or_default(),
+                            )
+                        });
+                    std::iter::once((role, text)).chain(results).collect()
+                }
+                _ => Vec::new(),
+            }
         })
         .collect()
 }
 
-/// A scripted Anthropic endpoint that holds [`conversation`] with Claude.
-fn conversing() -> Result<Endpoint<Heard>> {
+/// The text of a tool result's content: a string, or a list of text blocks.
+fn texts(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .collect(),
+        _ => String::new(),
+    }
+}
+
+/// A scripted Anthropic endpoint that holds [`conversation`] with Claude, whose held answers wait
+/// on `gate`.
+fn conversing(gate: Gate) -> Result<Endpoint<Heard>> {
+    let calls = AtomicUsize::new(0);
     Endpoint::serve(
-        |request| {
+        move |request| {
             let Request {
                 method, path, body, ..
             } = request;
@@ -244,12 +274,24 @@ fn conversing() -> Result<Endpoint<Heard>> {
                     Reply::Refused,
                 );
             }
-            let (heard, text) = conversation::answer(&messages(body));
-            let reply = text.map_or(Reply::Refused, |text| {
-                Reply::Events(message_events(
+            let (heard, answer) = conversation::answer(&messages(body), &gate);
+            let reply = answer.map_or(Reply::Refused, |answer| match answer {
+                Answer::Text(text) => Reply::Events(message_events(
                     &json!({"type": "text", "text": text}),
                     "end_turn",
-                ))
+                )),
+                Answer::KeepWorking => {
+                    let call = calls.fetch_add(1, Ordering::Relaxed);
+                    let glob = json!({"type": "tool_use", "id": format!("toolu_work_{call}"),
+                        "name": "Glob", "input": {"pattern": "*"}});
+                    Reply::Events(message_events(&glob, "tool_use"))
+                }
+                Answer::Read(path) => {
+                    let call = calls.fetch_add(1, Ordering::Relaxed);
+                    let read = json!({"type": "tool_use", "id": format!("toolu_read_{call}"),
+                        "name": "Read", "input": {"file_path": path}});
+                    Reply::Events(message_events(&read, "tool_use"))
+                }
             });
             (Some(heard), reply)
         },
@@ -384,41 +426,126 @@ async fn a_claude_turn_on_an_api_account_runs_its_command() -> Result<()> {
     Ok(())
 }
 
-/// A Claude consultation on an API-key account runs through the commands of its life through the `agentmux` binary; see
-/// [`lifecycle::run_through_the_commands`].
-#[gtest]
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs Claude Code installed; CI's claude job runs it"]
-async fn a_claude_consultation_runs_through_the_commands() -> Result<()> {
-    let root = tempfile::tempdir().or_fail()?;
-    let checkout = root.path().join("checkout");
+/// The delegate arguments of a Claude consultation on the scripted account.
+const DELEGATE: [&str; 7] = [
+    "--delegate",
+    "claude",
+    "--model",
+    "haiku",
+    "--account",
+    "mock",
+    "--ignore-user-config",
+];
+
+/// The launch a Claude turn records.
+const MODE: &str = "claude_stream_input";
+
+/// The binary on a store under `dir`, whose `[accounts.claude.mock]` reaches a scripted endpoint
+/// holding [`conversation`] on `gate`, and a checkout to consult in.
+fn harness(dir: &Path, gate: Gate) -> Result<(Agentmux, Endpoint<Heard>, PathBuf)> {
+    let checkout = dir.join("checkout");
     std::fs::create_dir_all(&checkout).or_fail()?;
-    let endpoint = conversing()?;
+    let endpoint = conversing(gate)?;
     let agentmux = Agentmux::new(
-        root.path(),
+        dir,
         &formatdoc! {r#"
             [accounts.claude.mock]
             base_url = "{address}"
             api_key_env = "MOCK_ANTHROPIC_KEY"
             billing = "api"
         "#, address = endpoint.address},
-        &wrapper_dir(root.path())?,
+        &wrapper_dir(dir)?,
         [("MOCK_ANTHROPIC_KEY".to_owned(), KEY.to_owned())],
     )?;
-    lifecycle::run_through_the_commands(
+    Ok((agentmux, endpoint, checkout))
+}
+
+/// A Claude consultation on an API-key account runs through the commands of its life through the
+/// `agentmux` binary; see [`lifecycle::run_through_the_commands`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Claude Code installed; CI's claude job runs it"]
+async fn a_claude_consultation_runs_through_the_commands() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
+    lifecycle::run_through_the_commands(&agentmux, &endpoint, &checkout, &DELEGATE, MODE).await
+}
+
+/// A Claude consultation continues in a fresh one that reads its transcript; see
+/// [`lifecycle::continue_fresh`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Claude Code installed; CI's claude job runs it"]
+async fn a_claude_consultation_continues_in_a_fresh_one() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
+    lifecycle::continue_fresh(&agentmux, &endpoint, &checkout, &DELEGATE, MODE).await
+}
+
+/// A Claude consultation runs the follow-ups queued on it; see
+/// [`lifecycle::queue_follow_ups`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Claude Code installed; CI's claude job runs it"]
+async fn a_claude_consultation_runs_its_queued_follow_ups() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let gate = Gate::default();
+    let (agentmux, endpoint, checkout) = harness(root.path(), gate.clone())?;
+    lifecycle::queue_follow_ups(&agentmux, &endpoint, &gate, &checkout, &DELEGATE, MODE).await
+}
+
+/// A Claude consultation runs through `agentmux mcp`; see [`lifecycle::over_mcp`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Claude Code installed; CI's claude job runs it"]
+async fn a_claude_consultation_runs_over_mcp() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
+    lifecycle::over_mcp(&agentmux, &endpoint, &checkout, &DELEGATE, MODE).await
+}
+
+/// A chat with Claude answers what is typed into it; see [`lifecycle::chat`].
+#[cfg(feature = "chat")]
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Claude Code installed; CI's claude job runs it"]
+async fn a_chat_with_claude_answers_in_the_terminal() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
+    lifecycle::chat(
         &agentmux,
         &endpoint,
         &checkout,
         &[
+            "chat",
             "--delegate",
             "claude",
             "--model",
             "haiku",
             "--account",
             "mock",
-            "--ignore-user-config",
         ],
-        "claude_stream_input",
+        MODE,
+    )
+    .await
+}
+
+/// A Claude turn is steered, and another is cancelled; see [`lifecycle::steer_and_cancel`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Claude Code installed; CI's claude job runs it"]
+async fn a_claude_turn_is_steered_and_cancelled() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let gate = Gate::default();
+    let (agentmux, endpoint, checkout) = harness(root.path(), gate.clone())?;
+    lifecycle::steer_and_cancel(
+        &agentmux,
+        &endpoint,
+        &gate,
+        &checkout,
+        &DELEGATE,
+        MODE,
+        Steering::Takes,
     )
     .await
 }

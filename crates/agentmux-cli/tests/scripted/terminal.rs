@@ -1,0 +1,129 @@
+//! A program run in a terminal of its own: a private tmux server, whose screen the test reads and
+//! into which it types, as a person at the terminal would.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use googletest::prelude::*;
+
+use super::cli::Agentmux;
+
+/// How long the screen is given to show what a test waits for.
+const SCREEN_WAIT: Duration = Duration::from_secs(30);
+
+/// A tmux server of the test's own running one program, which is killed when this is dropped.
+pub struct Terminal {
+    socket: String,
+}
+
+impl Terminal {
+    /// Run `agentmux` with `args` in `cwd`, in the test's environment, in a new terminal.
+    pub fn agentmux(agentmux: &Agentmux, cwd: &Path, args: &[&str]) -> Result<Self> {
+        let socket = format!("agentmux-test-{}", uuid_like());
+        let terminal = Self { socket };
+        let program = std::iter::once(env!("CARGO_BIN_EXE_agentmux"))
+            .chain(args.iter().copied())
+            .map(super::shell_quoted)
+            .collect::<Vec<_>>()
+            .join(" ");
+        // The server, which this starts, runs the program in the test's environment alone.
+        let started = terminal
+            .tmux(cwd)
+            .env_clear()
+            .envs(agentmux.env())
+            .env("TERM", "xterm-256color")
+            .args([
+                "new-session",
+                "-d",
+                "-s",
+                "test",
+                "-x",
+                "200",
+                "-y",
+                "50",
+                &program,
+            ])
+            .status()
+            .or_fail()?;
+        verify_that!(started.success(), eq(true))
+            .with_failure_message(|| "tmux could not start the program".to_owned())?;
+        Ok(terminal)
+    }
+
+    /// `tmux` on this terminal's server, run in `cwd`.
+    fn tmux(&self, cwd: &Path) -> std::process::Command {
+        let mut command = std::process::Command::new("tmux");
+        command
+            .args(["-L", &self.socket, "-f", "/dev/null"])
+            .current_dir(cwd)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        command
+    }
+
+    /// What the terminal shows.
+    pub fn screen(&self) -> Result<String> {
+        let output = self
+            .tmux(Path::new("/"))
+            .args(["capture-pane", "-p", "-t", "test"])
+            .output()
+            .or_fail()?;
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// Wait up to [`SCREEN_WAIT`] for the terminal to show `text`.
+    pub async fn shows(&self, text: &str) -> Result<()> {
+        let deadline = Instant::now() + SCREEN_WAIT;
+        loop {
+            let screen = self.screen()?;
+            if screen.contains(text) {
+                return Ok(());
+            }
+            verify_that!(Instant::now() < deadline, eq(true))
+                .with_failure_message(|| format!("never showed {text:?}:\n{screen}"))?;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Type `text` and press Enter.
+    pub fn enter(&self, text: &str) -> Result<()> {
+        self.keys(&["-l", text])?;
+        self.keys(&["Enter"])
+    }
+
+    /// Press the keys `keys` name, in tmux's notation, such as `C-c`.
+    pub fn keys(&self, keys: &[&str]) -> Result<()> {
+        let sent = self
+            .tmux(Path::new("/"))
+            .args(["send-keys", "-t", "test"])
+            .args(keys)
+            .status()
+            .or_fail()?;
+        verify_that!(sent.success(), eq(true))
+            .with_failure_message(|| format!("tmux could not send {keys:?}"))
+    }
+
+    /// Whether the program has exited, which ends the terminal's only session.
+    pub fn has_exited(&self) -> bool {
+        !self
+            .tmux(Path::new("/"))
+            .args(["has-session", "-t", "test"])
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.tmux(Path::new("/")).arg("kill-server").status();
+    }
+}
+
+/// A name no other test's terminal has, from the time and the process.
+fn uuid_like() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    format!("{}-{nanos}", std::process::id())
+}

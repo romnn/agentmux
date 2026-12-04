@@ -87,6 +87,31 @@ the model says, so a follow-up's request that holds it shows the CLI resumed its
 wire reads a request's user and assistant messages itself; agy adds notices as user messages after
 the question, so the script answers the latest user message that asks one.
 
+Each file also steers a turn and cancels another on every launch (`lifecycle::steer_and_cancel`).
+To be steered, the model works a harmless tool call at a time, 200 ms apart, until a request holds
+the steer, and then answers; so the test needs no vendor's delivery handshake, only `status` saying
+the turn takes a steer once the model is at work. `codex exec` and headless agy must refuse the
+steer while a turn is held at its first model call. A held turn is cancelled: `wait` must exit 11,
+and every process the turn's records name, by pid and start time, must be gone.
+
+`lifecycle::continue_fresh` continues a finished consultation with `continue-fresh`: the model reads
+the transcript copy its brief names with the CLI's own read tool (`Read`, `cat`, `read_file`,
+`read`), and answers only once a tool result holds the old first answer. `lifecycle::queue_follow_ups`
+queues a follow-up and queues and withdraws another while a turn is held, then checks the first
+runs next and the withdrawn one never reaches the model; and it fails a turn after a tool call,
+which leaves a session to continue, checks the queue holds, and that `resume-follow-up-queue`
+dispatches exactly one turn. Only the first failing request is held: Claude retries the refusal.
+The endpoint refuses in the shape every vendor's client reads as an invalid request.
+
+`lifecycle::run_through_the_commands` also checks `accounts` and `quota`. `lifecycle::over_mcp`
+drives `agentmux mcp` over its stdio as an MCP host does (`tests/scripted/mcp.rs`): it lists the
+tools and carries a consultation through `start`, `wait`, `follow_up` and `result`, with each
+harness's delegate flags as the `start` parameters. `lifecycle::chat` types into `agentmux chat`
+running in a private tmux server (`tests/scripted/terminal.rs`) and reads its screen; it needs the
+`chat` feature, so CI runs these tests with `--features chat` and installs tmux. `chat` takes no
+permission flags, so a launch is picked by configuration: agy's machine file, and codex's global
+`--codex-launch exec`.
+
 ## Live tests
 
 Run live tests where the delegates can write their session stores, normally from an unsandboxed
