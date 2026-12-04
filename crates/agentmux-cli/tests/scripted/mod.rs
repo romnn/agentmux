@@ -20,11 +20,22 @@ use serde_json::Value;
 /// nextest ends the test.
 pub const TURN_WAIT: Duration = Duration::from_secs(20);
 
-/// One HTTP request a CLI sent, with its JSON body.
+/// One HTTP request a CLI sent, with its headers, names in lower case, and its JSON body.
 pub struct Request {
     pub method: String,
     pub path: String,
+    pub headers: Vec<(String, String)>,
     pub body: Value,
+}
+
+impl Request {
+    /// The value of the header `name`, in lower case.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(header, _)| header == name)
+            .map(|(_, value)| value.as_str())
+    }
 }
 
 /// The answer to a request: a body of server-sent events, or a refusal of a request the script
@@ -108,25 +119,25 @@ fn read_request(stream: &TcpStream) -> Option<Request> {
     let mut request_line = line.split_whitespace();
     let method = request_line.next()?.to_owned();
     let path = request_line.next()?.to_owned();
-    let mut length = 0;
+    let mut headers = Vec::new();
     loop {
         line.clear();
         reader.read_line(&mut line).ok()?;
-        let header = line.trim_end();
-        if header.is_empty() {
+        let Some((name, value)) = line.trim_end().split_once(':') else {
             break;
-        }
-        if let Some((name, value)) = header.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            length = value.trim().parse().ok()?;
-        }
+        };
+        headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
     }
+    let length = headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .map_or(Some(0), |(_, value)| value.parse().ok())?;
     let mut body = vec![0; length];
     reader.read_exact(&mut body).ok()?;
     Some(Request {
         method,
         path,
+        headers,
         body: serde_json::from_slice(&body).ok()?,
     })
 }

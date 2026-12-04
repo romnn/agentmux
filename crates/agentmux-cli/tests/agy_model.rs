@@ -56,7 +56,9 @@ fn gemini(command: &str, reply: &str) -> Result<Endpoint<Seen>> {
     let (command, reply) = (command.to_owned(), reply.to_owned());
     Endpoint::serve(
         move |request| {
-            let Request { method, path, body } = request;
+            let Request {
+                method, path, body, ..
+            } = request;
             let (step, parts) = if method == "POST" && path == MODEL_ROUTE {
                 let (step, parts) = script(body, &command, &reply);
                 (Some(step), parts)

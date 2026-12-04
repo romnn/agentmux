@@ -111,8 +111,9 @@ jobs:
           cache-on-failure: true
       - name: Install Claude Code
         run: |
-          npm install --global "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
-          echo "AGENTMUX_TEST_CLAUDE=$(command -v claude)" >> "$GITHUB_ENV"
+          prefix="$RUNNER_TEMP/claude-code"
+          npm install --global --prefix "$prefix" "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+          echo "AGENTMUX_TEST_CLAUDE=$prefix/bin/claude" >> "$GITHUB_ENV"
       - name: Scripted-model tests
         run: cargo nextest run -p agentmux-cli --test claude_model --run-ignored only --no-tests fail
 

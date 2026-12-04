@@ -39,6 +39,9 @@ use scripted::{Endpoint, Reply, Request, TURN_WAIT, printed, real_executable, sh
 /// The route Claude sends every model request to.
 const MESSAGES_ROUTE: &str = "/v1/messages?beta=true";
 
+/// The key the test's account gives Claude, which every turn request must carry.
+const KEY: &str = "scripted-key";
+
 /// The id of the one tool call the script makes.
 const CALL_ID: &str = "toolu_probe";
 
@@ -104,7 +107,9 @@ fn anthropic(command: &str, reply: &str) -> Result<Endpoint<Seen>> {
     let (command, reply) = (command.to_owned(), reply.to_owned());
     Endpoint::serve(
         move |request| {
-            let Request { method, path, body } = request;
+            let Request {
+                method, path, body, ..
+            } = request;
             if method != "POST" || path != MESSAGES_ROUTE {
                 return (
                     Some(Seen::Unexpected(format!("{method} {path}"))),
@@ -121,6 +126,15 @@ fn anthropic(command: &str, reply: &str) -> Result<Endpoint<Seen>> {
                 // Claude asks a model of its own choosing for side answers, such as a title.
                 let text = json!({"type": "text", "text": "Probe"});
                 return (None, Reply::Events(message_events(&text, "end_turn")));
+            }
+            // The account's key, not another credential Claude found.
+            if request.header("x-api-key") != Some(KEY) {
+                return (
+                    Some(Seen::Unexpected(
+                        "a request without the account's key".to_owned(),
+                    )),
+                    Reply::Refused,
+                );
             }
             let (step, content, stop_reason) = script(body, &command, &reply);
             let reply = content.map_or(Reply::Refused, |content| {
@@ -227,7 +241,7 @@ async fn a_claude_turn_on_an_api_account_runs_its_command() -> Result<()> {
             "AGENTMUX_CONFIG".to_owned(),
             machine.to_string_lossy().into_owned(),
         ),
-        ("MOCK_ANTHROPIC_KEY".to_owned(), "mock".to_owned()),
+        ("MOCK_ANTHROPIC_KEY".to_owned(), KEY.to_owned()),
     ]);
     let store = RunStore::open(
         root.path().join("state"),
@@ -264,6 +278,18 @@ async fn a_claude_turn_on_an_api_account_runs_its_command() -> Result<()> {
         store.cancel(&id).await?;
     }
     settled.or_fail()??;
+
+    // The supervisor held Claude's input, which a turn reading its question once would not need.
+    let turn_dir = started
+        .transcript_path
+        .parent()
+        .or_fail()?
+        .join("turns/0001");
+    let invocation: Value =
+        serde_json::from_str(&std::fs::read_to_string(turn_dir.join("invocation.json")).or_fail()?)
+            .or_fail()?;
+    assert_that!(invocation["mode"].as_str(), some(eq("claude_stream_input")));
+    assert_that!(turn_dir.join("supervisor.json").is_file(), eq(true));
 
     // Claude asked for the command, ran it, and sent back its output.
     assert_that!(
