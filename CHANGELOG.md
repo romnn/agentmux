@@ -11,8 +11,9 @@
   `.git`.
 - **`continue_fresh` takes the same permission changes as `follow_up`,** such as `sandbox`,
   rather than ignoring them; one past the machine file's limits is refused.
-- **An agy consultation over ACP may read files outside its working directory again,** as a
-  headless one may, so a `continue_fresh` successor can read the old transcript.
+- **Breaking: an agy consultation over ACP may read any file,** as a headless one may, so a
+  `continue_fresh` successor can read the old transcript; your agy `read_file` deny rules do not
+  hold over ACP.
 
 - **Chat with any supported delegate in the terminal.**
   Build with the `chat` feature to enable `agentmux chat`.

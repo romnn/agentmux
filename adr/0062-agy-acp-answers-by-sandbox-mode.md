@@ -34,6 +34,10 @@ Probes of agy 1.5.23 on Linux, with `gemini-4-carbon-low`, showed they do not
 (`vendor::agy::acp::permission_answer`): it allows a read or a search in every mode, as the
 headless launch's `read_file(*)` rule does; under `danger_full_access` it allows every other
 request too, and under `read_only` it refuses them.
+A read the user's `read_file` deny rule names is allowed too: matching agy's rules in the client
+would duplicate agy's matcher, and refusing every read outside the working directory ended the
+turn at the first one, as a `continue_fresh` successor's read of its brief did
+([#171](https://github.com/romnn/agentmux/issues/171)).
 Full access lifts every limit, so neither the user's `deny` rules nor agentmux's own denials of
 MCP calls, browser actions and downloads, which agy 1.5.23 does not apply over ACP, hold there.
 
