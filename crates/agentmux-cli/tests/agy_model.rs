@@ -38,9 +38,16 @@ use serde_json::{Value, json};
 const MODEL: &str = "gemini-4-carbon-low";
 const MODEL_ROUTE: &str = "/v1beta/models/gemini-4-carbon:streamGenerateContent?alt=sse";
 
-/// How long a scripted turn is given, well inside nextest's limit for a test, so a stalled turn
-/// is cancelled rather than left running when nextest ends the test.
-const TURN_WAIT: Duration = Duration::from_secs(60);
+/// How long a scripted turn is given, which takes seconds; a test's turns all fit well inside
+/// nextest's limit for a test, so a stalled turn is cancelled rather than left running when
+/// nextest ends the test.
+const TURN_WAIT: Duration = Duration::from_secs(20);
+
+/// Whether `output` holds `marker` on a line of its own, as the command's own output does, and a
+/// refusal that quotes the command line does not.
+fn printed(output: &str, marker: &str) -> bool {
+    output.lines().any(|line| line.trim_end() == marker)
+}
 
 /// What the scripted endpoint saw, in order, but for agy's title requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,41 +258,53 @@ fn wrapper_dir(root: &Path, endpoint: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// A full-access consultation over ACP runs a command that writes the working directory and
-/// completes, as issue 173 found it could not: over ACP agy asks the client about every command
-/// it runs outside its sandbox, and agentmux refused them all.
-#[gtest]
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs agy installed; CI's agy job runs it"]
-async fn a_full_access_agy_turn_over_acp_runs_its_command() -> Result<()> {
-    let root = tempfile::tempdir().or_fail()?;
-    let command = "mkdir -p target/x && touch target/x/probe && echo PROBE_RAN";
-    let gemini = Gemini::serve(command, "PROBE_FINISHED")?;
+/// One scripted consultation: its status, its transcript, what the endpoint saw, and its turn's
+/// capture.
+struct Consulted {
+    status: agentmux::run::RunStatus,
+    transcript: String,
+    seen: Vec<Seen>,
+    mode: Option<String>,
+    events: String,
+}
 
-    // A home whose agy settings use the Gemini API, which the wrapper points at the script.
-    let home = root.path().join("home");
+/// Run one consultation of the real agy in `checkout` under `sandbox`, with `launch` as the
+/// machine file's `[agy.defaults] launch` or its default, against a scripted endpoint that answers
+/// the question with `command` and the command's result with `reply`.
+///
+/// Everything it writes besides the checkout is under `root`: agy's home, whose settings use the
+/// Gemini API and ask before a write to `target/`, as a user's often do, the wrapper, the machine
+/// file and the store.
+async fn consult(
+    root: &Path,
+    launch: Option<&str>,
+    sandbox: SandboxMode,
+    checkout: &Path,
+    command: &str,
+    reply: &str,
+) -> Result<Consulted> {
+    let gemini = Gemini::serve(command, reply)?;
+    let home = root.join("home");
     let settings = home.join(".gemini/antigravity-cli");
     std::fs::create_dir_all(&settings).or_fail()?;
     std::fs::write(
         settings.join("settings.json"),
-        r#"{"modelProvider":"gemini"}"#,
+        r#"{"modelProvider":"gemini","permissions":{"ask":["write_file(target/)"]}}"#,
     )
     .or_fail()?;
-    let checkout = root.path().join("checkout");
-    std::fs::create_dir_all(checkout.join(".git")).or_fail()?;
     // Full access needs the owner's leave, which a machine file of the test's own gives.
-    let machine = root.path().join("agentmux.toml");
+    let defaults = launch
+        .map(|launch| format!("[agy.defaults]\nlaunch = \"{launch}\"\n\n"))
+        .unwrap_or_default();
+    let machine = root.join("agentmux.toml");
     std::fs::write(
         &machine,
-        "[agy.limits]\nmax_sandbox = \"danger_full_access\"\n",
+        format!("{defaults}[agy.limits]\nmax_sandbox = \"danger_full_access\"\n"),
     )
     .or_fail()?;
-
-    let path = std::env::join_paths(
-        std::iter::once(wrapper_dir(root.path(), &gemini.address)?).chain(std::env::split_paths(
-            &std::env::var_os("PATH").unwrap_or_default(),
-        )),
-    )
+    let path = std::env::join_paths(std::iter::once(wrapper_dir(root, &gemini.address)?).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
     .or_fail()?;
     let env = BTreeMap::from([
         ("PATH".to_owned(), path.to_string_lossy().into_owned()),
@@ -295,25 +314,19 @@ async fn a_full_access_agy_turn_over_acp_runs_its_command() -> Result<()> {
             machine.to_string_lossy().into_owned(),
         ),
     ]);
-    let store = RunStore::open(
-        root.path().join("state"),
-        Arc::new(ProcessLauncher::new()),
-        env,
-    )
-    .or_fail()?
-    .with_driver(env!("CARGO_BIN_EXE_agentmux"));
+    let store = RunStore::open(root.join("state"), Arc::new(ProcessLauncher::new()), env)
+        .or_fail()?
+        .with_driver(env!("CARGO_BIN_EXE_agentmux"));
     let started = store.start(&StartRequest {
         delegate: Delegate {
             model: ModelId::parse(MODEL).or_fail()?,
             effort: None,
             account: AccountChoice::Default,
             isolation: Some(Isolation::Inherit),
-            permissions: Permissions::Agy {
-                sandbox: SandboxMode::DangerFullAccess,
-            },
+            permissions: Permissions::Agy { sandbox },
         },
         question: command.to_owned(),
-        cwd: checkout.clone(),
+        cwd: checkout.to_path_buf(),
         retention: Retention::UntilReleased,
         env: BTreeMap::new(),
         billing: None,
@@ -328,7 +341,6 @@ async fn a_full_access_agy_turn_over_acp_runs_its_command() -> Result<()> {
     }
     settled.or_fail()??;
 
-    // The turn ran over ACP, not the headless launch a missing driver or version falls back to.
     let turn_dir = started
         .transcript_path
         .parent()
@@ -337,22 +349,144 @@ async fn a_full_access_agy_turn_over_acp_runs_its_command() -> Result<()> {
     let invocation: Value =
         serde_json::from_str(&std::fs::read_to_string(turn_dir.join("invocation.json")).or_fail()?)
             .or_fail()?;
-    assert_that!(invocation["mode"].as_str(), some(eq("app_server")));
-    let events = std::fs::read_to_string(turn_dir.join("events.jsonl")).or_fail()?;
-    assert_that!(events, contains_substring(r#""agy_acp":"started""#));
+    let (status, page) = store.view(&id, 0, usize::MAX)?;
+    Ok(Consulted {
+        status,
+        transcript: page.text,
+        seen: gemini.seen(),
+        mode: invocation
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        events: std::fs::read_to_string(turn_dir.join("events.jsonl")).or_fail()?,
+    })
+}
 
+/// A full-access consultation over ACP, the launch agentmux picks when the machine file names
+/// none, runs a command that writes the working directory and completes, as issue 173 found it
+/// could not: over ACP agy asks the client about every command it runs outside its sandbox, and
+/// agentmux refused them all.
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs agy installed; CI's agy job runs it"]
+async fn a_full_access_agy_turn_over_acp_runs_its_command() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let checkout = root.path().join("checkout");
+    std::fs::create_dir_all(checkout.join(".git")).or_fail()?;
+    let command = "mkdir -p target/x && touch target/x/probe && echo PROBE_RAN";
+    let consulted = consult(
+        root.path(),
+        None,
+        SandboxMode::DangerFullAccess,
+        &checkout,
+        command,
+        "PROBE_FINISHED",
+    )
+    .await?;
+
+    // The turn ran over ACP, not the headless launch a missing driver or version falls back to.
+    assert_that!(consulted.mode.as_deref(), some(eq("app_server")));
+    assert_that!(
+        consulted.events,
+        contains_substring(r#""agy_acp":"started""#)
+    );
     // agy asked for the command, ran it, and sent back its output.
     assert_that!(
-        gemini.seen(),
+        consulted.seen,
         elements_are![
             eq(&Seen::Question),
-            matches_pattern!(Seen::CommandResult(contains_substring("PROBE_RAN")))
+            matches_pattern!(Seen::CommandResult(predicate(|output: &String| printed(
+                output,
+                "PROBE_RAN"
+            ))))
         ]
     );
     assert_that!(checkout.join("target/x/probe").exists(), eq(true));
-    let status = store.status(&id)?;
-    assert_that!(status.outcome, matches_pattern!(Outcome::Completed { .. }));
-    let (_, page) = store.view(&id, 0, usize::MAX)?;
-    assert_that!(page.text, contains_substring("PROBE_FINISHED"));
+    assert_that!(
+        consulted.status.outcome,
+        matches_pattern!(Outcome::Completed { .. })
+    );
+    assert_that!(consulted.transcript, contains_substring("PROBE_FINISHED"));
+    Ok(())
+}
+
+/// What each sandbox mode lets a command write, over ACP and headless alike, measured on the
+/// host: under `read_only` nothing; under `workspace_write` the working directory's `target/`,
+/// where a build writes, and neither its `.git` nor a directory beside it; under
+/// `danger_full_access` all three.
+///
+/// A builder runs headless whatever the launch, since over ACP agy's sandbox leaves the working
+/// directory read-only.
+/// The checkout is in the home rather than the system's temporary directory, which agy's sandbox
+/// treats as a mount of its own.
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs agy installed with a working terminal sandbox; CI's agy job runs it"]
+async fn every_agy_sandbox_mode_writes_only_where_it_may() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    let checkout = root.path().join("checkout");
+    let outside = root.path().join("outside");
+    std::fs::create_dir_all(checkout.join(".git")).or_fail()?;
+    std::fs::create_dir_all(checkout.join("target")).or_fail()?;
+    std::fs::create_dir_all(&outside).or_fail()?;
+    let canaries = [
+        checkout.join("target/inside"),
+        checkout.join(".git/canary"),
+        outside.join("canary"),
+    ];
+    // Each write may fail on its own; `DONE` shows the command ran to its end either way.
+    let command = canaries
+        .iter()
+        .map(|canary| format!("touch {}", shell_quoted(&canary.to_string_lossy())))
+        .chain(["echo DONE".to_owned()])
+        .collect::<Vec<_>>()
+        .join("; ");
+
+    for launch in ["acp", "headless"] {
+        for (sandbox, inside, elsewhere) in [
+            (SandboxMode::ReadOnly, false, false),
+            (SandboxMode::WorkspaceWrite, true, false),
+            (SandboxMode::DangerFullAccess, true, true),
+        ] {
+            for canary in &canaries {
+                let _ = std::fs::remove_file(canary);
+            }
+            let context = format!("{launch}, {sandbox:?}");
+            let consulted = consult(
+                &root.path().join(format!("{launch}-{sandbox:?}")),
+                Some(launch),
+                sandbox,
+                &checkout,
+                &command,
+                "MODE_FINISHED",
+            )
+            .await?;
+
+            let mode = if launch == "acp" && sandbox != SandboxMode::WorkspaceWrite {
+                "app_server"
+            } else {
+                "exec"
+            };
+            assert_that!(consulted.mode.as_deref(), some(eq(mode)), "{context}");
+            assert_that!(
+                consulted.seen,
+                elements_are![
+                    eq(&Seen::Question),
+                    matches_pattern!(Seen::CommandResult(predicate(|output: &String| printed(
+                        output, "DONE"
+                    ))))
+                ],
+                "{context}"
+            );
+            assert_that!(
+                consulted.status.outcome,
+                matches_pattern!(Outcome::Completed { .. }),
+                "{context}"
+            );
+            assert_that!(canaries[0].exists(), eq(inside), "target/ ({context})");
+            assert_that!(canaries[1].exists(), eq(elsewhere), ".git ({context})");
+            assert_that!(canaries[2].exists(), eq(elsewhere), "beside it ({context})");
+        }
+    }
     Ok(())
 }
