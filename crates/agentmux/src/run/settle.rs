@@ -523,12 +523,7 @@ impl LockedRun<'_> {
 
         // One observation, made only while nothing has settled the turn, so a settled turn's pid
         // is never asked about again.
-        // A turn already settled, as an older agentmux could settle a stopped failure, is not
-        // observed again.
-        let evidence = if !decided_by_stream(&fold.turn.outcome, dir)
-            && files.exit.is_none()
-            && files.settled.is_none()
-        {
+        let evidence = if awaits_departure(files, &fold.turn.outcome) {
             self.observe_unsettled(files, reaped)?
         } else {
             None
@@ -1195,6 +1190,15 @@ impl RunStore {
             detail,
         }
     }
+}
+
+/// Whether a turn's child is still to be observed: nothing has recorded its departure or settled
+/// it, and its stream has not decided its `outcome`.
+///
+/// A turn already settled is not observed again, as one an older agentmux settled by a failure
+/// reported while it was being cancelled would otherwise be.
+fn awaits_departure(files: &TurnFiles, outcome: &Outcome) -> bool {
+    files.exit.is_none() && files.settled.is_none() && !decided_by_stream(outcome, &files.dir)
 }
 
 /// Whether a turn's stream decided its `outcome`, so it settles by its terminal event rather than
