@@ -183,6 +183,34 @@ jobs:
       - name: Scripted-model tests
         run: cargo nextest run -p agentmux-cli --test opencode_model --run-ignored only --no-tests fail
 
+  # The pinned pi against a scripted chat-completions endpoint, through an account's agent directory
+  # (crates/agentmux-cli/tests/pi_model.rs).
+  pi:
+    name: pi (scripted model)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PI_VERSION: 1.7.0
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install: false
+          cache: true
+          env: false
+      - run: mise install aqua:nextest-rs/nextest/cargo-nextest
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Install pi
+        run: |
+          prefix="$RUNNER_TEMP/pi"
+          npm install --global --prefix "$prefix" "@earendil-works/pi-coding-agent@$PI_VERSION"
+          echo "AGENTMUX_TEST_PI=$prefix/bin/pi" >> "$GITHUB_ENV"
+      - name: Scripted-model tests
+        run: cargo nextest run -p agentmux-cli --test pi_model --run-ignored only --no-tests fail
+
   publish:
     name: publish (dry-run)
     runs-on: ubuntu-24.04
