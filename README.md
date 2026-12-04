@@ -715,9 +715,9 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   rules for MCP calls, browser actions and downloads, which win over any rule allowing them, and
   `useG1Credits: false`, so a model whose quota is used up stops rather than spending AI credits.
   Over ACP, which runs `read_only` and `danger_full_access` turns, agy 1.5.23 applies none of these
-  rules: agentmux answers what agy asks about instead, refusing everything under `read_only` and
-  allowing everything under `danger_full_access`, MCP calls, browser actions and downloads
-  included.
+  rules: agentmux answers what agy asks about instead, allowing reads in every mode, refusing
+  everything else under `read_only` and allowing everything under `danger_full_access`, MCP calls,
+  browser actions and downloads included.
   Every mode allows reading any file on the disk, as a Codex delegate can, because headless agy
   ends its turn on any call it would have to ask about. `read_only`, the default, runs commands in agy's terminal
   sandbox, so a reviewer can run `git diff` or `rg`, and a command whose write the sandbox blocks
