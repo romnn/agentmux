@@ -7,6 +7,7 @@ use std::path::Path;
 use googletest::prelude::*;
 use serde_json::{Value, json};
 
+use super::conversation::{self, Heard, Message, Role};
 use super::{Endpoint, Reply, Request};
 
 /// The route an OpenAI-compatible client sends every model request to, below its `base_url`.
@@ -127,4 +128,65 @@ fn script(body: &Value, file: &str, reply: &str) -> (Seen, Option<Value>, &'stat
         return (Seen::Question, Some(call), "tool_calls");
     }
     (Seen::Unexpected(messages.to_string()), None, "stop")
+}
+
+/// The user and assistant messages a chat-completions request shows the model, in order.
+fn messages(body: &Value) -> Vec<Message> {
+    body.pointer("/messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|message| {
+            let role = match message.get("role").and_then(Value::as_str) {
+                Some("user") => Role::User,
+                Some("assistant") => Role::Assistant,
+                _ => return None,
+            };
+            // Content is a string, or a list of text parts.
+            let text = match message.get("content") {
+                Some(Value::String(text)) => text.clone(),
+                Some(Value::Array(parts)) => parts
+                    .iter()
+                    .filter_map(|part| part.get("text").and_then(Value::as_str))
+                    .collect(),
+                _ => String::new(),
+            };
+            Some((role, text))
+        })
+        .collect()
+}
+
+/// A scripted chat-completions endpoint that holds [`conversation`] with the delegate.
+pub fn conversing() -> Result<Endpoint<Heard>> {
+    Endpoint::serve(
+        |request| {
+            let Request {
+                method, path, body, ..
+            } = request;
+            if method != "POST" || path != COMPLETIONS_ROUTE {
+                return (
+                    Some(Heard::Unexpected(format!("{method} {path}"))),
+                    Reply::Refused,
+                );
+            }
+            let offers_read = body
+                .pointer("/tools")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .any(|tool| tool.pointer("/function/name").and_then(Value::as_str) == Some("read"));
+            if !offers_read {
+                // A client asks for side answers, such as a title, without its tools.
+                let text = json!({"role": "assistant", "content": "Probe"});
+                return (None, Reply::Events(completion_events(&text, "stop")));
+            }
+            let (heard, text) = conversation::answer(&messages(body));
+            let reply = text.map_or(Reply::Refused, |text| {
+                let delta = json!({"role": "assistant", "content": text});
+                Reply::Events(completion_events(&delta, "stop"))
+            });
+            (Some(heard), reply)
+        },
+        Heard::Unexpected("a request that is not JSON over HTTP".to_owned()),
+    )
 }

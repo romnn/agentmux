@@ -29,7 +29,9 @@ use googletest::prelude::*;
 use indoc::formatdoc;
 use serde_json::json;
 
-use scripted::chat::{PROBE_TEXT, QUESTION, Seen, completions};
+use scripted::chat::{self, PROBE_TEXT, QUESTION, Seen, completions};
+use scripted::cli::Agentmux;
+use scripted::lifecycle;
 use scripted::{TURN_WAIT, real_executable, shell_quoted};
 
 /// A directory holding a `pi` that runs the real one.
@@ -143,4 +145,51 @@ async fn a_pi_turn_on_an_account_directory_reads_its_file() -> Result<()> {
     assert_that!(status.outcome, matches_pattern!(Outcome::Completed { .. }));
     assert_that!(page.text, contains_substring("PROBE_FINISHED"));
     Ok(())
+}
+
+/// A pi consultation on an account with an agent directory of its own runs through the commands of its life through the `agentmux` binary; see
+/// [`lifecycle::run_through_the_commands`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs pi installed; CI's pi job runs it"]
+async fn a_pi_consultation_runs_through_the_commands() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let checkout = root.path().join("checkout");
+    std::fs::create_dir_all(&checkout).or_fail()?;
+    let endpoint = chat::conversing()?;
+    let agent_dir = root.path().join("pi-agent");
+    std::fs::create_dir_all(&agent_dir).or_fail()?;
+    let models = json!({"providers": {"scripted": {
+        "baseUrl": format!("{}/v1", endpoint.address),
+        "api": "openai-completions",
+        "apiKey": "scripted-key",
+        "models": [{"id": "scripted-model"}],
+    }}});
+    std::fs::write(agent_dir.join("models.json"), models.to_string()).or_fail()?;
+    let agentmux = Agentmux::new(
+        root.path(),
+        &formatdoc! {r#"
+            [accounts.pi.mock]
+            config_dir = "{dir}"
+        "#, dir = agent_dir.display()},
+        &wrapper_dir(root.path())?,
+        [],
+    )?;
+    lifecycle::run_through_the_commands(
+        &agentmux,
+        &endpoint,
+        &checkout,
+        &[
+            "--delegate",
+            "pi",
+            "--model",
+            "scripted/scripted-model",
+            "--account",
+            "mock",
+            "--ignore-user-config=false",
+            "--enable-extensions=false",
+        ],
+        "app_server",
+    )
+    .await
 }

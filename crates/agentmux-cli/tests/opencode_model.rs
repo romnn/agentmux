@@ -28,7 +28,9 @@ use agentmux::transcript::Outcome;
 use googletest::prelude::*;
 use indoc::formatdoc;
 
-use scripted::chat::{PROBE_TEXT, QUESTION, Seen, completions};
+use scripted::chat::{self, PROBE_TEXT, QUESTION, Seen, completions};
+use scripted::cli::Agentmux;
+use scripted::lifecycle;
 use scripted::{TURN_WAIT, real_executable, shell_quoted};
 
 /// A directory holding an `opencode` that runs the real one.
@@ -131,4 +133,39 @@ async fn an_opencode_turn_on_a_machine_provider_reads_its_file() -> Result<()> {
     assert_that!(status.outcome, matches_pattern!(Outcome::Completed { .. }));
     assert_that!(page.text, contains_substring("PROBE_FINISHED"));
     Ok(())
+}
+
+/// An opencode consultation on a provider of the machine file runs through the commands of its life through the `agentmux` binary; see
+/// [`lifecycle::run_through_the_commands`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs opencode installed; CI's opencode job runs it"]
+async fn an_opencode_consultation_runs_through_the_commands() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let checkout = root.path().join("checkout");
+    std::fs::create_dir_all(&checkout).or_fail()?;
+    let endpoint = chat::conversing()?;
+    let agentmux = Agentmux::new(
+        root.path(),
+        &formatdoc! {r#"
+            [opencode.providers.scripted]
+            base_url = "{address}/v1"
+            models."scripted-model" = {{ context = 65536 }}
+        "#, address = endpoint.address},
+        &wrapper_dir(root.path())?,
+        [],
+    )?;
+    lifecycle::run_through_the_commands(
+        &agentmux,
+        &endpoint,
+        &checkout,
+        &[
+            "--delegate",
+            "opencode",
+            "--model",
+            "scripted/scripted-model",
+        ],
+        "app_server",
+    )
+    .await
 }
