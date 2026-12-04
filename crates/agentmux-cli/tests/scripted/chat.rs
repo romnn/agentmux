@@ -56,7 +56,8 @@ fn completion_events(delta: &Value, finish_reason: &str) -> String {
     stream
 }
 
-/// A scripted chat-completions endpoint that answers the question with one `read` of `file`, and
+/// A scripted chat-completions endpoint that answers the question with one `read` of `file`, a
+/// path relative to the delegate's working directory, so the read also shows where it runs, and
 /// what the read returned with `reply`.
 pub fn completions(file: &Path, reply: &str) -> Result<Endpoint<Seen>> {
     let (file, reply) = (file.to_string_lossy().into_owned(), reply.to_owned());

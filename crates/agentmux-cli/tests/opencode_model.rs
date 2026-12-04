@@ -58,9 +58,8 @@ async fn an_opencode_turn_on_a_machine_provider_reads_its_file() -> Result<()> {
     let root = tempfile::tempdir().or_fail()?;
     let checkout = root.path().join("checkout");
     std::fs::create_dir_all(&checkout).or_fail()?;
-    let file = checkout.join("notes.txt");
-    std::fs::write(&file, format!("{PROBE_TEXT}\n")).or_fail()?;
-    let endpoint = completions(&file, "PROBE_FINISHED")?;
+    std::fs::write(checkout.join("notes.txt"), format!("{PROBE_TEXT}\n")).or_fail()?;
+    let endpoint = completions(Path::new("notes.txt"), "PROBE_FINISHED")?;
 
     // A keyless provider on loopback, which bills nothing.
     let machine = root.path().join("agentmux.toml");
