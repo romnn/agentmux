@@ -6,6 +6,8 @@
     reason = "each test binary that includes this module uses only part of it"
 )]
 
+pub mod chat;
+
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
