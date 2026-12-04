@@ -42,5 +42,5 @@ them as written rather than refusing a read-only launch.
   can.
 - Where the sandbox cannot start, `proceed-in-sandbox` refuses every command, which is what the
   denial did before, so such a host behaves as it used to. Only a builder is refused up front.
-- `a_live_agy_command_writes_only_where_its_mode_allows` (`crates/agentmux/tests/live.rs`) measures
+- `a_live_agy_command_writes_only_where_its_mode_allows` (`crates/agentmux-cli/tests/live.rs`) measures
   all three modes against the installed agy.

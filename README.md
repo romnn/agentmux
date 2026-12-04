@@ -744,6 +744,8 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   - `danger_full_access` runs every command outside any sandbox, even one your settings switch
     on, so a command may write anywhere you can, agentmux's state directory included, and so may
     agy's own file tools, except in the working directory's `.git`.
+    Over ACP agy applies none of your permission rules, so agentmux allows everything agy asks
+    about: there your `deny` rules do not hold, and agy's own file tools may write `.git` too.
 
   A delegate carries over the `deny` and `ask` rules of its profile's
   `~/.gemini/antigravity-cli/settings.json`.
@@ -756,8 +758,11 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   `config_dir`, or label the machine's login as the default account. `quota` reports one login.
 - **Steer a running turn.** `agy acp` is the default with Antigravity 1.5.15 or later.
   Set `launch = "headless"` under `[agy.defaults]` in `agentmux.toml` to use stream-json.
+  A `workspace_write` turn always runs headless and cannot be steered: over ACP, agy 1.5.23
+  leaves its commands unable to write the working directory and lets its own file tools write
+  `.git`.
   A follow-up can use either interface with the same conversation.
-  [ADR 0059](adr/0059-agy-turns-use-acp.md)
+  [ADR 0059](adr/0059-agy-turns-use-acp.md), [ADR 0062](adr/0062-agy-acp-answers-by-sandbox-mode.md)
 
 Agentmux automatically resumes an Antigravity turn after an exhausted usage window when AGY
 reports its reopening time.
@@ -909,7 +914,7 @@ agentmux steer <run-id> 'Leave the tests alone; the bug is in src/run.rs.'
 ```
 
 `status` says `steerable: yes` while a turn can take one: a **Claude turn until it has reported
-its result**, an **Antigravity ACP turn**, a **pi turn until it settles**, an **opencode turn
+its result**, an **Antigravity ACP turn**, which a `workspace_write` one is not, a **pi turn until it settles**, an **opencode turn
 until it ends**, and a **Codex turn whose delegate loads its account's configuration**, which is the default, because only `codex app-server` accepts input for a running
 Codex turn and only such a delegate can run over it:
 

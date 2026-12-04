@@ -111,6 +111,8 @@ A new decision gets a record with the next number.
   for writes and commands are carried as deny rules, because only a deny lets the turn go on.
 
 - [0059](0059-agy-turns-use-acp.md): Antigravity turns use ACP and can be steered.
+- [0062](0062-agy-acp-answers-by-sandbox-mode.md): Over ACP, agentmux answers agy's permission
+  requests by sandbox mode, and an agy builder runs headless.
 
 ## Run lifecycle and transcripts
 

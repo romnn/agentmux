@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **An agy consultation under `danger_full_access` runs commands again.** Over ACP, agentmux now
+  allows every permission request agy sends in that mode; your agy `deny` rules do not hold there.
+- **Breaking: an agy `workspace_write` consultation runs headless and cannot be steered,** so its
+  commands can write the working directory, `target/` included, and its `.git` stays protected:
+  over ACP agy 1.5.23 mounted the working directory read-only and let its own file tools write
+  `.git`.
+
 - **Chat with any supported delegate in the terminal.**
   Build with the `chat` feature to enable `agentmux chat`.
 - **Steer a numbered turn or queue a separate follow-up.**

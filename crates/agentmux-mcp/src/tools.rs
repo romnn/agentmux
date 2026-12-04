@@ -1261,7 +1261,7 @@ instruction to a turn that is still running, which the delegate sees before its 
 only a turn `status` reports as `steerable: yes` takes one: a running `claude` turn until it has
 reported its result, a running `codex` turn whose consultation inherits its account's
 settings, because only those are launched over Codex's app-server, a running `agy` turn
-over Antigravity ACP, and a running `pi` or `opencode` turn until it ends. Their steer is confirmed when the delegate takes it between model
+over Antigravity ACP, which a `workspace_write` one is not, and a running `pi` or `opencode` turn until it ends. Their steer is confirmed when the delegate takes it between model
 calls, which on a slow model can take longer than `steer` waits: an unconfirmed steer may still be
 taken, so read the transcript before resending it. Agentmux refuses to dispatch a steer
 once it sees the turn end. Antigravity can take an in-flight message as its next native prompt.

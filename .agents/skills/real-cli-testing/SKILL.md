@@ -35,9 +35,7 @@ chosen accounts: the library suite uses the configured default accounts, and
 steering tests.
 
 `crates/agentmux/tests/live.rs` drives real `claude`, `codex` and `agy` processes; one agy test
-runs a consultation in the user's own home and one in the home agentmux keeps, and another runs a
-command under each `sandbox` mode and checks canary files on the host. On a
-Mac it is the only check of agy's Seatbelt sandbox. Run it after
+runs a consultation in the user's own home and one in the home agentmux keeps. Run it after
 upgrading a CLI:
 
 ```bash
@@ -50,6 +48,10 @@ including when later assertions fail. Earlier errors may remove it.
 A steered turn of each vendor has a live test of its own in the crate that builds the executable,
 `crates/agentmux-cli/tests/live.rs`, which runs the `agentmux` built with the test as the Codex
 pi and opencode turns' driver and as the Claude turn's supervisor, which holds Claude's input.
+Its agy test runs a command under each `sandbox` mode, over ACP and headless, and checks canary
+files on the host. On a Mac it is the only check of agy's Seatbelt sandbox.
+A test that runs a delegate through a driver belongs there: the library's store has none, so an
+agy turn it starts runs headless whatever the launch.
 The pi and opencode tests run a local Ollama model, `ollama/qwen3.6:27b-64k`. pi's configuration
 must name it: point `PI_CODING_AGENT_DIR` at a directory whose `models.json` does, never at a copy
 of a real `auth.json`. opencode finds it on the local Ollama by itself.

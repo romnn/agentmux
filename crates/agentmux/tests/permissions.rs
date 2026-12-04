@@ -1047,6 +1047,60 @@ fn an_agy_builder_is_refused_where_its_sandbox_cannot_start() -> Result<()> {
     Ok(())
 }
 
+/// An agy turn that may build runs headless even where ACP is the launch, since over ACP agy
+/// 1.5.23 leaves a sandboxed command's working directory read-only; reviewers and full access
+/// still run over ACP, where their turns can be steered.
+#[gtest]
+fn an_agy_builder_runs_headless_where_others_run_over_acp() -> Result<()> {
+    let agy = |sandbox| -> Result<Delegate> {
+        Ok(Delegate {
+            model: ModelId::parse("gemini-3.8-flash-low").or_fail()?,
+            effort: None,
+            account: AccountChoice::Default,
+            isolation: Some(Isolation::Inherit),
+            permissions: Permissions::Agy { sandbox },
+        })
+    };
+    let launcher = ScriptedLauncher::new(
+        std::iter::repeat_with(|| Script::completed(fixtures::AGY_TOOL_USE)).take(3),
+    )
+    .with_cli_version("1.5.23");
+    let Machine {
+        store,
+        launcher,
+        home,
+        ..
+    } = Machine::new(
+        "[agy.limits]\nmax_sandbox = \"danger_full_access\"\n",
+        launcher,
+    )?;
+    let store = store.with_driver("/usr/bin/agentmux");
+
+    for sandbox in [
+        SandboxMode::ReadOnly,
+        SandboxMode::WorkspaceWrite,
+        SandboxMode::DangerFullAccess,
+    ] {
+        store.start(&StartRequest {
+            delegate: agy(sandbox)?,
+            question: "q".to_owned(),
+            cwd: home.path().join("project"),
+            retention: Retention::Ttl,
+            env: BTreeMap::new(),
+            billing: None,
+            force_codex_exec: false,
+            label: None,
+        })?;
+    }
+    let over_acp: Vec<bool> = launcher
+        .launches()
+        .iter()
+        .map(|launch| launch.args.first().is_some_and(|arg| arg == "agy-acp"))
+        .collect();
+    assert_that!(over_acp, elements_are![eq(&true), eq(&false), eq(&true)]);
+    Ok(())
+}
+
 /// `sandbox` is an agy option as well as a Codex one, and an agy record written before agentmux
 /// kept it reads as the read-only mode that record ran under.
 #[gtest]
