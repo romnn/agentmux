@@ -21,6 +21,8 @@ Agentmux keeps that response within the current consultation turn and sums the u
 A silent prompt times out after 15 minutes without model or tool progress, with the timer paused while a reported tool is active.
 
 The headless interface stays available with `[agy.defaults] launch = "headless"`.
+That ACP drives every turn is superseded, for `workspace_write` turns, by
+[0062](0062-agy-acp-answers-by-sandbox-mode.md): they run headless.
 Agentmux also uses it when the installed version is unknown or predates 1.5.15.
 Both interfaces use the same conversation store.
 

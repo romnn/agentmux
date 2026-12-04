@@ -552,7 +552,7 @@ impl std::fmt::Display for UnsteerableReason {
                 "headless agy runs a message written to it while a turn runs only as a new turn \
                  once that one has finished. Wait for it and ask with `follow_up`, or `cancel` it \
                  and go on with `continue_fresh`. A new Antigravity consultation over ACP can \
-                 be steered"
+                 be steered, unless it runs under `workspace_write`, which runs headless"
             }
         })
     }

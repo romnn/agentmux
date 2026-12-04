@@ -711,9 +711,13 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   an account. A follow-up keeps the home that holds the conversation.
   `[agy.defaults] ignore_user_config` and `[agy.limits] allow_user_config` work as they do for the
   other vendors.
-- **Its permissions are pinned per `sandbox` mode.** Every launch passes `--settings`, with deny
+- **Its permissions are pinned per `sandbox` mode.** Every launch passes these settings, with deny
   rules for MCP calls, browser actions and downloads, which win over any rule allowing them, and
   `useG1Credits: false`, so a model whose quota is used up stops rather than spending AI credits.
+  Over ACP, which runs `read_only` and `danger_full_access` turns, agy 1.5.23 applies none of these
+  rules: agentmux answers what agy asks about instead, refusing everything under `read_only` and
+  allowing everything under `danger_full_access`, MCP calls, browser actions and downloads
+  included.
   Every mode allows reading any file on the disk, as a Codex delegate can, because headless agy
   ends its turn on any call it would have to ask about. `read_only`, the default, runs commands in agy's terminal
   sandbox, so a reviewer can run `git diff` or `rg`, and a command whose write the sandbox blocks
@@ -744,6 +748,8 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   - `danger_full_access` runs every command outside any sandbox, even one your settings switch
     on, so a command may write anywhere you can, agentmux's state directory included, and so may
     agy's own file tools, except in the working directory's `.git`.
+    Over ACP, which full access runs on, your `deny` rules and agentmux's own do not hold, and agy's
+    own file tools may write `.git` too.
 
   A delegate carries over the `deny` and `ask` rules of its profile's
   `~/.gemini/antigravity-cli/settings.json`.
@@ -756,8 +762,11 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   `config_dir`, or label the machine's login as the default account. `quota` reports one login.
 - **Steer a running turn.** `agy acp` is the default with Antigravity 1.5.15 or later.
   Set `launch = "headless"` under `[agy.defaults]` in `agentmux.toml` to use stream-json.
+  A `workspace_write` turn always runs headless and cannot be steered: over ACP, agy 1.5.23
+  leaves its commands unable to write the working directory and lets its own file tools write
+  `.git`.
   A follow-up can use either interface with the same conversation.
-  [ADR 0059](adr/0059-agy-turns-use-acp.md)
+  [ADR 0059](adr/0059-agy-turns-use-acp.md), [ADR 0062](adr/0062-agy-acp-answers-by-sandbox-mode.md)
 
 Agentmux automatically resumes an Antigravity turn after an exhausted usage window when AGY
 reports its reopening time.
@@ -909,7 +918,7 @@ agentmux steer <run-id> 'Leave the tests alone; the bug is in src/run.rs.'
 ```
 
 `status` says `steerable: yes` while a turn can take one: a **Claude turn until it has reported
-its result**, an **Antigravity ACP turn**, a **pi turn until it settles**, an **opencode turn
+its result**, an **Antigravity ACP turn**, which a `workspace_write` one is not, a **pi turn until it settles**, an **opencode turn
 until it ends**, and a **Codex turn whose delegate loads its account's configuration**, which is the default, because only `codex app-server` accepts input for a running
 Codex turn and only such a delegate can run over it:
 

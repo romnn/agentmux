@@ -1815,7 +1815,12 @@ impl Delegate {
                 codex::prepare(self, *permissions, invocation, request)
             }
             Permissions::Agy { sandbox } => match request.agy_launch {
-                crate::config::AgyLaunch::Acp if agy::supports_acp(request.cli_version) => {
+                // Over ACP agy 1.5.23 leaves a sandboxed command's working directory read-only and
+                // lets its own file tools write `.git`, so a builder runs headless.
+                crate::config::AgyLaunch::Acp
+                    if *sandbox != SandboxMode::WorkspaceWrite
+                        && agy::supports_acp(request.cli_version) =>
+                {
                     agy::acp::prepare(self, invocation, request, *sandbox)
                 }
                 crate::config::AgyLaunch::Acp | crate::config::AgyLaunch::Headless => {

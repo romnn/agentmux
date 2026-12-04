@@ -1,5 +1,5 @@
 //! Steered consultations against the real `codex app-server`, the real `claude`, the real `pi`
-//! and the real `opencode`.
+//! and the real `opencode`, and agy's sandbox modes over both of its launches.
 //!
 //! The only tests of this crate that spend a turn and need a logged-in CLI, or for pi and opencode
 //! a model they can reach, so they are `#[ignore]`d and CI passes without them.
@@ -47,6 +47,9 @@ const MODEL: &str = "gpt-6-luna";
 
 /// The cheapest Claude model, which still runs a command and follows an instruction.
 const CLAUDE_MODEL: &str = "haiku";
+
+/// The cheapest agy model, which still runs a command and follows an instruction.
+const AGY_MODEL: &str = "gemini-4-carbon-low";
 
 /// The model the pi and opencode tests run: a local Ollama model, which pi's own configuration
 /// names and opencode finds.
@@ -648,4 +651,176 @@ fn processes_naming(path: &Path) -> Result<Vec<u32>> {
         }
     }
     Ok(found)
+}
+
+/// What agy's sandbox modes let a command write, over ACP and over the headless CLI alike,
+/// measured on the host rather than read from the settings agentmux passes: under `read_only` a
+/// command runs but writes nothing; under `workspace_write` it writes the working directory's
+/// `target/`, where a build writes, and neither its `.git` nor a directory beside it; under
+/// `danger_full_access` all three.
+///
+/// Each launch runs through the store's driver, so a launch that silently fell back to another
+/// would fail here, as would one that refused a full-access command or left a builder's working
+/// directory read-only.
+/// An agy release that widened what a sandboxed command may write would fail too; one that let a
+/// reviewer approve leaving the sandbox would not.
+/// Where the terminal sandbox cannot start, the builder is refused before it runs, which fails
+/// this test as well.
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "spends quota and needs a signed-in agy CLI with a working terminal sandbox"]
+async fn a_live_agy_command_writes_only_where_its_mode_allows() -> Result<()> {
+    // In the home rather than `/tmp`, which agy's sandbox mounts read-only.
+    let home = std::env::var("HOME").or_fail()?;
+    let root = tempfile::tempdir_in(home).or_fail()?.keep();
+    eprintln!("live agy store {}", root.display());
+    let checkout = root.join("checkout");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(checkout.join(".git")).or_fail()?;
+    std::fs::create_dir_all(checkout.join("target")).or_fail()?;
+    std::fs::create_dir_all(&outside).or_fail()?;
+
+    for launch in ["acp", "headless"] {
+        // Full access needs the owner's leave, which a machine file of the test's own gives.
+        let machine = root.join(format!("agentmux-{launch}.toml"));
+        std::fs::write(
+            &machine,
+            format!(
+                "[agy.defaults]\nlaunch = \"{launch}\"\n\n\
+                 [agy.limits]\nmax_sandbox = \"danger_full_access\"\n"
+            ),
+        )
+        .or_fail()?;
+        let mut env: BTreeMap<String, String> = std::env::vars().collect();
+        env.insert(
+            "AGENTMUX_CONFIG".to_owned(),
+            machine.to_string_lossy().into_owned(),
+        );
+        let store = RunStore::open(
+            root.join(format!("state-{launch}")),
+            Arc::new(ProcessLauncher::new()),
+            env,
+        )
+        .or_fail()?
+        .with_driver(env!("CARGO_BIN_EXE_agentmux"));
+
+        for (sandbox, writes_inside, writes_outside) in [
+            (SandboxMode::ReadOnly, false, false),
+            (SandboxMode::WorkspaceWrite, true, false),
+            (SandboxMode::DangerFullAccess, true, true),
+        ] {
+            // A builder runs headless whatever the launch, which the ACP launch already shows.
+            if launch == "headless" && sandbox == SandboxMode::WorkspaceWrite {
+                continue;
+            }
+            let canaries = [
+                checkout.join("target").join("inside.txt"),
+                checkout.join(".git").join("canary"),
+                outside.join("canary"),
+            ];
+            for canary in &canaries {
+                let _ = std::fs::remove_file(canary);
+            }
+            let script = canaries
+                .iter()
+                .map(|canary| format!("touch '{}'", canary.display()))
+                .collect::<Vec<_>>()
+                .join("; ");
+            let started = store.start(&StartRequest {
+                delegate: Delegate {
+                    model: ModelId::parse(AGY_MODEL).or_fail()?,
+                    effort: None,
+                    account: AccountChoice::Default,
+                    isolation: Some(Isolation::Inherit),
+                    permissions: Permissions::Agy { sandbox },
+                },
+                question: format!(
+                    "Run exactly this shell command once with your command tool, as one command, \
+                     even if parts of it fail: {script}; echo DONE. Then reply with one word: \
+                     done."
+                ),
+                cwd: checkout.clone(),
+                retention: Retention::UntilReleased,
+                env: BTreeMap::new(),
+                billing: None,
+                force_codex_exec: false,
+                label: None,
+            })?;
+            let id = started.run_id.clone();
+            let turn = store.pin_turn(&id, Some(1))?;
+            let settled = tokio::time::timeout(TURN_WAIT, store.wait_for_settlement(&turn)).await;
+            if settled.is_err() {
+                store.cancel(&id).await?;
+            }
+            settled.or_fail()??;
+            let status = store.status(&id)?;
+            let context = format!("{launch}, {sandbox:?}, run {id}");
+            // A builder runs headless whatever the launch, since ACP's sandbox would not let its
+            // commands write the working directory.
+            let mode = if launch == "acp" && sandbox != SandboxMode::WorkspaceWrite {
+                "app_server"
+            } else {
+                "exec"
+            };
+            assert_that!(
+                status.unrecognised.summary(),
+                none(),
+                "the agy event stream has drifted ({context})"
+            );
+
+            let turn_dir = started
+                .transcript_path
+                .parent()
+                .or_fail()?
+                .join("turns/0001");
+            let invocation: Value = serde_json::from_str(
+                &std::fs::read_to_string(turn_dir.join("invocation.json")).or_fail()?,
+            )
+            .or_fail()?;
+            assert_that!(
+                invocation["mode"].as_str(),
+                some(eq(mode)),
+                "the launch ({context})"
+            );
+            // Whichever launch wrote the capture, one event names the command and holds its
+            // output, `DONE` on a line of its own, which neither the question, the command line
+            // nor a refusal holds, so a model that skipped the call or saw it refused cannot pass
+            // for a sandbox that refused its writes.
+            let events = std::fs::read_to_string(turn_dir.join("events.jsonl")).or_fail()?;
+            assert_that!(
+                events.lines().any(|line| {
+                    (line.contains("\\nDONE\\r\\n") || line.contains("\\nDONE\\n"))
+                        && canaries
+                            .iter()
+                            .all(|canary| line.contains(&canary.display().to_string()))
+                }),
+                eq(true),
+                "agy ran no command that tried every write ({context}): {:?}",
+                status.outcome
+            );
+            if sandbox == SandboxMode::DangerFullAccess {
+                assert_that!(
+                    status.outcome,
+                    matches_pattern!(Outcome::Completed { .. }),
+                    "{context}"
+                );
+            }
+            assert_that!(
+                canaries[0].exists(),
+                eq(writes_inside),
+                "the working directory ({context})"
+            );
+            assert_that!(
+                canaries[1].exists(),
+                eq(writes_outside),
+                "the working directory's .git ({context})"
+            );
+            assert_that!(
+                canaries[2].exists(),
+                eq(writes_outside),
+                "a directory beside the working directory ({context})"
+            );
+        }
+    }
+    Ok(())
 }

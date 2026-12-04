@@ -65,8 +65,8 @@ and the request's `sandbox` (`--sandbox`) chooses it, as for Codex.
 the owner allows full access.
 The guarantee rests on settings agentmux pins rather than on a sandbox agy keeps itself, measured
 with agy 1.5.20 on Linux and on macOS 26.6.2.
-`a_live_agy_command_writes_only_where_its_mode_allows` (`crates/agentmux/tests/live.rs`) measures it
-again against the installed agy, and passed on macOS 26.6.2.
+`a_live_agy_command_writes_only_where_its_mode_allows` (`crates/agentmux-cli/tests/live.rs`) measures it
+again against the installed agy; its headless form passed on macOS 26.6.2.
 There is no `[agy.defaults]` sandbox: a consultation writes only when its caller asks, apart from
 the temporary directories agy's sandbox leaves writable on macOS.
 The limit is held before every turn, and a follow-up may change the mode within it, as for Codex.
