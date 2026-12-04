@@ -11,8 +11,9 @@ use serde_json::Value;
 /// How long one command is given; a `wait` is bounded by its own `--timeout` well inside this.
 const COMMAND_WAIT: Duration = Duration::from_secs(60);
 
-/// How long cleanup gives the `cancel` of one consultation.
-const CANCEL_WAIT: Duration = Duration::from_secs(15);
+/// How long cleanup gives the `cancel` of one consultation: past the store's own budget for a
+/// driver that does not stop, about 26 seconds before its last signal, with room to spare.
+const CANCEL_WAIT: Duration = Duration::from_secs(45);
 
 /// What one command printed, and how it exited.
 #[derive(Debug)]
@@ -124,8 +125,9 @@ impl Agentmux {
         let deadline = Instant::now() + CANCEL_WAIT;
         loop {
             match child.try_wait() {
-                // A settled consultation answers that there is nothing to cancel, which is fine.
-                Ok(Some(_)) => return Ok(()),
+                // A settled consultation is cancelled with nothing to stop, which succeeds too.
+                Ok(Some(status)) if status.success() => return Ok(()),
+                Ok(Some(status)) => return Err(format!("cancel exited with {status}")),
                 Ok(None) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(100));
                 }
@@ -145,7 +147,8 @@ impl Drop for Agentmux {
         let Ok(runs) = std::fs::read_dir(self.state.join("runs")) else {
             return;
         };
-        for run in runs.flatten() {
+        // Each consultation is a directory, beside the lock files the store keeps.
+        for run in runs.flatten().filter(|run| run.path().is_dir()) {
             let id = run.file_name().to_string_lossy().into_owned();
             if let Err(error) = self.cancel(&id) {
                 eprintln!("could not cancel {id} in {}: {error}", self.state.display());
