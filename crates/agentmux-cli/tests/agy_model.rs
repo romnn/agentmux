@@ -38,9 +38,16 @@ use serde_json::{Value, json};
 const MODEL: &str = "gemini-4-carbon-low";
 const MODEL_ROUTE: &str = "/v1beta/models/gemini-4-carbon:streamGenerateContent?alt=sse";
 
-/// How long a scripted turn is given, well inside nextest's limit for a test, so a stalled turn
-/// is cancelled rather than left running when nextest ends the test.
-const TURN_WAIT: Duration = Duration::from_secs(60);
+/// How long a scripted turn is given, which takes seconds; a test's turns all fit well inside
+/// nextest's limit for a test, so a stalled turn is cancelled rather than left running when
+/// nextest ends the test.
+const TURN_WAIT: Duration = Duration::from_secs(20);
+
+/// Whether `output` holds `marker` on a line of its own, as the command's own output does, and a
+/// refusal that quotes the command line does not.
+fn printed(output: &str, marker: &str) -> bool {
+    output.lines().any(|line| line.trim_end() == marker)
+}
 
 /// What the scripted endpoint saw, in order, but for agy's title requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,14 +269,15 @@ struct Consulted {
 }
 
 /// Run one consultation of the real agy in `checkout` under `sandbox`, with `launch` as the
-/// machine file's `[agy.defaults] launch`, against a scripted endpoint that answers the question
-/// with `command` and the command's result with `reply`.
+/// machine file's `[agy.defaults] launch` or its default, against a scripted endpoint that answers
+/// the question with `command` and the command's result with `reply`.
 ///
 /// Everything it writes besides the checkout is under `root`: agy's home, whose settings use the
-/// Gemini API, the wrapper, the machine file and the store.
+/// Gemini API and ask before a write to `target/`, as a user's often do, the wrapper, the machine
+/// file and the store.
 async fn consult(
     root: &Path,
-    launch: &str,
+    launch: Option<&str>,
     sandbox: SandboxMode,
     checkout: &Path,
     command: &str,
@@ -281,17 +289,17 @@ async fn consult(
     std::fs::create_dir_all(&settings).or_fail()?;
     std::fs::write(
         settings.join("settings.json"),
-        r#"{"modelProvider":"gemini"}"#,
+        r#"{"modelProvider":"gemini","permissions":{"ask":["write_file(target/)"]}}"#,
     )
     .or_fail()?;
     // Full access needs the owner's leave, which a machine file of the test's own gives.
-    let machine = root.join(format!("agentmux-{launch}.toml"));
+    let defaults = launch
+        .map(|launch| format!("[agy.defaults]\nlaunch = \"{launch}\"\n\n"))
+        .unwrap_or_default();
+    let machine = root.join("agentmux.toml");
     std::fs::write(
         &machine,
-        format!(
-            "[agy.defaults]\nlaunch = \"{launch}\"\n\n\
-             [agy.limits]\nmax_sandbox = \"danger_full_access\"\n"
-        ),
+        format!("{defaults}[agy.limits]\nmax_sandbox = \"danger_full_access\"\n"),
     )
     .or_fail()?;
     let path = std::env::join_paths(std::iter::once(wrapper_dir(root, &gemini.address)?).chain(
@@ -341,9 +349,9 @@ async fn consult(
     let invocation: Value =
         serde_json::from_str(&std::fs::read_to_string(turn_dir.join("invocation.json")).or_fail()?)
             .or_fail()?;
-    let (_, page) = store.view(&id, 0, usize::MAX)?;
+    let (status, page) = store.view(&id, 0, usize::MAX)?;
     Ok(Consulted {
-        status: store.status(&id)?,
+        status,
         transcript: page.text,
         seen: gemini.seen(),
         mode: invocation
@@ -354,9 +362,10 @@ async fn consult(
     })
 }
 
-/// A full-access consultation over ACP runs a command that writes the working directory and
-/// completes, as issue 173 found it could not: over ACP agy asks the client about every command
-/// it runs outside its sandbox, and agentmux refused them all.
+/// A full-access consultation over ACP, the launch agentmux picks when the machine file names
+/// none, runs a command that writes the working directory and completes, as issue 173 found it
+/// could not: over ACP agy asks the client about every command it runs outside its sandbox, and
+/// agentmux refused them all.
 #[gtest]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs agy installed; CI's agy job runs it"]
@@ -367,7 +376,7 @@ async fn a_full_access_agy_turn_over_acp_runs_its_command() -> Result<()> {
     let command = "mkdir -p target/x && touch target/x/probe && echo PROBE_RAN";
     let consulted = consult(
         root.path(),
-        "acp",
+        None,
         SandboxMode::DangerFullAccess,
         &checkout,
         command,
@@ -386,7 +395,10 @@ async fn a_full_access_agy_turn_over_acp_runs_its_command() -> Result<()> {
         consulted.seen,
         elements_are![
             eq(&Seen::Question),
-            matches_pattern!(Seen::CommandResult(contains_substring("PROBE_RAN")))
+            matches_pattern!(Seen::CommandResult(predicate(|output: &String| printed(
+                output,
+                "PROBE_RAN"
+            ))))
         ]
     );
     assert_that!(checkout.join("target/x/probe").exists(), eq(true));
@@ -442,7 +454,7 @@ async fn every_agy_sandbox_mode_writes_only_where_it_may() -> Result<()> {
             let context = format!("{launch}, {sandbox:?}");
             let consulted = consult(
                 &root.path().join(format!("{launch}-{sandbox:?}")),
-                launch,
+                Some(launch),
                 sandbox,
                 &checkout,
                 &command,
@@ -460,7 +472,9 @@ async fn every_agy_sandbox_mode_writes_only_where_it_may() -> Result<()> {
                 consulted.seen,
                 elements_are![
                     eq(&Seen::Question),
-                    matches_pattern!(Seen::CommandResult(contains_substring("DONE")))
+                    matches_pattern!(Seen::CommandResult(predicate(|output: &String| printed(
+                        output, "DONE"
+                    ))))
                 ],
                 "{context}"
             );
