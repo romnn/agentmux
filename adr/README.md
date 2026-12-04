@@ -164,6 +164,8 @@ A new decision gets a record with the next number.
   as answered, and a wait can return on one.
 - [0040](0040-a-caller-message-after-a-question-is-reported.md): A question a steer or follow-up
   followed is reported as such, and `list` counts only the others.
+- [0063](0063-codex-api-accounts-run-on-a-provider-of-agentmuxs-own.md): A codex API-key account
+  runs on a model provider of agentmux's own, which carries its endpoint and key.
 
 ## Claude integration
 

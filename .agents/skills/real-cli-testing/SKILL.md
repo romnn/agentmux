@@ -58,6 +58,12 @@ job installs a pinned Claude Code from npm. Claude reads a tool call's input fro
 result, so the script finds the result among all the messages. Both tests share the endpoint in
 `tests/scripted/`.
 
+`crates/agentmux-cli/tests/codex_model.rs` runs the pinned codex against a scripted Responses
+endpoint through an `[accounts.codex.mock]`, over the app-server and with `codex exec`; CI's
+`codex` job installs the release `codex-app-server-codegen pin` names. It asks for a model Codex's
+catalogue does not know, which gets Codex's whole tool set: some catalogued models are offered no
+tools.
+
 ## Live tests
 
 Run live tests where the delegates can write their session stores, normally from an unsandboxed

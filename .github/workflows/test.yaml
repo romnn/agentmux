@@ -117,6 +117,38 @@ jobs:
       - name: Scripted-model tests
         run: cargo nextest run -p agentmux-cli --test claude_model --run-ignored only --no-tests fail
 
+  # The pinned codex against a scripted Responses endpoint, through an API-key account of the test's
+  # own (crates/agentmux-cli/tests/codex_model.rs).
+  codex:
+    name: codex (scripted model)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install: false
+          cache: true
+          env: false
+      - run: mise install aqua:nextest-rs/nextest/cargo-nextest
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      # The release the app-server protocol is generated from.
+      - name: Install the pinned codex
+        run: |
+          version="$(cargo run --quiet -p codex-app-server-codegen -- pin)"
+          prefix="$RUNNER_TEMP/codex"
+          npm install --global --prefix "$prefix" "@openai/codex@$version"
+          echo "AGENTMUX_TEST_CODEX=$prefix/bin/codex" >> "$GITHUB_ENV"
+      # Codex's Linux sandbox needs unprivileged user namespaces, which Ubuntu's AppArmor
+      # restricts by default.
+      - name: Allow user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Scripted-model tests
+        run: cargo nextest run -p agentmux-cli --test codex_model --run-ignored only --no-tests fail
+
   publish:
     name: publish (dry-run)
     runs-on: ubuntu-24.04
