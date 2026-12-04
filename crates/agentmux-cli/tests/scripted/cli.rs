@@ -3,14 +3,16 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use googletest::prelude::*;
 use serde_json::Value;
 
 /// How long one command is given; a `wait` is bounded by its own `--timeout` well inside this.
 const COMMAND_WAIT: Duration = Duration::from_secs(60);
+
+/// How long cleanup gives the `cancel` of one consultation.
+const CANCEL_WAIT: Duration = Duration::from_secs(15);
 
 /// What one command printed, and how it exited.
 #[derive(Debug)]
@@ -23,11 +25,11 @@ pub struct Ran {
 /// The `agentmux` binary with an environment of the test's own: its machine file, a state
 /// directory, a home, and the wrappers that stand in for the vendor CLIs first on `PATH`.
 ///
-/// Every consultation a command started is cancelled when this is dropped, so a failed assertion
-/// leaves no delegate running.
+/// Every consultation in the state directory is cancelled when this is dropped, however it was
+/// started, so a failed assertion leaves no delegate running.
 pub struct Agentmux {
     env: BTreeMap<String, String>,
-    started: Mutex<Vec<String>>,
+    state: PathBuf,
 }
 
 impl Agentmux {
@@ -43,6 +45,7 @@ impl Agentmux {
         std::fs::write(&config, machine).or_fail()?;
         let home = root.join("home");
         std::fs::create_dir_all(&home).or_fail()?;
+        let state = root.join("state");
         let path = std::env::join_paths(std::iter::once(wrappers.to_path_buf()).chain(
             std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
         ))
@@ -56,14 +59,11 @@ impl Agentmux {
             ),
             (
                 "AGENTMUX_STATE_DIR".to_owned(),
-                root.join("state").to_string_lossy().into_owned(),
+                state.to_string_lossy().into_owned(),
             ),
         ]);
         env.extend(extra);
-        Ok(Self {
-            env,
-            started: Mutex::new(Vec::new()),
-        })
+        Ok(Self { env, state })
     }
 
     /// Run `agentmux` with `args`, in `cwd`.
@@ -98,41 +98,58 @@ impl Agentmux {
     /// Start a consultation with `args` and return its id.
     pub async fn start(&self, cwd: &Path, args: &[&str]) -> Result<String> {
         let started = self.json(cwd, &[&["start"], args].concat()).await?;
-        let id = started
+        Ok(started
             .get("run_id")
             .and_then(Value::as_str)
             .or_fail()?
-            .to_owned();
-        if let Ok(mut ids) = self.started.lock() {
-            ids.push(id.clone());
-        }
-        Ok(id)
+            .to_owned())
     }
 
     /// The directory holding consultation `id`'s files.
-    pub fn run_dir(&self, id: &str) -> Result<PathBuf> {
-        let state = self.env.get("AGENTMUX_STATE_DIR").or_fail()?;
-        Ok(Path::new(state).join("runs").join(id))
+    pub fn run_dir(&self, id: &str) -> PathBuf {
+        self.state.join("runs").join(id)
+    }
+
+    /// Cancel consultation `id`, giving up after [`CANCEL_WAIT`], and say what went wrong.
+    fn cancel(&self, id: &str) -> std::result::Result<(), String> {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_agentmux"))
+            .args(["cancel", id])
+            .env_clear()
+            .envs(&self.env)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        let deadline = Instant::now() + CANCEL_WAIT;
+        loop {
+            match child.try_wait() {
+                // A settled consultation answers that there is nothing to cancel, which is fine.
+                Ok(Some(_)) => return Ok(()),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("cancel did not finish in {CANCEL_WAIT:?}"));
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
     }
 }
 
 impl Drop for Agentmux {
     fn drop(&mut self) {
-        let ids = self
-            .started
-            .lock()
-            .map(|ids| ids.clone())
-            .unwrap_or_default();
-        for id in ids {
-            // A settled consultation answers that there is nothing to cancel, which is fine.
-            let _ = std::process::Command::new(env!("CARGO_BIN_EXE_agentmux"))
-                .args(["cancel", &id])
-                .env_clear()
-                .envs(&self.env)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
+        let Ok(runs) = std::fs::read_dir(self.state.join("runs")) else {
+            return;
+        };
+        for run in runs.flatten() {
+            let id = run.file_name().to_string_lossy().into_owned();
+            if let Err(error) = self.cancel(&id) {
+                eprintln!("could not cancel {id} in {}: {error}", self.state.display());
+            }
         }
     }
 }
