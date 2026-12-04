@@ -18,8 +18,9 @@ pinned release) and 0.174.0 against a scripted endpoint:
   app-server and with `codex exec` alike, and skipped the WebSocket transport the built-in provider
   tries first.
 
-The app-server can log in with a key over its protocol (`account/login/start`), but that login is
-kept in the codex home, which for an inheriting delegate is the user's own.
+The app-server can log in with a key over its protocol (`account/login/start`), and keep that login
+out of the codex home with `cli_auth_credentials_store = "ephemeral"`, but that is a second path
+beside `codex exec`'s, with a login exchange of its own.
 
 ## Decision
 
@@ -29,14 +30,21 @@ on every launch** (`vendor::codex::provider_args`): `model_providers.agentmux` w
 `env_key = "OPENAI_API_KEY"` when it has a key, which agentmux sets from the account as before;
 `model_provider = "agentmux"` selects it.
 A consultation on the CLI's own login defines none.
-Nothing is written to the codex home.
+No login is written to the codex home; Codex saves the provider's id with each thread.
 
 ## Consequences
 
 - A codex API-key account reaches its endpoint with its key, over the app-server and with
   `codex exec`.
+- A key in the launch environment is what the delegate spends, even beside a stored `chatgpt`
+  login, so `quota` reports such an account as having no subscription window.
+- A thread started on the built-in provider before this change keeps it: `codex exec` refuses to
+  resume it on `agentmux`, and the app-server resumes it on the built-in provider.
+  `continue_fresh` starts it anew.
+- The endpoint is now an argument, so it is in the turn's recorded arguments and its app-server
+  plan; a URL that carries a secret in its path is kept there.
 - A table `model_providers.agentmux` in an inheriting user's own configuration is merged with
-  agentmux's, as Codex merges its configuration layers.
+  agentmux's, as Codex merges its configuration layers, its `http_headers` included.
 - `a_codex_api_account_runs_on_a_provider_of_its_own` (`crates/agentmux/tests/permissions.rs`) pins
   the overrides, and `a_codex_turn_on_an_api_account_runs_its_command`
   (`crates/agentmux-cli/tests/codex_model.rs`) runs the pinned codex against a scripted endpoint

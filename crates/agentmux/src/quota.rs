@@ -185,7 +185,7 @@ impl ProbeTarget {
             crate::delegate::resolve_identity(vendor, &account, config, host_env, None, None)?.env;
         Ok(match vendor {
             Vendor::Claude => claude::quota::probe_target(&env),
-            Vendor::Codex => codex::quota::probe_target(&env, host_env),
+            Vendor::Codex => codex::quota::probe_target(&env),
             // agy reads no key or endpoint an account could set, and its gateway variables are
             // withheld from a subscription identity, so its one login is all there is to read;
             // agy probes the machine login; pi and opencode report no usage window.

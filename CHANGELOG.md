@@ -4,7 +4,8 @@
 
 - **A codex account's `base_url` and API key reach codex again,** over the app-server and with
   `codex exec`: codex no longer reads `OPENAI_BASE_URL` or `OPENAI_API_KEY`, so agentmux now
-  defines a model provider for the account with `--config`.
+  defines a model provider for the account with `--config`, and `quota` reports an account with a
+  key as having no subscription window even beside a stored ChatGPT login.
 
 ## v0.7.0
 

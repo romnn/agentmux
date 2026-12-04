@@ -468,12 +468,9 @@ fn temp_exclusion_args(temp: CodexTempRoots) -> Vec<String> {
 /// The overrides that run a turn on the model provider its account names: its endpoint and the
 /// key agentmux sets for it in `env` ([`CREDENTIAL_VARS`]), or none for an account with neither.
 ///
-/// Codex ignores both variables for its built-in provider: measured with codex-cli 0.171.0 and
-/// 0.174.0, a turn with `OPENAI_BASE_URL` and `OPENAI_API_KEY` set went to `api.openai.com`
-/// without a key, and its app-server reads no key from the environment at all.
-/// A provider of agentmux's own, defined with `--config`, reads its endpoint from the definition
-/// and its key from the variable its `env_key` names, on either launch, and persists nothing: no
-/// login is written to the codex home.
+/// Codex's built-in provider reads neither variable, so the endpoint goes in a provider of
+/// agentmux's own, defined with `--config`, and the key is read from the variable its `env_key`
+/// names, on either launch; see ADR 0063.
 fn provider_args(env: &BTreeMap<String, String>) -> Vec<String> {
     let base_url = env.get(CREDENTIAL_VARS.base_url);
     let keyed = env.contains_key(CREDENTIAL_VARS.api_key);
