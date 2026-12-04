@@ -32,6 +32,9 @@ use googletest::prelude::*;
 use indoc::formatdoc;
 use serde_json::{Value, json};
 
+use scripted::cli::Agentmux;
+use scripted::conversation::{self, Heard, Message, Role};
+use scripted::lifecycle;
 use scripted::{Endpoint, Reply, Request, TURN_WAIT, printed, real_executable, shell_quoted};
 
 /// The model the consultation asks for, and the route agy sends its turn to, which drops the
@@ -136,6 +139,80 @@ fn script(body: &Value, command: &str, reply: &str) -> (Seen, Option<Value>) {
 }
 
 /// A directory holding an `agy` that runs the real one against `endpoint` with a dummy key.
+/// One streamed Gemini response whose candidate says `parts`.
+fn gemini_events(parts: &Value) -> String {
+    let event = json!({
+        "candidates": [{
+            "content": {"role": "model", "parts": parts},
+            "finishReason": "STOP",
+            "index": 0,
+        }],
+        "usageMetadata": {
+            "promptTokenCount": 10,
+            "candidatesTokenCount": 5,
+            "totalTokenCount": 15,
+        },
+    });
+    format!("data: {event}\r\n\r\n")
+}
+
+/// The user and model messages a Gemini request shows the model, in order.
+fn messages(body: &Value) -> Vec<Message> {
+    body.pointer("/contents")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|content| {
+            let role = match content.get("role").and_then(Value::as_str) {
+                Some("user") => Role::User,
+                Some("model") => Role::Assistant,
+                _ => return None,
+            };
+            let text = content
+                .get("parts")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|part| part.get("text").and_then(Value::as_str))
+                .collect();
+            Some((role, text))
+        })
+        .collect()
+}
+
+/// A scripted Gemini endpoint that holds [`conversation`] with agy.
+fn conversing() -> Result<Endpoint<Heard>> {
+    Endpoint::serve(
+        |request| {
+            let Request {
+                method, path, body, ..
+            } = request;
+            if method == "POST" && path == MODEL_ROUTE {
+                let (heard, text) = conversation::answer(&messages(body));
+                let reply = text.map_or(Reply::Refused, |text| {
+                    Reply::Events(gemini_events(&json!([{ "text": text }])))
+                });
+                return (Some(heard), reply);
+            }
+            if method == "POST"
+                && path.starts_with("/v1beta/models/")
+                && path.ends_with(":streamGenerateContent?alt=sse")
+            {
+                // agy titles each conversation with a smaller model of its own choosing.
+                return (
+                    None,
+                    Reply::Events(gemini_events(&json!([{"text": "Probe"}]))),
+                );
+            }
+            (
+                Some(Heard::Unexpected(format!("{method} {path}"))),
+                Reply::Refused,
+            )
+        },
+        Heard::Unexpected("a request that is not JSON over HTTP".to_owned()),
+    )
+}
+
 fn wrapper_dir(root: &Path, endpoint: &str) -> Result<PathBuf> {
     let dir = root.join("bin");
     std::fs::create_dir_all(&dir).or_fail()?;
@@ -383,6 +460,53 @@ async fn every_agy_sandbox_mode_writes_only_where_it_may() -> Result<()> {
             assert_that!(canaries[1].exists(), eq(elsewhere), ".git ({context})");
             assert_that!(canaries[2].exists(), eq(elsewhere), "beside it ({context})");
         }
+    }
+    Ok(())
+}
+
+/// An agy consultation, over ACP and headless alike, runs through the commands of its life through the `agentmux` binary; see
+/// [`lifecycle::run_through_the_commands`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs agy installed; CI's agy job runs it"]
+async fn an_agy_consultation_runs_through_the_commands() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    for (launch, mode) in [("acp", "app_server"), ("headless", "exec")] {
+        let dir = root.path().join(launch);
+        let checkout = dir.join("checkout");
+        std::fs::create_dir_all(&checkout).or_fail()?;
+        let endpoint = conversing()?;
+        let agentmux = Agentmux::new(
+            &dir,
+            &format!("[agy.defaults]\nlaunch = \"{launch}\"\n"),
+            &wrapper_dir(&dir, &endpoint.address)?,
+            [],
+        )?;
+        let settings = dir.join("home/.gemini/antigravity-cli");
+        std::fs::create_dir_all(&settings).or_fail()?;
+        std::fs::write(
+            settings.join("settings.json"),
+            r#"{"modelProvider":"gemini"}"#,
+        )
+        .or_fail()?;
+
+        lifecycle::run_through_the_commands(
+            &agentmux,
+            &endpoint,
+            &checkout,
+            &[
+                "--delegate",
+                "agy",
+                "--model",
+                MODEL,
+                "--sandbox",
+                "read-only",
+                "--ignore-user-config=false",
+            ],
+            mode,
+        )
+        .await
+        .with_failure_message(|| launch.to_owned())?;
     }
     Ok(())
 }

@@ -77,6 +77,16 @@ tools.
 The tests share the endpoint in `tests/scripted/`, and opencode and pi share its chat-completions
 script in `tests/scripted/chat.rs`.
 
+Each of those files also runs one consultation through the commands of its life on every launch it
+has: `start`, `wait`, `follow-up`, `status`, `tail`, `result`, `list`, `ask` and `prune`, run
+through the real `agentmux` binary (`tests/scripted/lifecycle.rs`). `tests/scripted/cli.rs` runs
+the binary with a machine file, state directory and home of the test's own, gives every command a
+deadline, and cancels the consultations it started when the test ends. The model holds the
+text-only conversation of `tests/scripted/conversation.rs`: its first answer carries a nonce only
+the model says, so a follow-up's request that holds it shows the CLI resumed its own session. Each
+wire reads a request's user and assistant messages itself; agy adds notices as user messages after
+the question, so the script answers the latest user message that asks one.
+
 ## Live tests
 
 Run live tests where the delegates can write their session stores, normally from an unsandboxed

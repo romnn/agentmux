@@ -47,6 +47,8 @@ googletest.workspace = true
 # What the tests' fake codex left running, read the way the driver itself reads it.
 sysinfo.workspace = true
 tempfile.workspace = true
+# The scripted-model tests run the built `agentmux` with a deadline.
+tokio = { workspace = true, features = ["process"] }
 
 # Only the musl builds swap the allocator; see the workspace manifest.
 [target.'cfg(target_env = "musl")'.dependencies]

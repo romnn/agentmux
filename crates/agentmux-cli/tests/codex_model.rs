@@ -36,6 +36,9 @@ use googletest::prelude::*;
 use indoc::formatdoc;
 use serde_json::{Value, json};
 
+use scripted::cli::Agentmux;
+use scripted::conversation::{self, Heard, Message, Role};
+use scripted::lifecycle;
 use scripted::{Endpoint, Reply, Request, TURN_WAIT, printed, real_executable, shell_quoted};
 
 /// The route Codex sends every model request to, below the account's `base_url`.
@@ -166,6 +169,75 @@ fn script(body: &Value, command: &str, reply: &str) -> (Seen, Option<Value>) {
     (Seen::Unexpected(input.to_string()), None)
 }
 
+/// Whether `request` offers the command tool, as every turn request does and Codex's side requests
+/// do not.
+fn offers_command(request: &Request) -> bool {
+    request
+        .body
+        .pointer("/tools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|tool| tool.get("name").and_then(Value::as_str) == Some("exec_command"))
+}
+
+/// The user and assistant messages a Responses request shows the model, in order.
+fn messages(body: &Value) -> Vec<Message> {
+    body.pointer("/input")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some("message"))
+        .filter_map(|item| {
+            let role = match item.get("role").and_then(Value::as_str) {
+                Some("user") => Role::User,
+                Some("assistant") => Role::Assistant,
+                _ => return None,
+            };
+            let text = item
+                .get("content")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|part| part.get("text").and_then(Value::as_str))
+                .collect();
+            Some((role, text))
+        })
+        .collect()
+}
+
+/// A scripted Responses endpoint that holds [`conversation`] with Codex.
+fn conversing() -> Result<Endpoint<Heard>> {
+    Endpoint::serve(
+        |request| {
+            let Request { method, path, .. } = request;
+            if method != "POST" || path != RESPONSES_ROUTE {
+                return (
+                    Some(Heard::Unexpected(format!("{method} {path}"))),
+                    Reply::Refused,
+                );
+            }
+            if request.header("authorization") != Some(&format!("Bearer {KEY}")) {
+                return (
+                    Some(Heard::Unexpected(
+                        "a request without the account's key".to_owned(),
+                    )),
+                    Reply::Refused,
+                );
+            }
+            if !offers_command(request) {
+                return (None, Reply::Events(response_events(&message("Probe"))));
+            }
+            let (heard, text) = conversation::answer(&messages(&request.body));
+            let reply = text.map_or(Reply::Refused, |text| {
+                Reply::Events(response_events(&message(text)))
+            });
+            (Some(heard), reply)
+        },
+        Heard::Unexpected("a request that is not JSON over HTTP".to_owned()),
+    )
+}
+
 /// A directory holding a `codex` that runs the real one.
 fn wrapper_dir(root: &Path) -> Result<PathBuf> {
     let dir = root.join("bin");
@@ -294,6 +366,56 @@ async fn a_codex_turn_on_an_api_account_runs_its_command() -> Result<()> {
             "{mode}"
         );
         assert_that!(page.text, contains_substring("PROBE_FINISHED"), "{mode}");
+    }
+    Ok(())
+}
+
+/// A Codex consultation, over the app-server and with `codex exec` alike, runs through the commands of its life through the `agentmux` binary; see
+/// [`lifecycle::run_through_the_commands`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Codex installed; CI's codex job runs it"]
+async fn a_codex_consultation_runs_through_the_commands() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    for (settings, mode) in [
+        ("--ignore-user-config=false", "app_server"),
+        ("--ignore-user-config", "exec"),
+    ] {
+        let dir = root.path().join(mode);
+        let checkout = dir.join("checkout");
+        std::fs::create_dir_all(&checkout).or_fail()?;
+        let endpoint = conversing()?;
+        let agentmux = Agentmux::new(
+            &dir,
+            &formatdoc! {r#"
+                [accounts.codex.mock]
+                base_url = "{address}/v1"
+                api_key_env = "MOCK_OPENAI_KEY"
+                billing = "api"
+            "#, address = endpoint.address},
+            &wrapper_dir(&dir)?,
+            [("MOCK_OPENAI_KEY".to_owned(), KEY.to_owned())],
+        )?;
+
+        lifecycle::run_through_the_commands(
+            &agentmux,
+            &endpoint,
+            &checkout,
+            &[
+                "--delegate",
+                "codex",
+                "--model",
+                "scripted-model",
+                "--account",
+                "mock",
+                "--sandbox",
+                "read-only",
+                settings,
+            ],
+            mode,
+        )
+        .await
+        .with_failure_message(|| mode.to_owned())?;
     }
     Ok(())
 }

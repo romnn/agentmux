@@ -34,6 +34,9 @@ use googletest::prelude::*;
 use indoc::formatdoc;
 use serde_json::{Value, json};
 
+use scripted::cli::Agentmux;
+use scripted::conversation::{self, Heard, Message, Role};
+use scripted::lifecycle;
 use scripted::{Endpoint, Reply, Request, TURN_WAIT, printed, real_executable, shell_quoted};
 
 /// The route Claude sends every model request to.
@@ -182,6 +185,78 @@ fn script(body: &Value, command: &str, reply: &str) -> (Seen, Option<Value>, &'s
     (Seen::Unexpected(messages.to_string()), None, "end_turn")
 }
 
+/// The user and assistant messages an Anthropic request shows the model, in order.
+fn messages(body: &Value) -> Vec<Message> {
+    body.pointer("/messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|message| {
+            let role = match message.get("role").and_then(Value::as_str) {
+                Some("user") => Role::User,
+                Some("assistant") => Role::Assistant,
+                _ => return None,
+            };
+            // Content is a string, or a list of blocks, whose text blocks are read.
+            let text = match message.get("content") {
+                Some(Value::String(text)) => text.clone(),
+                Some(Value::Array(blocks)) => blocks
+                    .iter()
+                    .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+                    .filter_map(|block| block.get("text").and_then(Value::as_str))
+                    .collect(),
+                _ => String::new(),
+            };
+            Some((role, text))
+        })
+        .collect()
+}
+
+/// A scripted Anthropic endpoint that holds [`conversation`] with Claude.
+fn conversing() -> Result<Endpoint<Heard>> {
+    Endpoint::serve(
+        |request| {
+            let Request {
+                method, path, body, ..
+            } = request;
+            if method != "POST" || path != MESSAGES_ROUTE {
+                return (
+                    Some(Heard::Unexpected(format!("{method} {path}"))),
+                    Reply::Refused,
+                );
+            }
+            let offers_bash = body
+                .pointer("/tools")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .any(|tool| tool.get("name").and_then(Value::as_str) == Some("Bash"));
+            if !offers_bash {
+                // Claude asks a model of its own choosing for side answers, such as a title.
+                let text = json!({"type": "text", "text": "Probe"});
+                return (None, Reply::Events(message_events(&text, "end_turn")));
+            }
+            if request.header("x-api-key") != Some(KEY) {
+                return (
+                    Some(Heard::Unexpected(
+                        "a request without the account's key".to_owned(),
+                    )),
+                    Reply::Refused,
+                );
+            }
+            let (heard, text) = conversation::answer(&messages(body));
+            let reply = text.map_or(Reply::Refused, |text| {
+                Reply::Events(message_events(
+                    &json!({"type": "text", "text": text}),
+                    "end_turn",
+                ))
+            });
+            (Some(heard), reply)
+        },
+        Heard::Unexpected("a request that is not JSON over HTTP".to_owned()),
+    )
+}
+
 /// A directory holding a `claude` that runs the real one without its updater or its traffic
 /// besides the model's.
 fn wrapper_dir(root: &Path) -> Result<PathBuf> {
@@ -307,4 +382,43 @@ async fn a_claude_turn_on_an_api_account_runs_its_command() -> Result<()> {
     assert_that!(status.outcome, matches_pattern!(Outcome::Completed { .. }));
     assert_that!(page.text, contains_substring("PROBE_FINISHED"));
     Ok(())
+}
+
+/// A Claude consultation on an API-key account runs through the commands of its life through the `agentmux` binary; see
+/// [`lifecycle::run_through_the_commands`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Claude Code installed; CI's claude job runs it"]
+async fn a_claude_consultation_runs_through_the_commands() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let checkout = root.path().join("checkout");
+    std::fs::create_dir_all(&checkout).or_fail()?;
+    let endpoint = conversing()?;
+    let agentmux = Agentmux::new(
+        root.path(),
+        &formatdoc! {r#"
+            [accounts.claude.mock]
+            base_url = "{address}"
+            api_key_env = "MOCK_ANTHROPIC_KEY"
+            billing = "api"
+        "#, address = endpoint.address},
+        &wrapper_dir(root.path())?,
+        [("MOCK_ANTHROPIC_KEY".to_owned(), KEY.to_owned())],
+    )?;
+    lifecycle::run_through_the_commands(
+        &agentmux,
+        &endpoint,
+        &checkout,
+        &[
+            "--delegate",
+            "claude",
+            "--model",
+            "haiku",
+            "--account",
+            "mock",
+            "--ignore-user-config",
+        ],
+        "claude_stream_input",
+    )
+    .await
 }

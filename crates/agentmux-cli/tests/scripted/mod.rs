@@ -7,6 +7,9 @@
 )]
 
 pub mod chat;
+pub mod cli;
+pub mod conversation;
+pub mod lifecycle;
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
