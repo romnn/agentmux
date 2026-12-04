@@ -1,0 +1,25 @@
+[package]
+name = "agentmux-chat"
+license-file.workspace = true
+readme.workspace = true
+publish = false
+
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+agentmux = { path = "../agentmux" }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache", "unstable-rendered-line-info"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+tui-textarea = { package = "tui-textarea-2", version = "0.13.2" }
+
+[dev-dependencies]
+googletest.workspace = true
+tempfile.workspace = true

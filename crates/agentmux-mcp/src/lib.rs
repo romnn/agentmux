@@ -1,4 +1,4 @@
-//! The MCP surface: twelve tools over one run store, spoken over stdio.
+//! MCP tools over one run store, spoken over stdio.
 //!
 //! Changes when the tool API changes.
 //!

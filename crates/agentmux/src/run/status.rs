@@ -16,6 +16,18 @@ use crate::transcript::{
 use super::id::RunId;
 use super::label::RunLabel;
 
+/// One reading of a consultation for clients that render their own transcript.
+#[derive(Debug, Clone, Serialize)]
+pub struct ConsultationSnapshot {
+    /// State and available actions.
+    pub status: RunStatus,
+    /// Vendor-neutral turns and messages in transcript order.
+    pub transcript: crate::transcript::Transcript,
+    /// The newest reply still streaming, which has not joined the published transcript.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub streaming_reply: Option<String>,
+}
+
 /// A consultation as a caller sees it.
 ///
 /// Serialises as the machine-readable form both front ends print, so a field added here reaches
@@ -159,6 +171,11 @@ pub struct RunStatus {
     /// Whether `steer` can reach the newest turn: it is running and takes input now, as a Codex
     /// turn over `codex app-server` does, and a Claude turn until it has reported its result.
     pub steerable: bool,
+    /// Whether this turn offers steering that cannot open another native prompt.
+    pub strictly_steerable: bool,
+    /// Follow-ups waiting to start separate turns.
+    #[serde(skip_serializing_if = "super::FollowUpQueue::is_empty")]
+    pub follow_up_queue: super::FollowUpQueue,
     /// The pricing the newest turn was launched on, or `None` for a turn recorded before agentmux
     /// kept it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -466,7 +483,7 @@ pub fn describe_delegate(delegate: &Delegate, rewritten_from: Option<&ModelId>) 
     }
 }
 
-pub(super) fn first_line(text: &str, max: usize) -> String {
+pub(crate) fn first_line(text: &str, max: usize) -> String {
     let line = text
         .lines()
         .find(|l| !l.trim().is_empty())

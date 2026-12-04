@@ -340,6 +340,87 @@ fn a_turn_settles_with_nothing_asking() -> Result<()> {
     Ok(())
 }
 
+#[gtest]
+fn queued_follow_ups_drain_in_order_after_the_submitting_commands_exit() -> Result<()> {
+    let machine = machine(&FakeRun {
+        stdout: fixtures::CLAUDE_HAPPY,
+        stderr: "",
+        exit_code: 0,
+    })?;
+    let run_id = machine.start()?;
+    let queued = |question| -> Result<serde_json::Value> {
+        let reply =
+            run_in_background(machine.agentmux(&["queue-follow-up", "--json", &run_id, question]))?
+                .finish(COMMAND_LIMIT)?;
+        verify_that!(reply.stderr, eq(""))?;
+        verify_that!(reply.status.success(), eq(true))?;
+        serde_json::from_str(&reply.stdout).or_fail()
+    };
+    let first = queued("First queued question")?;
+    let withdrawn = queued("Withdraw this question")?;
+    let last = queued("Last queued question")?;
+    let id = withdrawn
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .or_fail()?;
+    let removed = run_in_background(machine.agentmux(&["withdraw-follow-up", &run_id, id]))?
+        .finish(COMMAND_LIMIT)?;
+    assert_that!(removed.status.success(), eq(true));
+    let run_dir = machine.run_dir(&run_id);
+    let second = run_dir.join("turns/0002");
+    let third = run_dir.join("turns/0003");
+    assert_that!(second.exists(), eq(false));
+    machine.release()?;
+    assert_that!(
+        until_exists(&third.join("settled.json"), Duration::from_secs(12)),
+        eq(true)
+    );
+    let queue_id = |dir: &Path| -> Result<serde_json::Value> {
+        serde_json::from_slice(&std::fs::read(dir.join("queued-follow-up.json")).or_fail()?)
+            .or_fail()
+    };
+    assert_that!(queue_id(&second)?, eq(first.get("id").or_fail()?));
+    assert_that!(queue_id(&third)?, eq(last.get("id").or_fail()?));
+    let transcript = std::fs::read_to_string(run_dir.join("transcript.md")).or_fail()?;
+    assert_that!(
+        transcript,
+        not(contains_substring("Withdraw this question"))
+    );
+    assert_that!(run_dir.join("turns/0004").exists(), eq(false));
+    Ok(())
+}
+
+#[gtest]
+fn cancellation_keeps_pending_follow_ups_held() -> Result<()> {
+    let machine = machine(&FakeRun {
+        stdout: "",
+        stderr: "",
+        exit_code: 0,
+    })?;
+    let run_id = machine.start()?;
+    let queued =
+        run_in_background(machine.agentmux(&["queue-follow-up", &run_id, "Run this later"]))?
+            .finish(COMMAND_LIMIT)?;
+    assert_that!(queued.status.success(), eq(true));
+    let cancelled = run_in_background(machine.agentmux(&["cancel", &run_id, "--json"]))?
+        .finish(COMMAND_LIMIT)?;
+    assert_that!(cancelled.status.success(), eq(true));
+    let status: serde_json::Value = serde_json::from_str(&cancelled.stdout).or_fail()?;
+    assert_that!(
+        status.pointer("/follow_up_queue/held"),
+        some(eq(&serde_json::json!("the consultation was cancelled")))
+    );
+    assert_that!(
+        status.pointer("/follow_up_queue/pending/0/question"),
+        some(eq(&serde_json::json!("Run this later")))
+    );
+    assert_that!(
+        machine.run_dir(&run_id).join("turns/0002").exists(),
+        eq(false)
+    );
+    Ok(())
+}
+
 /// A caller capturing a wrapper that itself captures `agentmux start` sees the end of the
 /// wrapper's output once the wrapper exits, while the turn it started still runs.
 ///
@@ -991,6 +1072,36 @@ fn an_overloaded_turn_is_resumed_automatically() -> Result<()> {
         again.pointer("/settled/0/auto_resume/turn"),
         some(eq(&serde_json::json!(2)))
     );
+    Ok(())
+}
+
+#[gtest]
+fn recovery_finishes_before_the_next_queued_follow_up() -> Result<()> {
+    let machine = overloaded_codex_machine()?;
+    let run_id = start_codex(&machine, "3s")?;
+    let queued = run_in_background(machine.agentmux(&[
+        "--codex-launch",
+        "exec",
+        "queue-follow-up",
+        &run_id,
+        "Then review expiry.",
+    ]))?
+    .finish(COMMAND_LIMIT)?;
+    assert_that!(queued.status.success(), eq(true), "{}", queued.stderr);
+    let run_dir = machine.run_dir(&run_id);
+    assert_that!(
+        until_exists(
+            &run_dir.join("turns/0003/settled.json"),
+            Duration::from_secs(16)
+        ),
+        eq(true)
+    );
+    assert_that!(
+        turn_record(&machine, &run_id, "0002", "invocation.json")?.get("auto_resume"),
+        some(anything())
+    );
+    let question = std::fs::read_to_string(run_dir.join("turns/0003/question.md")).or_fail()?;
+    assert_that!(question.trim(), eq("Then review expiry."));
     Ok(())
 }
 

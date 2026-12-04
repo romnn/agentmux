@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::delegate::{Delegate, Isolation, Permissions};
+use crate::delegate::{Delegate, Isolation, Permissions, Vendor};
 use crate::driver::mailbox::{Mailbox, QuestionReply, SteerId, SteerReply, SteerRequest};
 use crate::launch::{Launched, Liveness};
 use crate::stream::TurnInput;
@@ -13,7 +13,7 @@ use super::id::RunId;
 use super::layout::TurnDir;
 use super::records::LaunchMode;
 use super::status::RunStatus;
-use super::{NewestTurn, RunStore};
+use super::{NewestTurn, RunStore, TurnRef};
 
 impl RunStore {
     /// How long a steered message may wait for the turn's driver to pick it up.
@@ -47,13 +47,32 @@ impl RunStore {
     /// delegate CLI refused the message, the turn ended before the message was picked up, or the
     /// CLI did not confirm it in time.
     pub async fn steer(&self, run_id: &RunId, message: &str) -> Result<RunStatus, RunError> {
+        self.steer_message(run_id, None, message).await
+    }
+
+    /// Steer the named turn only, requiring a transport that cannot open another native prompt.
+    ///
+    /// # Errors
+    ///
+    /// Returns the delivery errors of [`RunStore::steer`], and refuses a superseded turn or
+    /// a transport that can take the message as a new prompt.
+    pub async fn steer_turn(&self, turn: &TurnRef, message: &str) -> Result<RunStatus, RunError> {
+        self.steer_message(turn.run_id(), Some(turn), message).await
+    }
+
+    async fn steer_message(
+        &self,
+        run_id: &RunId,
+        target: Option<&TurnRef>,
+        message: &str,
+    ) -> Result<RunStatus, RunError> {
         if message.trim().is_empty() {
             return Err(SteerError::Empty.into());
         }
         let request = SteerRequest::Message {
             text: message.to_owned(),
         };
-        self.send_steer(run_id, &request).await
+        self.send_steer(run_id, target, &request).await
     }
 
     /// Answer or decline a question that is waiting for a native reply in the current turn.
@@ -67,13 +86,14 @@ impl RunStore {
         run_id: &RunId,
         reply: QuestionReply,
     ) -> Result<RunStatus, RunError> {
-        self.send_steer(run_id, &SteerRequest::Answer { reply })
+        self.send_steer(run_id, None, &SteerRequest::Answer { reply })
             .await
     }
 
     async fn send_steer(
         &self,
         run_id: &RunId,
+        target: Option<&TurnRef>,
         request: &SteerRequest,
     ) -> Result<RunStatus, RunError> {
         let SubmittedSteer {
@@ -82,7 +102,7 @@ impl RunStore {
             server,
             turn_index,
             launch_mode,
-        } = self.submit_steer(run_id, request)?;
+        } = self.submit_steer(run_id, target, request)?;
         let claude = launch_mode == LaunchMode::ClaudeStreamInput;
         let claude_echo = claude && matches!(request, SteerRequest::Message { .. });
         let server_name = if claude { "supervisor" } else { "driver" };
@@ -218,6 +238,7 @@ impl RunStore {
     fn submit_steer(
         &self,
         run_id: &RunId,
+        target: Option<&TurnRef>,
         request: &SteerRequest,
     ) -> Result<SubmittedSteer, RunError> {
         let meta = self.meta(run_id)?;
@@ -229,6 +250,19 @@ impl RunStore {
         let Some(files) = self.turn_files(run_id)?.into_iter().last() else {
             return Err(not_running(NotRunningReason::NotLaunched).into());
         };
+        if let Some(target) = target {
+            if target.turn_index() != files.index {
+                return Err(SteerError::Superseded {
+                    run_id: run_id.clone(),
+                    turn: target.turn_number(),
+                }
+                .into());
+            }
+            let vendor = meta.delegate.vendor();
+            if !strict_steer(vendor) {
+                return Err(SteerError::StrictUnsupported { vendor }.into());
+            }
+        }
         let folded = run.fold_turn(&meta, &files)?;
         let mut newest = NewestTurn::of(&files, &folded);
         if let SteerRequest::Answer { reply } = request {
@@ -338,6 +372,13 @@ impl RunStore {
     /// Whether a recorded process is positively alive, rather than gone or unknown.
     fn is_alive(&self, launched: Option<Launched>) -> bool {
         launched.is_some_and(|launched| self.launcher.liveness(launched) == Liveness::Alive)
+    }
+}
+
+pub(super) fn strict_steer(vendor: Vendor) -> bool {
+    match vendor {
+        Vendor::Codex | Vendor::Pi | Vendor::Opencode => true,
+        Vendor::Claude | Vendor::Agy => false,
     }
 }
 

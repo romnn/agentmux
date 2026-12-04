@@ -7,19 +7,22 @@
 //! ```text
 //! runs/<run_id>.lock           held while the run is folded, its render published and its turns
 //!                              settled, a turn is claimed or its delegate started, a steer is
-//!                              submitted, a cancellation is marked or recorded, or the run is
-//!                              removed
+//!                              submitted, the follow-up queue changes, a cancellation is marked
+//!                              or recorded, or the run is removed
 //! runs/<run_id>/
 //!   meta.json                  delegate, cwd, retention, created_at, and the consultation this
 //!                              one continues
 //!   continued-by.json          the consultation that continued this one in a fresh session
 //!   transcript.md              the rendered transcript, a cache of the fold below
+//!   follow-ups.json            pending questions, their dispatch claim, and the worker identity
+//!   follow-up-worker.json      what the queue worker runs, with no environment in it
 //!   turns/0001/                one directory per turn, numbered from 1 as the transcript's
 //!                              headings number turns
 //!     question.md              what was asked; also the child's stdin, or the first line its
 //!                              supervisor writes there
 //!     invocation.json          what was run, and the label the turn was given, written before the
 //!                              spawn
+//!     queued-follow-up.json    the queue entry that submitted this turn, when queued
 //!     events.jsonl             the delegate's raw event stream, exactly as emitted
 //!     stderr.log               the delegate's stderr
 //!     last-message.md          Codex's closing message, written by the CLI itself
@@ -92,6 +95,7 @@ mod claude_input;
 mod continue_fresh;
 mod error;
 mod executable;
+mod follow_up_queue;
 mod id;
 mod label;
 pub(crate) mod layout;
@@ -121,16 +125,21 @@ use crate::stream::TurnInput;
 use crate::transcript::{Outcome, Transcript};
 
 use executable::Executable;
-use layout::create_private_dir;
+use layout::{TurnDir, create_private_dir};
 use records::{
     ContinuedBy, ExitRecord, LaunchRecord, SettledRecord, SupervisorRecord, TurnFiles,
     read_if_present, read_json, tail_of_file,
 };
-use status::{STATUS_STDERR_TAIL, elapsed_since, first_line, last_page_of, page_of};
+pub(crate) use status::first_line;
+use status::{STATUS_STDERR_TAIL, elapsed_since, last_page_of, page_of};
 
 pub use auto_resume::{AutoResume, AutoResumePolicy, CONTINUE as AUTO_RESUME_QUESTION};
 pub use continue_fresh::CONTENT_FLAGGED_STREAK;
 pub use error::{NotResumable, NotRunningReason, RunError, SteerError, UnsteerableReason};
+pub use follow_up_queue::{
+    FOLLOW_UP_WORKER_SUBCOMMAND, FollowUpQueue, FollowUpQueueError, QueuedFollowUp,
+    drive_follow_up_queue,
+};
 pub use id::{RunId, RunIdError};
 pub use label::{RunLabel, RunLabelError};
 pub use quota::QuotaReport;
@@ -139,8 +148,8 @@ pub use retention::Retention;
 pub(crate) use spawn::plain;
 pub use spawn::{StartRequest, TURN_END_NOTICE};
 pub use status::{
-    HookReopening, InvalidSince, ListFilter, RunStatus, RunSummary, TranscriptPage,
-    TurnLeftRunning, TurnQuestion, describe_delegate, parse_since,
+    ConsultationSnapshot, HookReopening, InvalidSince, ListFilter, RunStatus, RunSummary,
+    TranscriptPage, TurnLeftRunning, TurnQuestion, describe_delegate, parse_since,
 };
 pub use supervise::{SUBCOMMAND as SUPERVISE_SUBCOMMAND, supervise};
 pub use wait::{Asked, SettledOrAsked, TurnRef, WaitFor, Waited};
@@ -167,6 +176,11 @@ pub struct RunStore {
     /// How a supervised turn that fails because the model was overloaded or the usage window was
     /// exhausted is resumed, or `None` when it is left failed.
     auto_resume: Option<AutoResumePolicy>,
+}
+
+struct Snapshot {
+    consultation: ConsultationSnapshot,
+    rendered: String,
 }
 
 impl std::fmt::Debug for RunStore {
@@ -448,8 +462,20 @@ impl RunStore {
     ///
     /// Returns [`RunError::NotFound`] when there is no such consultation.
     pub fn status(&self, run_id: &RunId) -> Result<RunStatus, RunError> {
-        let (status, _) = self.snapshot(run_id)?;
-        Ok(status)
+        Ok(self.snapshot(run_id)?.consultation.status)
+    }
+
+    /// Read a consultation as typed turns and messages, including its current status.
+    ///
+    /// Use the snapshot to render a consultation started with [`RunStore::start`].
+    /// For input, use [`RunStore::steer_turn`] with a target from [`RunStore::pin_turn`], or
+    /// [`RunStore::queue_follow_up`] to start a separate turn when the session is ready.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`RunStore::status`].
+    pub fn consultation(&self, run_id: &RunId) -> Result<ConsultationSnapshot, RunError> {
+        Ok(self.snapshot(run_id)?.consultation)
     }
 
     /// The state of a consultation and a page of its transcript, from one reading of the files.
@@ -466,7 +492,10 @@ impl RunStore {
         offset: u64,
         max_bytes: usize,
     ) -> Result<(RunStatus, TranscriptPage), RunError> {
-        let (status, full) = self.snapshot(run_id)?;
+        let Snapshot {
+            consultation: ConsultationSnapshot { status, .. },
+            rendered: full,
+        } = self.snapshot(run_id)?;
         Ok((status, page_of(&full, offset, max_bytes)))
     }
 
@@ -485,7 +514,10 @@ impl RunStore {
         run_id: &RunId,
         max_bytes: usize,
     ) -> Result<(RunStatus, TranscriptPage), RunError> {
-        let (status, full) = self.snapshot(run_id)?;
+        let Snapshot {
+            consultation: ConsultationSnapshot { status, .. },
+            rendered: full,
+        } = self.snapshot(run_id)?;
         Ok((status, last_page_of(&full, max_bytes)))
     }
 
@@ -510,16 +542,19 @@ impl RunStore {
     /// Fold once, publish the render, and describe the consultation from that one reading.
     ///
     /// Returns the whole render alongside the status, for the caller to page.
-    fn snapshot(&self, run_id: &RunId) -> Result<(RunStatus, String), RunError> {
+    fn snapshot(&self, run_id: &RunId) -> Result<Snapshot, RunError> {
         let meta = self.meta(run_id)?;
         // Folded and published under the lock, so the reading that is published is one no other
         // caller can settle differently in between; everything slow happens after it.
         // Every turn that has become final is settled by the same hold, so a reader repairs what
         // a supervisor that died left behind, and an older store is settled as it is read.
+        let run = self.lock(run_id)?;
         let publish::Published {
             mut state,
             rendered: publish::Rendered { text: full, .. },
-        } = self.lock(run_id)?.fold_and_publish(&meta)?;
+        } = run.fold_and_publish(&meta)?;
+        let follow_up_queue = run.queue_status()?;
+        drop(run);
         self.resolve_rate_limit_lookups(&meta, &mut state);
 
         // A run with no turn yet describes where its first one will be.
@@ -529,22 +564,7 @@ impl RunStore {
         );
         let outcome = state.transcript.outcome();
         let quota = self.quota_for_failure(&turn, &meta, &outcome);
-        // Only a failure the stream reported: one settled by its exit record already quotes the
-        // tail that record froze, and repeating it here would say the same thing twice.
-        let delegate_stderr = match &outcome {
-            Outcome::Failed { .. }
-                if state
-                    .newest
-                    .as_ref()
-                    .is_none_or(|newest| newest.settled_by != Some(SettledBy::ExitRecord)) =>
-            {
-                tail_of_file(&turn.stderr(), STATUS_STDERR_TAIL)
-                    .ok()
-                    .map(|text| text.trim().to_owned())
-                    .filter(|text| !text.is_empty())
-            }
-            _ => None,
-        };
+        let delegate_stderr = failure_stderr(&outcome, state.newest.as_ref(), &turn);
 
         let newest_index = state.newest.as_ref().map(|newest| newest.index);
         let spend = Accounting::of(meta.delegate.vendor(), &state.transcript.turns);
@@ -555,6 +575,10 @@ impl RunStore {
         let follow_up = Self::resumable_session(run_id, &state)
             .ok()
             .map(|session| self.refuse_follow_up(&meta, delegate.clone(), &session, newest_index));
+        let steerable = state
+            .newest
+            .as_ref()
+            .is_some_and(|newest| self.steer_server(&outcome, newest, &turn).is_ok());
         let status = RunStatus {
             run_id: run_id.clone(),
             label: match newest_index {
@@ -610,10 +634,9 @@ impl RunStore {
             // this into a recommendation and a caller that takes it pays for the turn.
             resumable: matches!(follow_up, Some(Ok(()))),
             follow_up_refused: follow_up.and_then(Result::err).map(|err| err.to_string()),
-            steerable: state
-                .newest
-                .as_ref()
-                .is_some_and(|newest| self.steer_server(&outcome, newest, &turn).is_ok()),
+            steerable,
+            strictly_steerable: steerable && steer::strict_steer(meta.delegate.vendor()),
+            follow_up_queue,
             billing: state.transcript.turns.last().and_then(|turn| turn.billing),
             settled: state.newest.as_ref().is_some_and(|newest| newest.settled),
             auto_resume: match &state.newest {
@@ -626,7 +649,14 @@ impl RunStore {
                 .map(|record| record.run_id),
             outcome,
         };
-        Ok((status, full))
+        Ok(Snapshot {
+            consultation: ConsultationSnapshot {
+                status,
+                transcript: state.transcript,
+                streaming_reply: state.streaming_reply,
+            },
+            rendered: full,
+        })
     }
 
     /// Recent consultations that `filter` admits, newest first, at most `limit` of them.
@@ -838,6 +868,7 @@ impl RunStore {
 #[derive(Debug)]
 pub(super) struct RunState {
     pub(super) transcript: Transcript,
+    streaming_reply: Option<String>,
     pub(super) session: Option<SessionRef>,
     /// What the fold established about the newest turn, or `None` for a run with no turn.
     pub(super) newest: Option<NewestTurn>,
@@ -895,6 +926,19 @@ impl RunState {
             .last()
             .and_then(|turn| turn.unsaved_session_store.as_deref())
     }
+}
+
+fn failure_stderr(outcome: &Outcome, newest: Option<&NewestTurn>, dir: &TurnDir) -> Option<String> {
+    // The exit record already quotes the tail it froze.
+    if !matches!(outcome, Outcome::Failed { .. })
+        || newest.is_some_and(|newest| newest.settled_by == Some(SettledBy::ExitRecord))
+    {
+        return None;
+    }
+    tail_of_file(&dir.stderr(), STATUS_STDERR_TAIL)
+        .ok()
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
 }
 
 /// Whether a recorded process is this one, which a supervisor asks of its own record so that

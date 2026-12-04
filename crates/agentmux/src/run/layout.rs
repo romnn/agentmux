@@ -145,6 +145,10 @@ impl TurnDir {
             .iter()
             .any(|record| record.exists())
     }
+
+    pub(super) fn queued_follow_up(&self) -> PathBuf {
+        self.root.join("queued-follow-up.json")
+    }
     /// Where steered messages wait for the driver of a driven Codex, pi or opencode turn, or for the
     /// supervisor of a Claude turn that reads its input from it.
     pub(crate) fn steer_dir(&self) -> PathBuf {

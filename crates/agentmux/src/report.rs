@@ -26,6 +26,22 @@ use crate::run::{
 use crate::transcript::{EarlierFailure, FailureKind, Outcome, ResumeReason, UsageWindow};
 use crate::vendor::{agy, claude, codex};
 
+/// Render pending follow-ups for clients that show the consultation as text.
+#[must_use]
+pub fn follow_up_queue_lines(queue: &crate::run::FollowUpQueue) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(reason) = &queue.held
+        && !queue.pending.is_empty()
+    {
+        lines.push(format!("follow-up queue held: {reason}"));
+    }
+    lines.extend(queue.pending.iter().map(|entry| {
+        let preview = crate::run::first_line(&entry.question, 120);
+        format!("queued follow-up {} · {preview}", entry.id)
+    }));
+    lines
+}
+
 /// Something a reader must be told about a consultation, because it changes how the transcript
 /// reads.
 #[derive(Debug, Clone, PartialEq, Eq)]

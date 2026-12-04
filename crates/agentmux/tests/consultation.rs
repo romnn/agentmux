@@ -86,6 +86,20 @@ fn request(delegate: Delegate, question: &str) -> StartRequest {
     }
 }
 
+#[gtest]
+fn a_typed_consultation_shows_text_that_is_still_streaming() -> Result<()> {
+    let stream = indoc::indoc! {r#"
+        {"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Still writing"}}}
+    "#};
+    let harness = harness([Script::running(stream)])?;
+    let started = harness.store.start(&request(claude()?, "Review this"))?;
+    let snapshot = harness.store.consultation(&started.run_id)?;
+    assert_that!(snapshot.status.outcome, eq(&Outcome::Running));
+    assert_that!(snapshot.streaming_reply, some(eq("Still writing")));
+    assert_that!(snapshot.transcript.final_message(), none());
+    Ok(())
+}
+
 /// Path traversal through a tool argument is a state that cannot be constructed.
 #[gtest]
 fn a_run_id_cannot_escape_the_run_directory() {

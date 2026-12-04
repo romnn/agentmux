@@ -333,7 +333,9 @@ async fn a_consultation_is_steered_followed_up_and_cancelled_over_the_app_server
         label: None,
     })?;
     let id = started.run_id.clone();
+    let first_turn = harness.store.pin_turn(&id, Some(1))?;
     assert_that!(until_steerable(&harness.store, &id).await?, eq(true));
+    assert_that!(harness.store.status(&id)?.strictly_steerable, eq(true));
     assert_that!(
         wait_for_newest_command(&harness.command_pids_path, 1).await,
         eq(true)
@@ -341,7 +343,13 @@ async fn a_consultation_is_steered_followed_up_and_cancelled_over_the_app_server
 
     // Steer the running turn from the command line; the fake completes the turn when steered.
     let steered = harness
-        .run_steer_command(id.as_str(), "Only look at the auth module.")
+        .run_agentmux(&[
+            "steer",
+            id.as_str(),
+            "--turn",
+            "1",
+            "Only look at the auth module.",
+        ])
         .await?;
     assert_that!(steered.status.success(), eq(true));
     assert_that!(
@@ -426,6 +434,12 @@ async fn a_consultation_is_steered_followed_up_and_cancelled_over_the_app_server
     // A follow-up is a new turn on the same thread.
     let followed = harness.store.follow_up(&id, "And the session code?")?;
     assert_that!(followed.turns, eq(2));
+    assert_that!(
+        harness.store.steer_turn(&first_turn, "STALE-STEER").await,
+        err(matches_pattern!(agentmux::run::RunError::Steer(
+            matches_pattern!(agentmux::run::SteerError::Superseded { turn: eq(&1), .. })
+        )))
+    );
     assert_that!(
         until_received(&harness.client_messages_path, "turn/start", 2).await,
         eq(true)

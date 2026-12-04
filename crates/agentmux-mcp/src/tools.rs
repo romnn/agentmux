@@ -1,4 +1,4 @@
-//! The twelve tools.
+//! Consultation tools.
 //!
 //! Changes when the tool API changes.
 
@@ -286,6 +286,11 @@ pub struct SteerParams {
     /// Its turn must still be running; a finished consultation takes `follow_up` instead.
     pub run_id: String,
 
+    /// Require delivery within this numbered turn. Use only when strictly steerable.
+    #[serde(default)]
+    #[schemars(with = "u32")]
+    pub turn: Option<u32>,
+
     /// The instruction to add to the running turn, as self-contained as a follow-up question.
     /// The delegate reads it before its next model call and carries on from where it is, so say
     /// what to change — a correction, a narrower scope, "stop and report what you have so far" —
@@ -303,6 +308,24 @@ pub struct SteerParams {
     #[serde(default)]
     #[schemars(with = "Vec<serde_json::Value>")]
     pub answers: Option<Vec<agentmux::driver::mailbox::QuestionAnswer>>,
+}
+
+/// Queue a question for a separate consultation turn.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QueueFollowUpParams {
+    /// The consultation that will receive the next turn.
+    pub run_id: String,
+    /// The question to send when the consultation is ready for its next turn.
+    pub question: String,
+}
+
+/// Withdraw a question that has not started yet.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WithdrawFollowUpParams {
+    /// The consultation that owns the queue.
+    pub run_id: String,
+    /// The identifier returned when the question was queued.
+    pub follow_up_id: String,
 }
 
 /// Wrap rendered prose as a tool result.
@@ -647,28 +670,33 @@ impl AgentMux {
     }
 
     #[tool(
-        description = "Add an instruction to a consultation whose turn is still running — a \
-                       correction, a narrower scope, \"stop and report what you have\" — which \
-                       the delegate sees before its next model call, without waiting for the turn \
-                       to end. A `claude` turn takes one until it has reported its result, and \
-                       a `codex` turn launched over Codex's app-server; `status` shows either as \
-                       `steerable: yes`. Anything else is refused with the reason, and a \
-                       finished consultation takes `follow_up` instead. Returns once the \
-                       delegate has taken the message, which the transcript then records as a \
-                       `### user (steer)` section where it arrived; Claude takes one only \
-                       between its model calls, so one it has not taken within 30 seconds is \
-                       reported unconfirmed and may still arrive. It is also how to reply to a \
-                       question the delegate asked mid-turn, which `status` lists. With a reply \
-                       target, include `reply_to` and answers in prompt order. Omit the answers \
-                       to decline."
+        description = "Steer a running consultation. Pass its turn number when status reports \
+                       strictly steerable to require delivery in that turn. With no turn number, \
+                       a late Claude or Antigravity steer can start another native prompt. Use \
+                       queue_follow_up for a separate consultation turn. The transcript records \
+                       a confirmed instruction as a steer. An unconfirmed instruction can still \
+                       arrive. To answer a pending question, supply reply_to and answers in \
+                       prompt order, or omit answers to decline."
     )]
     async fn steer(
         &self,
         Parameters(params): Parameters<SteerParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let id = run_id(&params.run_id)?;
-        match (params.message, params.reply_to, params.answers) {
-            (Some(message), None, None) => {
+        match (params.message, params.reply_to, params.answers, params.turn) {
+            (Some(message), None, None, turn) => {
+                if let Some(number) = turn {
+                    let target = self
+                        .store
+                        .pin_turn(&id, Some(number))
+                        .map_err(|err| run_error(&err))?;
+                    let status = self
+                        .store
+                        .steer_turn(&target, &message)
+                        .await
+                        .map_err(|err| run_error(&err))?;
+                    return Ok(text(render::steer_confirmation(&status)));
+                }
                 let status = self
                     .store
                     .steer(&id, &message)
@@ -676,7 +704,7 @@ impl AgentMux {
                     .map_err(|error| run_error(&error))?;
                 Ok(text(render::steer_confirmation(&status)))
             }
-            (None, Some(reply_to), answers) => {
+            (None, Some(reply_to), answers, None) => {
                 let reply = agentmux::driver::mailbox::QuestionReply { reply_to, answers };
                 let status = self
                     .store
@@ -689,10 +717,56 @@ impl AgentMux {
                 )))
             }
             _ => Err(ErrorData::invalid_params(
-                "supply either message or reply_to. Use answers only with reply_to.",
+                "supply either message or reply_to. Use turn only with message and answers only with reply_to.",
                 None,
             )),
         }
+    }
+
+    #[tool(
+        description = "Queue a question for a separate turn. The queue survives disconnects. Pending questions wait for successful settlement, including any automatic recovery of the current turn. Use status to see the queue."
+    )]
+    fn queue_follow_up(
+        &self,
+        Parameters(params): Parameters<QueueFollowUpParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let entry = self
+            .store
+            .queue_follow_up(&run_id(&params.run_id)?, &params.question)
+            .map_err(|err| run_error(&err))?;
+        Ok(text(format!("queued follow-up {}", entry.id)))
+    }
+
+    #[tool(description = "Withdraw a queued follow-up by its identifier before it starts.")]
+    fn withdraw_follow_up(
+        &self,
+        Parameters(params): Parameters<WithdrawFollowUpParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let id = params
+            .follow_up_id
+            .parse()
+            .map_err(|_| ErrorData::invalid_params("invalid follow-up identifier", None))?;
+        let run = run_id(&params.run_id)?;
+        self.store
+            .withdraw_follow_up(&run, id)
+            .map_err(|err| run_error(&err))?;
+        Ok(text(format!("withdrew follow-up {id}")))
+    }
+
+    #[tool(
+        description = "Resume dispatch of a held follow-up queue. A scheduled automatic recovery still takes precedence."
+    )]
+    fn resume_follow_up_queue(
+        &self,
+        Parameters(params): Parameters<RunParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let run = run_id(&params.run_id)?;
+        self.store
+            .resume_follow_up_queue(&run)
+            .map_err(|err| run_error(&err))?;
+        Ok(text(render::status(
+            &self.store.status(&run).map_err(|err| run_error(&err))?,
+        )))
     }
 
     #[tool(
@@ -871,6 +945,7 @@ fn run_error(error: &agentmux::run::RunError) -> ErrorData {
         // Whether a steer was refused, withdrawn or left unconfirmed, the message says what the
         // caller can do next.
         | RunError::Steer(_)
+        | RunError::FollowUpQueue(_)
         | RunError::TurnAlreadyClaimed { .. }
         | RunError::StillRunning { .. }
         | RunError::NoSuchTurn { .. }
@@ -1191,6 +1266,10 @@ calls, which on a slow model can take longer than `steer` waits: an unconfirmed 
 taken, so read the transcript before resending it. Agentmux refuses to dispatch a steer
 once it sees the turn end. Antigravity can take an in-flight message as its next native prompt.
 Agentmux keeps that reply within the current consultation turn.
+Pass the numbered `turn` when `status` reports strict steering and the instruction must stay
+within that turn. Use `queue_follow_up` to schedule a separate turn. The queue is visible in
+`status`; use `withdraw_follow_up` to remove a pending question or `resume_follow_up_queue`
+to continue after a hold.
 
 Delegate questions appear as `### assistant (question)` in the transcript and in `status`.
 Use `or_delegate_question: true` with `wait` to hear a question while the turn is running. Rearm
@@ -1716,6 +1795,7 @@ mod tests {
 
     fn steer_params(run_id: &str, message: &str) -> Parameters<SteerParams> {
         Parameters(SteerParams {
+            turn: None,
             run_id: run_id.to_owned(),
             message: Some(message.to_owned()),
             reply_to: None,

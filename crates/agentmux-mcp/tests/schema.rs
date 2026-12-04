@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use agentmux::delegate::Vendor;
 use googletest::prelude::*;
 
-/// The twelve tools, and nothing else.
+/// The server exposes the documented operations.
 #[gtest]
 fn the_server_offers_exactly_the_documented_tools() {
     let names: BTreeSet<String> = agentmux_mcp::tool_router(&BTreeSet::new())
@@ -25,6 +25,9 @@ fn the_server_offers_exactly_the_documented_tools() {
         "tail",
         "result",
         "follow_up",
+        "queue_follow_up",
+        "withdraw_follow_up",
+        "resume_follow_up_queue",
         "continue_fresh",
         "steer",
         "wait",
@@ -145,8 +148,23 @@ fn the_required_arguments_are_the_unguessable_ones() {
         eq(&set(&["delegate", "model", "question"]))
     );
     assert_that!(required("follow_up"), eq(&set(&["run_id", "question"])));
+    assert_that!(
+        required("queue_follow_up"),
+        eq(&set(&["run_id", "question"]))
+    );
+    assert_that!(
+        required("withdraw_follow_up"),
+        eq(&set(&["run_id", "follow_up_id"]))
+    );
     assert_that!(required("steer"), eq(&set(&["run_id"])));
-    for name in ["status", "tail", "result", "wait", "cancel"] {
+    for name in [
+        "status",
+        "tail",
+        "result",
+        "wait",
+        "cancel",
+        "resume_follow_up_queue",
+    ] {
         assert_that!(required(name), eq(&set(&["run_id"])), "{name}");
     }
     assert_that!(required("list"), is_empty());

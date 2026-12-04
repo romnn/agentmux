@@ -662,6 +662,9 @@ pub struct Turn {
     /// question.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_resume: Option<ResumeAttempt>,
+    /// The queued follow-up that started this turn, when one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_follow_up: Option<uuid::Uuid>,
     /// The label the caller gave this turn, when it gave one.
     ///
     /// Recorded before the child is spawned, so like [`Self::billing`] it renders under the
@@ -714,6 +717,23 @@ pub enum ResumeReason {
 }
 
 impl Turn {
+    /// The question as entered by the caller, with the first turn's launch notice removed.
+    #[must_use]
+    pub fn user_question(&self) -> &str {
+        if self.index == 0
+            && let Some(question) = self.question.strip_suffix(crate::run::TURN_END_NOTICE)
+            && let Some(question) = question.strip_suffix(indoc::indoc! {"
+
+
+                ---
+
+            "})
+        {
+            return question;
+        }
+        &self.question
+    }
+
     /// Whether the delegate took part in this turn: a reply in the stream, one recovered from the
     /// CLI's own output file, or a tool it called.
     #[must_use]
@@ -747,6 +767,7 @@ impl Turn {
             isolation: None,
             ran_as: None,
             auto_resume: None,
+            queued_follow_up: None,
             label: None,
             spend_report: None,
             running_usage: None,

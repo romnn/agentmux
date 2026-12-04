@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Chat with any supported delegate in the terminal.**
+  Build with the `chat` feature to enable `agentmux chat`.
+- **Steer a numbered turn or queue a separate follow-up.**
+  Use `steer --turn` for strict delivery and `queue-follow-up` for a new turn after settlement.
+
 ## v0.6.0
 
 - **Breaking:** Running Antigravity turns take a steer over ACP and use a new capture format.
