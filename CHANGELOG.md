@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.7.0
+
 - **Breaking: an agy consultation under `danger_full_access` runs commands again,** because over
   ACP agentmux now allows every permission request agy sends in that mode: neither your agy `deny`
   rules nor agentmux's own denials of MCP calls, browser actions and downloads hold there.
