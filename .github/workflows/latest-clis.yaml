@@ -1,0 +1,129 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/SchemaStore/schemastore/refs/heads/master/src/schemas/json/github-workflow.json
+#
+# Each vendor CLI's newest release against the scripted-model tests, weekly, to learn of a release
+# that breaks agentmux before a user upgrades to it. test.yaml runs the same tests against the
+# pinned releases, which gate pull requests. A leg whose tests fail opens an issue, and a later run
+# where they pass closes it (.github/scripts/report-latest-cli.sh).
+name: latest-clis
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch: {}
+  # A change to the check runs it before it merges, without reporting.
+  pull_request:
+    paths:
+      - .github/workflows/latest-clis.yaml
+      - .github/scripts/install-latest-cli.sh
+      - .github/scripts/report-latest-cli.sh
+
+# The legs install and run releases nobody has vetted yet, so only the reporter can write issues.
+permissions:
+  contents: read
+
+env:
+  MISE_GITHUB_TOKEN: ${{ github.token }}
+  MISE_AUTO_INSTALL: "0"
+  # Runners sometimes fail release downloads for several seconds, and mise's default three
+  # retries are spent within about three; twelve keep retrying for about two minutes.
+  MISE_HTTP_RETRIES: "12"
+
+jobs:
+  latest:
+    name: ${{ matrix.leg }} (latest release)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { leg: claude, vendor: claude, os: ubuntu-24.04 }
+          - { leg: codex, vendor: codex, os: ubuntu-24.04 }
+          - { leg: pi, vendor: pi, os: ubuntu-24.04 }
+          - { leg: opencode, vendor: opencode, os: ubuntu-24.04 }
+          - { leg: agy on Linux, vendor: agy, os: ubuntu-24.04 }
+          - { leg: agy on macOS, vendor: agy, os: macos-latest }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install: false
+          cache: true
+          env: false
+      - run: mise install aqua:nextest-rs/nextest/cargo-nextest
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Install the latest ${{ matrix.vendor }}
+        id: install
+        run: .github/scripts/install-latest-cli.sh ${{ matrix.vendor }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+      # The terminal sandboxes of codex and agy on Linux need unprivileged user namespaces, which
+      # Ubuntu's AppArmor restricts by default.
+      - name: Allow user namespaces
+        if: runner.os == 'Linux' && (matrix.vendor == 'codex' || matrix.vendor == 'agy')
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # `chat` runs in a terminal of its own, which a private tmux server provides.
+      - name: Install tmux
+        run: command -v tmux || { if command -v apt-get >/dev/null; then sudo apt-get install -y tmux; else brew install tmux; fi; }
+      # nextest exits 0 when the tests pass and 100 when some fail; any other code, such as a
+      # failed build, says nothing about the release and is not reported. The conditions below
+      # test the step's outcome rather than a code of 0, which a step that never ran, leaving its
+      # output null, would equal.
+      - name: Scripted-model tests
+        id: tests
+        run: |
+          set +e
+          cargo nextest run -p agentmux-cli --features chat --test ${{ matrix.vendor }}_model --run-ignored only --no-tests fail
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          exit "$code"
+      - name: Record the result
+        if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outputs.code == '100') }}
+        run: |
+          jq -n '{leg: env.LEG, version: env.VERSION, outcome: env.OUTCOME}' > "$RUNNER_TEMP/result-${{ strategy.job-index }}.json"
+        env:
+          LEG: ${{ matrix.leg }}
+          VERSION: ${{ steps.install.outputs.version }}
+          OUTCOME: ${{ steps.tests.outcome == 'success' && 'success' || 'failure' }}
+      - if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outputs.code == '100') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: result-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/result-${{ strategy.job-index }}.json
+
+  # Only for the default branch, so a branch's run cannot close an issue that main still has, and
+  # one run at a time, so two cannot both open an issue for the same leg.
+  report:
+    name: report
+    needs: latest
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: latest-clis-report
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: result-*
+          path: ${{ runner.temp }}/results
+          merge-multiple: true
+      - name: Report each leg
+        # A leg that failed before its tests ran leaves no result, and is not reported.
+        run: |
+          shopt -s nullglob
+          status=0
+          for result in "$RUNNER_TEMP"/results/result-*.json; do
+            .github/scripts/report-latest-cli.sh "$result" || status=1
+          done
+          exit "$status"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

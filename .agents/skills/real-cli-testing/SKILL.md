@@ -34,8 +34,10 @@ permission requests, tools and sandbox for free and deterministically, which is 
 agy bugs have been: a full-access turn over ACP, and what each sandbox mode lets a command write
 over each launch, measured on the host. CI's `agy` job installs a pinned agy release from Google's
 archive on Linux and macOS, checks its checksum, allows the user namespaces agy's Linux sandbox
-needs, and runs them; locally they use `AGENTMUX_TEST_AGY` or the `agy` on `PATH`, and the sandbox
-test needs a working terminal sandbox:
+needs, and runs them; locally they use `AGENTMUX_TEST_AGY` or the `agy` on `PATH`. The sandbox,
+steer and queue tests need a working terminal sandbox: on Ubuntu, without
+`kernel.apparmor_restrict_unprivileged_userns=0`, agy cannot start it, so agentmux refuses a
+read-only turn's commands and those tests fail:
 
 ```bash
 cargo nextest run -p agentmux-cli --test agy_model --run-ignored only --no-tests fail
@@ -111,6 +113,14 @@ running in a private tmux server (`tests/scripted/terminal.rs`) and reads its sc
 `chat` feature, so CI runs these tests with `--features chat` and installs tmux. `chat` takes no
 permission flags, so a launch is picked by configuration: agy's machine file, and codex's global
 `--codex-launch exec`.
+
+`.github/workflows/latest-clis.yaml` runs the same tests every week, and on demand, against each
+CLI's newest release, so a release that breaks agentmux shows before users upgrade to it.
+`.github/scripts/install-latest-cli.sh` resolves each one: npm's latest for claude, codex and pi,
+opencode's newest GitHub release, and for agy the archive Homebrew's `antigravity-cli` cask names,
+since Google publishes no index of releases. A leg whose tests fail opens an issue, and a later
+run where they pass closes it; only the default branch's runs report. To test a release locally,
+install it and point the tests at it with that vendor's `AGENTMUX_TEST_*` variable.
 
 ## Live tests
 
