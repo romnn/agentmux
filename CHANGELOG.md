@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A cancelled agy turn keeps what agy sent while it stopped,** over ACP: the text, tool activity,
+  accepted steer and usage that arrived after the cancellation, which were dropped.
+
 - **Breaking: `ask` and `follow-up` exit with how their turn ended,** as `wait` does: 10 for a
   failed turn, 11 for a cancelled one and 124 when `--wait` elapsed first, where they exited 0.
 

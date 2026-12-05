@@ -180,7 +180,7 @@ fn starts_prompt(update: &SessionUpdate) -> bool {
     }
 }
 
-fn record_usage(
+pub(super) fn record_usage(
     output: &mut impl Write,
     response: &PromptResponse,
 ) -> agent_client_protocol::Result<()> {

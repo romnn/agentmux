@@ -341,21 +341,62 @@ async fn start_session(
     }
 }
 
+/// Cancel the turn's prompts, and keep recording what agy sends for them until they have all
+/// finished, for the cancellation's grace period at most.
 async fn cancel_prompt(
     connection: &ConnectionTo<Agent>,
-    session: wire::SessionId,
-    mut receiver: UnboundedReceiver<Traffic>,
-) -> agent_client_protocol::Result<DriverOutcome> {
-    connection.send_notification(wire::CancelNotification::new(session))?;
-    let _ = tokio::time::timeout(DriverTimeouts::default().interrupt_completion, async {
-        while let Some(message) = receiver.recv().await {
-            if matches!(message, Traffic::Finished { .. }) {
+    prompting: &mut Prompting,
+) -> agent_client_protocol::Result<()> {
+    connection.send_notification(wire::CancelNotification::new(prompting.session.clone()))?;
+    let drain = async {
+        while let Some(message) = prompting.receiver.recv().await {
+            if let Some(result) = prompting.take(message)? {
+                if let Ok(response) = result {
+                    prompts::record_usage(&mut prompting.capture, &response)?;
+                }
                 break;
             }
         }
-    })
-    .await;
-    Ok(DriverOutcome::Cancelled)
+        Ok(())
+    };
+    tokio::time::timeout(DriverTimeouts::default().interrupt_completion, drain)
+        .await
+        .unwrap_or(Ok(()))
+}
+
+/// One turn's prompts on its ACP session, and the capture what agy sends for them goes to.
+struct Prompting {
+    session: wire::SessionId,
+    receiver: UnboundedReceiver<Traffic>,
+    prompts: prompts::Prompts,
+    progress: prompts::Progress,
+    capture: std::io::BufWriter<std::io::Stdout>,
+}
+
+impl Prompting {
+    /// Record one message agy sent, and return the turn's result once its last prompt has
+    /// finished.
+    fn take(
+        &mut self,
+        message: Traffic,
+    ) -> agent_client_protocol::Result<Option<prompts::PromptResult>> {
+        match message {
+            Traffic::Update(update) if update.session_id == self.session => {
+                self.progress.observe(&update.update);
+                self.prompts.observe(&update.update, &mut self.capture)?;
+                record(&mut self.capture, &capture::Event::Update { update })?;
+            }
+            Traffic::Finished { prompt, result } => {
+                return self.prompts.finish(prompt, result, &mut self.capture);
+            }
+            Traffic::Question(question) => {
+                self.progress.update();
+                record(&mut self.capture, &capture::Event::Question { question })?;
+            }
+            Traffic::Update(_) => {}
+        }
+        Ok(None)
+    }
 }
 
 async fn run_turn(
@@ -382,50 +423,46 @@ async fn run_turn(
         },
     )?;
     let native = native::Transcript::before_prompt(&plan.profile, &session.0);
-    let mut prompts = prompts::Prompts::new(plan.mailbox());
-    let mut progress = prompts::Progress::new();
     send_prompt(connection, &session, question, 0, &traffic)?;
+    let mut prompting = Prompting {
+        session,
+        receiver,
+        prompts: prompts::Prompts::new(plan.mailbox()),
+        progress: prompts::Progress::new(),
+        capture,
+    };
     let outcome = loop {
         tokio::select! {
             biased;
-            message = receiver.recv() => match message {
-                Some(Traffic::Update(update)) if update.session_id == session => {
-                    progress.observe(&update.update);
-                    prompts.observe(&update.update, &mut capture)?;
-                    record(&mut capture, &capture::Event::Update { update })?;
+            message = prompting.receiver.recv() => {
+                let Some(message) = message else {
+                    return Err(wire_error("agy closed the ACP connection"));
+                };
+                if let Some(result) = prompting.take(message)? {
+                    break result;
                 }
-                Some(Traffic::Finished { prompt, result }) => {
-                    if let Some(result) = prompts.finish(prompt, result, &mut capture)? {
-                        break result;
-                    }
-                }
-                Some(Traffic::Question(question)) => {
-                    progress.update();
-                    record(&mut capture, &capture::Event::Question { question })?;
-                }
-                Some(Traffic::Update(_)) => {}
-                None => return Err(wire_error("agy closed the ACP connection")),
-            },
+            }
             _ = poll.tick() => {
                 if turn.cancelling().exists() {
-                    return cancel_prompt(connection, session, receiver).await;
+                    cancel_prompt(connection, &mut prompting).await?;
+                    return Ok(DriverOutcome::Cancelled);
                 }
-                if progress.stalled() {
+                if prompting.progress.stalled() {
                     let detail = native.as_ref().and_then(native::Transcript::terminal_error)
                         .unwrap_or_else(|| "agy ACP sent no progress for 15 minutes".into());
-                    let outcome = fail(&mut capture, detail)?;
-                    if let Err(error) = cancel_prompt(connection, session, receiver).await {
+                    if let Err(error) = cancel_prompt(connection, &mut prompting).await {
                         tracing::warn!(%error, "cannot cancel the stalled agy prompt");
                     }
-                    return Ok(outcome);
+                    return fail(&mut prompting.capture, detail);
                 }
-                if let Some((prompt, text)) = prompts.next() {
-                    progress.update();
-                    send_prompt(connection, &session, text, prompt, &traffic)?;
+                if let Some((prompt, text)) = prompting.prompts.next() {
+                    prompting.progress.update();
+                    send_prompt(connection, &prompting.session, text, prompt, &traffic)?;
                 }
             }
         }
     };
+    let mut capture = prompting.capture;
     let native_error = native.as_ref().and_then(native::Transcript::terminal_error);
     let terminal = match outcome {
         Ok(response) => capture::Event::Finished {
