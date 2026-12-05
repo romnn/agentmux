@@ -5,11 +5,12 @@ use std::io::Write;
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, PromptResponse, SessionUpdate, StopReason, ToolCallId, ToolCallStatus,
+    ContentBlock, PromptResponse, SessionUpdate, StopReason, ToolCallId, ToolCallStatus, ToolKind,
 };
 use tokio::time::Instant;
 
 use super::{capture, record};
+use crate::driver::RunningCommand;
 use crate::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply};
 
 pub(super) type PromptResult = agent_client_protocol::Result<Box<PromptResponse>>;
@@ -191,6 +192,85 @@ fn starts_prompt(update: &SessionUpdate) -> bool {
     }
 }
 
+/// The commands agy runs during a turn, by tool call, as its updates have described them.
+#[derive(Default)]
+pub(super) struct Commands {
+    calls: Vec<(ToolCallId, Call)>,
+}
+
+/// One tool call, as far as its updates have said.
+#[derive(Default)]
+struct Call {
+    execute: bool,
+    status: Option<ToolCallStatus>,
+    label: Option<String>,
+    command_line: Option<String>,
+}
+
+impl Commands {
+    /// Take in a tool call or an update to one; agy sends each field when it changes.
+    pub(super) fn observe(&mut self, update: &SessionUpdate) {
+        let (id, kind, status, input) = match update {
+            SessionUpdate::ToolCall(call) => (
+                &call.tool_call_id,
+                Some(call.kind),
+                Some(call.status),
+                call.raw_input.as_ref(),
+            ),
+            SessionUpdate::ToolCallUpdate(update) => (
+                &update.tool_call_id,
+                update.fields.kind,
+                update.fields.status,
+                update.fields.raw_input.as_ref(),
+            ),
+            _ => return,
+        };
+        if !self.calls.iter().any(|(known, _)| known == id) {
+            self.calls.push((id.clone(), Call::default()));
+        }
+        let Some((_, command)) = self.calls.iter_mut().find(|(known, _)| known == id) else {
+            return;
+        };
+        if let Some(kind) = kind {
+            command.execute = kind == ToolKind::Execute;
+        }
+        if status.is_some() {
+            command.status = status;
+        }
+        let text = |key: &str| {
+            input
+                .and_then(|input| input.get(key))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+        command.command_line = text("CommandLine").or(command.command_line.take());
+        command.label = text("toolSummary").or(command.label.take());
+    }
+
+    /// The commands agy had started, or was still asking leave to start, when it ended the turn.
+    pub(super) fn still_running(&self) -> Vec<RunningCommand> {
+        self.calls
+            .iter()
+            .filter(|(_, command)| command.execute)
+            .filter_map(|(_, command)| {
+                let started = match command.status? {
+                    ToolCallStatus::InProgress => true,
+                    ToolCallStatus::Pending => false,
+                    _ => return None,
+                };
+                Some(RunningCommand {
+                    label: command
+                        .label
+                        .clone()
+                        .unwrap_or_else(|| "a command".to_owned()),
+                    command_line: command.command_line.clone()?,
+                    started,
+                })
+            })
+            .collect()
+    }
+}
+
 pub(super) struct Progress {
     last: Instant,
     tools: HashSet<ToolCallId>,
@@ -246,6 +326,61 @@ mod tests {
     use googletest::prelude::*;
 
     use super::*;
+
+    /// A command agy started stays running until an update says otherwise, as agy's updates
+    /// merge into it; one only asked for is not started, and a finished one or a call that is no
+    /// command is left out.
+    #[gtest]
+    fn the_commands_agy_left_running_are_those_its_updates_never_finished() {
+        let mut commands = Commands::default();
+        let input = |command: &str, label: &str| serde_json::json!({"CommandLine": command, "toolSummary": label, "IsDaemon": true});
+        commands.observe(&SessionUpdate::ToolCall(
+            ToolCall::new("tests", "cargo test")
+                .kind(ToolKind::Execute)
+                .status(ToolCallStatus::Pending)
+                .raw_input(input("cargo test", "Unit test execution")),
+        ));
+        commands.observe(&SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            "tests",
+            ToolCallUpdateFields::new().status(ToolCallStatus::InProgress),
+        )));
+        commands.observe(&SessionUpdate::ToolCall(
+            ToolCall::new("build", "cargo build")
+                .kind(ToolKind::Execute)
+                .status(ToolCallStatus::InProgress)
+                .raw_input(input("cargo build", "Package build")),
+        ));
+        commands.observe(&SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            "build",
+            ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
+        )));
+        commands.observe(&SessionUpdate::ToolCall(
+            ToolCall::new("server", "npm run dev")
+                .kind(ToolKind::Execute)
+                .status(ToolCallStatus::Pending)
+                .raw_input(input("npm run dev", "Dev server startup")),
+        ));
+        commands.observe(&SessionUpdate::ToolCall(
+            ToolCall::new("read", "src/lib.rs")
+                .kind(ToolKind::Read)
+                .status(ToolCallStatus::InProgress),
+        ));
+        assert_that!(
+            commands.still_running(),
+            elements_are![
+                eq(&RunningCommand {
+                    label: "Unit test execution".to_owned(),
+                    command_line: "cargo test".to_owned(),
+                    started: true,
+                }),
+                eq(&RunningCommand {
+                    label: "Dev server startup".to_owned(),
+                    command_line: "npm run dev".to_owned(),
+                    started: false,
+                }),
+            ]
+        );
+    }
 
     /// A reported tool pauses the inactivity timer until its terminal update.
     #[gtest]

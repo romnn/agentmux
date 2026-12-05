@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
+use agentmux::left_running::LeftRunning;
 use agentmux::quota::AccountQuota;
 use agentmux::report::{self, Warning};
 use agentmux::run::{
@@ -329,6 +330,8 @@ pub enum WaitStatus {
     Failed,
     /// A turn returned cancelled, and none failed.
     Cancelled,
+    /// Every turn returned completed, and one left work running, which agentmux stopped.
+    LeftRunning,
     /// The turn, still running, asked a question first, under `--or-delegate-question`.
     Asked,
     /// The timeout passed first.
@@ -362,19 +365,26 @@ impl WaitStatus {
             Self::Failed => 10,
             Self::Cancelled => 11,
             Self::Asked => 12,
+            Self::LeftRunning => 13,
             Self::TimedOut => 124,
             Self::Unusable => 2,
         }
     }
 
-    /// How a set of settled turns ended: a failure outweighs a cancellation, which outweighs
-    /// completion.
-    fn of(settled: &[SettledTurn]) -> Self {
-        let has = |state: TurnState| settled.iter().any(|turn| turn.outcome().state() == state);
+    /// How a set of settled turns ended: a failure outweighs a cancellation, which outweighs a
+    /// turn that left work running, which outweighs completion.
+    fn of(settled: &[SettledJson<'_>]) -> Self {
+        let has = |state: TurnState| {
+            settled
+                .iter()
+                .any(|report| report.settled.outcome().state() == state)
+        };
         if has(TurnState::Failed) {
             Self::Failed
         } else if has(TurnState::Cancelled) {
             Self::Cancelled
+        } else if settled.iter().any(|report| report.left_running.is_some()) {
+            Self::LeftRunning
         } else {
             Self::Completed
         }
@@ -502,12 +512,6 @@ fn print_asked(asked: &Asked) {
 /// Returns an error when a settled turn's records or transcript cannot be read, or the JSON form
 /// cannot be serialised.
 fn report_waited(store: &RunStore, waited: &Waited, json: bool) -> Result<WaitStatus> {
-    let status = if waited.timed_out {
-        WaitStatus::TimedOut
-    } else {
-        WaitStatus::of(&waited.settled)
-    };
-
     let mut reports = Vec::with_capacity(waited.settled.len());
     for settled in &waited.settled {
         let offset = settled.section_offset();
@@ -525,6 +529,7 @@ fn report_waited(store: &RunStore, waited: &Waited, json: bool) -> Result<WaitSt
             // Decided before the settlement was committed, so it is there for a turn that has one.
             auto_resume: store.auto_resume(settled.run_id(), settled.turn_number())?,
             delegate_questions: store.settled_questions(settled)?,
+            left_running: store.settled_left_running(settled)?,
             quota_lines: if json {
                 Vec::new()
             } else {
@@ -535,6 +540,11 @@ fn report_waited(store: &RunStore, waited: &Waited, json: bool) -> Result<WaitSt
             text: page.text,
         });
     }
+    let status = if waited.timed_out {
+        WaitStatus::TimedOut
+    } else {
+        WaitStatus::of(&reports)
+    };
     if json {
         let report = WaitJson {
             result: if waited.timed_out {
@@ -661,6 +671,9 @@ struct SettledJson<'a> {
     /// The questions the turn asked.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     delegate_questions: Vec<TurnQuestion>,
+    /// What the turn left running when it ended, which agentmux stopped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_running: Option<LeftRunning>,
     /// What each account had left when the turn failed for a rate limit.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     quota: Vec<AccountQuota>,

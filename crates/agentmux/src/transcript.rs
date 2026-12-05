@@ -1187,8 +1187,28 @@ pub fn render_turn(turn: &Turn) -> String {
 /// How many of the processes a turn left running its epilogue names; the record names more.
 const LEFT_RUNNING_NAMED: usize = 10;
 
-/// The note that a turn left processes running, which agentmux then signalled to stop.
+/// The notes that a turn left processes or commands running, which agentmux then signalled to
+/// stop.
 fn render_left_running(rendered_turn: &mut String, left_running: &LeftRunning) {
+    if left_running.count() > 0 {
+        render_left_processes(rendered_turn, left_running);
+    }
+    if !left_running.commands.is_empty() {
+        let _ = indoc::writedoc!(
+            rendered_turn,
+            "
+
+            > [!WARNING]
+            > **When this turn ended, the delegate was still running {}**.
+            > agentmux signalled what the turn left running to stop; work in it may be incomplete.
+        ",
+            crate::left_running::commands_listed(&left_running.commands),
+        );
+    }
+}
+
+/// The note that a turn left processes running outside the delegate CLI's process tree.
+fn render_left_processes(rendered_turn: &mut String, left_running: &LeftRunning) {
     let named: Vec<String> = left_running
         .processes
         .iter()

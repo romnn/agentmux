@@ -15,16 +15,17 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::delegate::Vendor;
+use crate::left_running::LeftRunning;
 use crate::stream::Fold;
-use crate::transcript::{Turn, turn_number};
+use crate::transcript::{Outcome, Turn, turn_number};
 use crate::vendor::agy::questions as agy_questions;
 
 use super::RunStore;
 use super::error::RunError;
 use super::id::RunId;
 use super::records::{
-    InvocationRecord, SettledRecord, SettledTurn, SupervisorRecord, read_complete_records,
-    read_if_present, read_json,
+    ExitRecord, InvocationRecord, SettledRecord, SettledTurn, SupervisorRecord,
+    read_complete_records, read_if_present, read_json,
 };
 use super::settle;
 use super::status::{TranscriptPage, TurnQuestion, page_of};
@@ -264,6 +265,25 @@ impl RunStore {
                 asked
             })
             .collect())
+    }
+
+    /// What a settled turn left running, as its transcript reports it: nothing for a cancelled
+    /// turn, whose leftovers are the cancellation's doing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RunError::Io`] when the turn's records cannot be read.
+    pub fn settled_left_running(
+        &self,
+        settled: &SettledTurn,
+    ) -> Result<Option<LeftRunning>, RunError> {
+        let dir = self.turn_dir(settled.run_id(), settled.turn_index());
+        let cancelled = *settled.outcome() == Outcome::Cancelled
+            || matches!(
+                read_json::<ExitRecord>(&dir.exit())?,
+                Some(ExitRecord::Cancelled { .. })
+            );
+        settle::read_left_running(&dir, cancelled)
     }
 
     /// Fold one turn's capture, as far as `limit` bytes of it, with no side effect: nothing is

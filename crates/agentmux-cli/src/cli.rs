@@ -120,8 +120,9 @@ pub enum Command {
     /// Returns only once each turn's transcript is published and final, never on a transcript
     /// that merely looks finished, and as long as that takes unless `--timeout` says otherwise.
     /// The exit status says how it ended: 0 completed, 10 failed, 11 cancelled, 12 when the
-    /// delegate asked a question first under `--or-delegate-question`, 124 when the timeout passed
-    /// first, 1 when agentmux itself failed and 2 for arguments it cannot act on.
+    /// delegate asked a question first under `--or-delegate-question`, 13 when it completed but
+    /// left work running, which agentmux stopped, 124 when the timeout passed first, 1 when
+    /// agentmux itself failed and 2 for arguments it cannot act on.
     /// Run it in a background shell and its exit is the completion notice.
     Wait(WaitArgs),
 

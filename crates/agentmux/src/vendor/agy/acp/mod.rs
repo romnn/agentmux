@@ -20,9 +20,9 @@ use crate::delegate::{
 };
 use crate::driver::mailbox::Mailbox;
 use crate::driver::{
-    DescendantMonitor, DriverOutcome, DriverTimeouts, LAUNCH_RECORD_WAIT, POLL_INTERVAL, Server,
-    adopt_orphans, confirm_launch, contain_descendants, keep_left_running, spawn_server,
-    stop_server,
+    DescendantMonitor, DriverOutcome, DriverTimeouts, LAUNCH_RECORD_WAIT, POLL_INTERVAL,
+    RunningCommand, Server, adopt_orphans, confirm_launch, contain_descendants, keep_left_running,
+    spawn_server, stop_server,
 };
 use crate::run::{LaunchMode, layout::TurnDir};
 
@@ -119,13 +119,18 @@ pub async fn drive(plan_path: &Path) -> i32 {
             }
             _ => Err(wire_error("agy did not provide stdio")),
         };
+        let still_running = result
+            .as_ref()
+            .map(|(_, commands)| commands.as_slice())
+            .unwrap_or_default();
         let left_running = stop_server(
             &mut child,
             to_server,
             descendants.map(DescendantMonitor::stop).unwrap_or_default(),
+            still_running,
         );
         keep_left_running(&plan.turn(), left_running);
-        Ok::<DriverOutcome, Box<dyn std::error::Error>>(result?)
+        Ok::<DriverOutcome, Box<dyn std::error::Error>>(result?.0)
     }
     .await;
     match result {
@@ -141,11 +146,14 @@ async fn connect(
     transport: impl agent_client_protocol::ConnectTo<Client>,
     plan: &Plan,
     question: String,
-) -> agent_client_protocol::Result<DriverOutcome> {
+) -> agent_client_protocol::Result<(DriverOutcome, Vec<RunningCommand>)> {
     let (traffic, receiver) = unbounded_channel();
     let notifications = traffic.clone();
     let questions = traffic.clone();
-    let mut outcome = DriverOutcome::Failed("agy closed its ACP connection".into());
+    let mut outcome = (
+        DriverOutcome::Failed("agy closed its ACP connection".into()),
+        Vec::new(),
+    );
     Client
         .v1()
         .on_receive_notification(
@@ -371,6 +379,7 @@ struct Prompting {
     receiver: UnboundedReceiver<Traffic>,
     prompts: prompts::Prompts,
     progress: prompts::Progress,
+    commands: prompts::Commands,
     capture: std::io::BufWriter<std::io::Stdout>,
 }
 
@@ -383,6 +392,7 @@ impl Prompting {
         match message {
             Traffic::Update(update) if update.session_id == self.session => {
                 self.progress.observe(&update.update);
+                self.commands.observe(&update.update);
                 self.prompts.observe(&update.update, &mut self.capture)?;
                 record(&mut self.capture, &capture::Event::Update { update })?;
             }
@@ -405,14 +415,14 @@ async fn run_turn(
     question: String,
     traffic: UnboundedSender<Traffic>,
     mut receiver: UnboundedReceiver<Traffic>,
-) -> agent_client_protocol::Result<DriverOutcome> {
+) -> agent_client_protocol::Result<(DriverOutcome, Vec<RunningCommand>)> {
     let turn = plan.turn();
     let mut poll = tokio::time::interval(POLL_INTERVAL);
     let mut capture = std::io::BufWriter::new(std::io::stdout());
     let (session, model) = match start_session(connection, plan).await {
         Ok(Some(started)) => started,
-        Ok(None) => return Ok(DriverOutcome::Cancelled),
-        Err(error) => return fail(&mut capture, error.to_string()),
+        Ok(None) => return Ok((DriverOutcome::Cancelled, Vec::new())),
+        Err(error) => return Ok((fail(&mut capture, error.to_string())?, Vec::new())),
     };
     while receiver.try_recv().is_ok() {}
     record(
@@ -429,6 +439,7 @@ async fn run_turn(
         receiver,
         prompts: prompts::Prompts::new(plan.mailbox()),
         progress: prompts::Progress::new(),
+        commands: prompts::Commands::default(),
         capture,
     };
     let outcome = loop {
@@ -445,7 +456,7 @@ async fn run_turn(
             _ = poll.tick() => {
                 if turn.cancelling().exists() {
                     cancel_prompt(connection, &mut prompting).await?;
-                    return Ok(DriverOutcome::Cancelled);
+                    return Ok((DriverOutcome::Cancelled, Vec::new()));
                 }
                 if prompting.progress.stalled() {
                     let detail = native.as_ref().and_then(native::Transcript::terminal_error)
@@ -453,7 +464,7 @@ async fn run_turn(
                     if let Err(error) = cancel_prompt(connection, &mut prompting).await {
                         tracing::warn!(%error, "cannot cancel the stalled agy prompt");
                     }
-                    return fail(&mut prompting.capture, detail);
+                    return Ok((fail(&mut prompting.capture, detail)?, Vec::new()));
                 }
                 if let Some((prompt, text)) = prompting.prompts.next() {
                     prompting.progress.update();
@@ -462,6 +473,9 @@ async fn run_turn(
             }
         }
     };
+    // What agy left running as it ended the turn, such as a command it started as a daemon,
+    // which it does not wait for.
+    let still_running = prompting.commands.still_running();
     let mut capture = prompting.capture;
     let native_error = native.as_ref().and_then(native::Transcript::terminal_error);
     let terminal = match outcome {
@@ -470,14 +484,12 @@ async fn run_turn(
             native_error,
         },
         Err(error) => {
-            return fail(
-                &mut capture,
-                native_error.unwrap_or_else(|| error.to_string()),
-            );
+            let detail = native_error.unwrap_or_else(|| error.to_string());
+            return Ok((fail(&mut capture, detail)?, still_running));
         }
     };
     record(&mut capture, &terminal)?;
-    Ok(DriverOutcome::TurnEnded)
+    Ok((DriverOutcome::TurnEnded, still_running))
 }
 
 fn fail(capture: &mut impl Write, detail: String) -> agent_client_protocol::Result<DriverOutcome> {

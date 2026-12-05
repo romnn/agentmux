@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Breaking: `wait` exits 13 for a completed turn that left work running,** which agentmux
+  stopped, where it exited 0; this includes codex turns whose report already said so, and older
+  turns waited on again. agy commands the delegate left running as daemons are now named in that
+  report, by label and pid, in `status`, `wait` and `result`.
+
 - **A cancelled agy turn keeps what agy sent while it stopped,** over ACP: the text, tool activity,
   accepted steer and usage that arrived after the cancellation, which were dropped.
 

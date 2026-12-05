@@ -160,6 +160,8 @@ A new decision gets a record with the next number.
   against codex's schema, independently of the generated types.
 - [0032](0032-leftover-processes-reported.md): A delegate is told its leftovers may be stopped,
   and what a driven turn left running is reported.
+- [0064](0064-commands-a-turn-left-running-are-named.md): The commands a delegate left running are
+  named, and `wait` exits 13 for a turn that left work running.
 - [0033](0033-delegate-questions-surfaced.md): A delegate's questions are surfaced as asked, never
   as answered, and a wait can return on one.
 - [0040](0040-a-caller-message-after-a-question-is-reported.md): A question a steer or follow-up

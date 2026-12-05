@@ -102,11 +102,14 @@ fn three_left() -> Result<LeftRunning> {
         name: name.to_owned(),
         fate,
     };
-    LeftRunning::of(vec![
-        process(120, "sh", ProcessFate::NoLongerRunning),
-        process(123, "python3", ProcessFate::StillRunning),
-        process(130, "sleep", ProcessFate::NoLongerRunning),
-    ])
+    LeftRunning::of(
+        vec![
+            process(120, "sh", ProcessFate::NoLongerRunning),
+            process(123, "python3", ProcessFate::StillRunning),
+            process(130, "sleep", ProcessFate::NoLongerRunning),
+        ],
+        Vec::new(),
+    )
     .or_fail()
 }
 

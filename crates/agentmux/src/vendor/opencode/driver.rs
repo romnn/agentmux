@@ -315,6 +315,7 @@ pub fn drive(plan_path: &Path) -> i32 {
             descendant_monitor
                 .map(DescendantMonitor::stop)
                 .unwrap_or_default(),
+            &[],
         );
         keep_left_running(&plan.turn(), left_running);
         eprintln!("agentmux: opencode did not offer stdout");
@@ -338,7 +339,7 @@ pub fn drive(plan_path: &Path) -> i32 {
         .unwrap_or_default();
     // opencode's input is its lease: it stays open until here, so a turn is never shut down
     // before it has ended or been cancelled.
-    let left_running = stop_server(&mut child, to_server, recorded_descendants);
+    let left_running = stop_server(&mut child, to_server, recorded_descendants, &[]);
     // What opencode said last reaches the turn's stderr before the driver's own reason does.
     drain_stderr(stderr_copier);
     if outcome != DriverOutcome::Cancelled {

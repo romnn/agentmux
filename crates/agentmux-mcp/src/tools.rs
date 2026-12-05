@@ -1255,7 +1255,8 @@ and have no time limit of their own:
   30 seconds to a caller that asked for progress. Under Claude Code a `wait` the host moved to the
   background reports its completion when the turn has truly finished.
 - The `agentmux wait <run_id> --turn <n>` command does the same from a shell, then prints the turn
-  and exits 0 if it completed, 10 if it failed and 11 if it was cancelled. Under Claude Code, run
+  and exits 0 if it completed, 10 if it failed, 11 if it was cancelled and 13 if it completed but
+  left work running, which agentmux stopped. Under Claude Code, run
   it with `run_in_background`, and its exit is the completion notice. Under Codex, which ends a
   tool call after its `tool_timeout_sec` however much progress the call reports, run it as a shell
   command and wait for that command to finish. Run it with the `AGENTMUX_STATE_DIR` this server
