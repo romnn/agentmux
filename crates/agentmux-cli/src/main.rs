@@ -153,7 +153,7 @@ async fn run_command(cli: Cli, store: RunStore) -> Result<()> {
             let waited = store
                 .wait_until_terminal(&status.run_id, Duration::from_secs(args.wait))
                 .await?;
-            report::answer(&store, &status.run_id, waited, cli.json)?;
+            report::answer(&store, &status.run_id, cli.json)?;
             exit_as(report::WaitStatus::of_turn(waited))
         }
         Command::Start(args) => {
@@ -181,7 +181,7 @@ async fn run_command(cli: Cli, store: RunStore) -> Result<()> {
             let waited = store
                 .wait_until_terminal(&status.run_id, Duration::from_secs(args.wait))
                 .await?;
-            report::answer(&store, &status.run_id, waited, cli.json)?;
+            report::answer(&store, &status.run_id, cli.json)?;
             exit_as(report::WaitStatus::of_turn(waited))
         }
         Command::ContinueFresh(args) => continue_fresh(&store, &args, cli.json),

@@ -208,20 +208,14 @@ fn warning_lines(warning: &Warning<'_>) -> Vec<String> {
     }
 }
 
-/// Print a consultation's transcript once the turn a wait ended on with `waited` has finished, or
-/// say how to wait for it if the wait gave up first.
+/// Print a finished consultation's transcript, or say where to find it if it is still running.
 ///
 /// # Errors
 ///
 /// Returns an error when the transcript cannot be read or serialised.
-pub fn answer(
-    store: &RunStore,
-    run_id: &RunId,
-    waited: Option<TurnState>,
-    json: bool,
-) -> Result<()> {
+pub fn answer(store: &RunStore, run_id: &RunId, json: bool) -> Result<()> {
     let (status, page) = store.view(run_id, 0, usize::MAX)?;
-    if waited == Some(TurnState::Running) {
+    if !status.is_terminal() {
         eprint!(
             "{}",
             indoc::formatdoc! {"
