@@ -58,6 +58,28 @@ const AGY: &str = indoc! {r#"
         reply "$original" "$result"
         exit 0
         ;;
+      *"trial with output after cancel"*)
+        update 'Working'
+        IFS= read -r steer
+        : > "$HOME/steer-received"
+        IFS= read -r cancel
+        reply "$original" '{"stopReason":"cancelled","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}'
+        update 'Late words'
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"2f1c6e0a-7d4b-4e1a-9c3f-5b8a0d2e6f71","update":{"sessionUpdate":"tool_call_update","toolCallId":"late","status":"failed","title":"Late tool"}}}\n'
+        reply "$steer" '{"stopReason":"end_turn","usage":{"inputTokens":7,"outputTokens":1,"totalTokens":8}}'
+        while IFS= read -r line; do :; done
+        exit 0
+        ;;
+      *"trial with a cancelled replacement"*)
+        update 'Working'
+        IFS= read -r steer
+        : > "$HOME/steer-received"
+        IFS= read -r cancel
+        reply "$original" '{"stopReason":"cancelled","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}'
+        reply "$steer" '{"stopReason":"cancelled","usage":{"inputTokens":7,"outputTokens":1,"totalTokens":8}}'
+        while IFS= read -r line; do :; done
+        exit 0
+        ;;
       *"trial with reversed responses"*)
         update 'Working'
         IFS= read -r steer
@@ -79,7 +101,7 @@ const AGY: &str = indoc! {r#"
     "#};
 
 struct TestRun {
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
     store: RunStore,
     id: RunId,
 }
@@ -126,7 +148,7 @@ fn start(question: &str) -> Result<TestRun> {
         label: None,
     })?;
     Ok(TestRun {
-        _root: root,
+        root,
         store,
         id: run.run_id,
     })
@@ -212,6 +234,94 @@ async fn the_replacement_sets_the_outcome_in_either_response_order() -> Result<(
         Ok(())
     };
     match tokio::time::timeout(Duration::from_secs(8), exercise).await {
+        Ok(result) => result,
+        Err(error) => {
+            store.cancel(id).await?;
+            Err(error).or_fail()
+        }
+    }
+}
+
+/// A turn cancelled with a steer in flight keeps what agy sends while it stops: the replacement's
+/// output and tool activity after the original prompt has answered, the steer it took, and both
+/// prompts' usage; and it ends cancelled even though the replacement answers that it completed.
+#[gtest]
+#[tokio::test]
+async fn a_cancelled_turn_keeps_what_agy_sends_while_it_stops() -> Result<()> {
+    let run = start("trial with output after cancel")?;
+    let TestRun { root, store, id } = &run;
+    let received = root.path().join("home/steer-received");
+    let exercise = async {
+        while !store.status(id)?.steerable {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let cancel = async {
+            while !received.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            store.cancel(id).await
+        };
+        let (steered, cancelled) = tokio::join!(store.steer(id, "Change direction"), cancel);
+        steered?;
+        cancelled?;
+        let settled = store
+            .wait_for_settlement(&store.pin_turn(id, Some(1))?)
+            .await?;
+        assert_that!(settled.outcome(), matches_pattern!(Outcome::Cancelled));
+        let transcript = store.page(id, 0, usize::MAX)?.text;
+        assert_that!(transcript, contains_substring("### user (steer)"));
+        assert_that!(transcript, contains_substring("Late words"));
+        assert_that!(
+            transcript,
+            contains_substring("agy reported a failed tool call: Late tool")
+        );
+        assert_that!(store.status(id)?.usage.input_tokens, some(eq(10)));
+        Ok(())
+    };
+    match tokio::time::timeout(Duration::from_secs(12), exercise).await {
+        Ok(result) => result,
+        Err(error) => {
+            store.cancel(id).await?;
+            Err(error).or_fail()
+        }
+    }
+}
+
+/// A steer whose replacement prompt agy cancels with the turn, before it shows any work, is
+/// unconfirmed rather than refused: agy may have taken it. Both prompts' usage is kept.
+#[gtest]
+#[tokio::test]
+async fn a_steer_cancelled_with_its_turn_is_unconfirmed() -> Result<()> {
+    let run = start("trial with a cancelled replacement")?;
+    let TestRun { root, store, id } = &run;
+    let received = root.path().join("home/steer-received");
+    let exercise = async {
+        while !store.status(id)?.steerable {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let cancel = async {
+            while !received.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            store.cancel(id).await
+        };
+        let (steered, cancelled) = tokio::join!(store.steer(id, "Change direction"), cancel);
+        cancelled?;
+        assert_that!(
+            steered.map_err(|error| error.to_string()),
+            err(all!(
+                contains_substring("agy cancelled the replacement prompt"),
+                contains_substring("Do not send it again blindly")
+            ))
+        );
+        assert_that!(
+            store.status(id)?.outcome,
+            matches_pattern!(Outcome::Cancelled)
+        );
+        assert_that!(store.status(id)?.usage.input_tokens, some(eq(10)));
+        Ok(())
+    };
+    match tokio::time::timeout(Duration::from_secs(12), exercise).await {
         Ok(result) => result,
         Err(error) => {
             store.cancel(id).await?;
