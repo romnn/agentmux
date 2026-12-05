@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Breaking: `ask` and `follow-up` exit with how their turn ended,** as `wait` does: 10 for a
+  failed turn, 11 for a cancelled one and 124 when `--wait` elapsed first, where they exited 0.
+
 - **`resume-follow-up-queue` refuses a consultation it cannot continue,** such as one whose turn
   failed before the delegate said anything, rather than succeeding and leaving the queue to be held
   again; the MCP tool `resume_follow_up_queue` does the same.

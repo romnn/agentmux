@@ -208,14 +208,17 @@ fn warning_lines(warning: &Warning<'_>) -> Vec<String> {
     }
 }
 
-/// Print a finished consultation's transcript, or say where to find it if it is still running.
+/// Print a finished consultation's transcript, or say where to find it if it is still running,
+/// and say how its newest turn ended, as `wait` would.
 ///
 /// # Errors
 ///
 /// Returns an error when the transcript cannot be read or serialised.
-pub fn answer(store: &RunStore, run_id: &RunId, json: bool) -> Result<()> {
+pub fn answer(store: &RunStore, run_id: &RunId, json: bool) -> Result<WaitStatus> {
     let (status, page) = store.view(run_id, 0, usize::MAX)?;
-    if !status.is_terminal() {
+    if status.is_terminal() {
+        transcript(&status, &page, json)?;
+    } else {
         eprint!(
             "{}",
             indoc::formatdoc! {"
@@ -226,9 +229,14 @@ pub fn answer(store: &RunStore, run_id: &RunId, json: bool) -> Result<()> {
                 turn = status.turns,
             }
         );
-        return self::status(&status, json);
+        self::status(&status, json)?;
     }
-    transcript(&status, &page, json)
+    Ok(match status.outcome.state() {
+        TurnState::Completed => WaitStatus::Completed,
+        TurnState::Failed => WaitStatus::Failed,
+        TurnState::Cancelled => WaitStatus::Cancelled,
+        TurnState::Running => WaitStatus::TimedOut,
+    })
 }
 
 /// Print a slice of a transcript.
@@ -320,7 +328,7 @@ pub async fn tail(store: &RunStore, args: &TailArgs, json: bool) -> Result<()> {
     }
 }
 
-/// How `agentmux wait` ended, as its exit status says it.
+/// How `agentmux wait`, or the wait of `ask` or `follow-up`, ended, as its exit status says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaitStatus {
     /// Every turn returned completed.
