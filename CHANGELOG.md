@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.8.0
+
 - **Breaking: `wait` exits 13 for a completed turn that left work running,** where it exited 0;
   this includes codex turns whose report already said so, and older turns waited on again. The
   commands agy left running as daemons are now named in that report, by label and pid, in
