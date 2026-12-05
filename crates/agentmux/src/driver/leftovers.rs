@@ -43,6 +43,9 @@ pub(super) struct ProcessArguments {
     pub(super) arguments: Vec<String>,
 }
 
+/// The shells agy runs a command in, by the name of their executable.
+const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
+
 /// The one process of `processes` running `command_line` as agy starts a command, a shell given
 /// it after `-c`, inside a sandbox's wrapper or not; `None` unless exactly one is.
 ///
@@ -52,10 +55,14 @@ pub(super) fn process_running(
     command_line: &str,
     processes: &[ProcessArguments],
 ) -> Option<ProcessIdentity> {
+    let is_shell = |program: &str| {
+        let name = program.rsplit('/').next().unwrap_or(program);
+        SHELLS.contains(&name)
+    };
     let mut matching = processes.iter().filter(|process| {
         matches!(
             process.arguments.as_slice(),
-            [.., flag, line] if flag == "-c" && line == command_line
+            [.., shell, flag, line] if is_shell(shell) && flag == "-c" && line == command_line
         )
     });
     let found = matching.next()?;
@@ -419,7 +426,8 @@ mod tests {
     }
 
     /// A command's process is the one shell running it after `-c`, inside a sandbox's wrapper or
-    /// not; one that merely has the command line among its arguments, or two shells, are none.
+    /// not; a process that merely has the command line among its arguments, even after a `-c` of
+    /// its own, or two shells, are none.
     #[gtest]
     fn a_commands_process_is_the_one_shell_running_its_command_line() {
         let processes = [
@@ -431,6 +439,8 @@ mod tests {
             ),
             arguments(23, &["cargo", "test"]),
             arguments(24, &["python3", "watcher.py", "--label", "cargo build"]),
+            arguments(27, &["grep", "-c", "cargo build"]),
+            arguments(28, &["/usr/bin/bash", "-c", "make lint"]),
             arguments(25, &["sh", "-c", "npm run dev"]),
             arguments(26, &["sh", "-c", "npm run dev"]),
         ];
@@ -444,6 +454,10 @@ mod tests {
         );
         assert_that!(process_running("cargo test", &processes), none());
         assert_that!(process_running("cargo build", &processes), none());
+        assert_that!(
+            process_running("make lint", &processes),
+            some(eq(identity(28)))
+        );
         assert_that!(process_running("npm run dev", &processes), none());
     }
 

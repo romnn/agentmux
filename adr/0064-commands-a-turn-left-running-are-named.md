@@ -32,8 +32,9 @@ When the turn ends, the calls still `in_progress`, or still `pending`, go to `dr
 **Each is named with the one process found running it.**
 Before closing the server's input, `stop_server` reads the arguments of the processes it already
 found, and keeps them in memory only.
-A command's process is the one below the server whose arguments end in `-c` and its command line,
-as agy starts it, inside a sandbox's wrapper or not (`driver::leftovers::process_running`).
+A command's process is the one below the server whose arguments end in a shell, `-c` and its
+command line, as agy starts it, inside a sandbox's wrapper or not
+(`driver::leftovers::process_running`).
 With no such process, or more than one, or another command with the same command line, the
 command is named without a pid; a shell that replaced itself with a single command no longer
 shows its command line, so such a command has none either.
@@ -69,7 +70,8 @@ completed turn.
 
 ## Consequences
 
-- A caller learns from `wait`'s exit status alone that a completed turn's work was cut short.
+- A caller learns from `wait`'s exit status alone that work was still running when a completed
+  turn ended, and may be incomplete.
 - A script that took any 0 as success and anything else as failure sees exit 13 where it saw 0,
   for agy and codex turns alike; this is a breaking change.
 - The command lines stay in the turn's capture, where every other tool call's input is.
