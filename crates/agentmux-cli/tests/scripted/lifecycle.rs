@@ -672,8 +672,12 @@ pub async fn chat(
         if let Some(status) = terminal.exit_status()? {
             break status;
         }
-        verify_that!(Instant::now() < deadline, eq(true))
-            .with_failure_message(|| "chat did not leave on Ctrl-C".to_owned())?;
+        verify_that!(Instant::now() < deadline, eq(true)).with_failure_message(|| {
+            format!(
+                "chat did not leave on Ctrl-C:\n{}",
+                terminal.screen().unwrap_or_default()
+            )
+        })?;
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     verify_that!(exited, eq(0)).with_failure_message(|| {
