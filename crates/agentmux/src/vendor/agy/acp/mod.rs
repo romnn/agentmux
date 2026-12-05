@@ -157,7 +157,12 @@ async fn connect(
         )
         .on_receive_request(
             async |request: wire::RequestPermissionRequest, responder, _| {
-                let outcome = permission_answer(plan.sandbox, request);
+                // Once the turn is being cancelled, ACP has a client answer every request so.
+                let outcome = if plan.turn().cancelling().exists() {
+                    wire::RequestPermissionOutcome::Cancelled
+                } else {
+                    permission_answer(plan.sandbox, request)
+                };
                 responder.respond(wire::RequestPermissionResponse::new(outcome))
             },
             agent_client_protocol::on_receive_request!(),
@@ -350,10 +355,7 @@ async fn cancel_prompt(
     connection.send_notification(wire::CancelNotification::new(prompting.session.clone()))?;
     let drain = async {
         while let Some(message) = prompting.receiver.recv().await {
-            if let Some(result) = prompting.take(message)? {
-                if let Ok(response) = result {
-                    prompts::record_usage(&mut prompting.capture, &response)?;
-                }
+            if prompting.take(message)?.is_some() {
                 break;
             }
         }
@@ -364,7 +366,6 @@ async fn cancel_prompt(
         .unwrap_or(Ok(()))
 }
 
-/// One turn's prompts on its ACP session, and the capture what agy sends for them goes to.
 struct Prompting {
     session: wire::SessionId,
     receiver: UnboundedReceiver<Traffic>,
@@ -374,8 +375,7 @@ struct Prompting {
 }
 
 impl Prompting {
-    /// Record one message agy sent, and return the turn's result once its last prompt has
-    /// finished.
+    /// Apply one ACP message, and return the turn's result once its last prompt has answered.
     fn take(
         &mut self,
         message: Traffic,

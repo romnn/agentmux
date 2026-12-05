@@ -78,9 +78,6 @@ impl Prompts {
                 .pending
                 .take_if(|steer| matches!(steer.overlap, Overlap::OriginalFinished(_)))
         {
-            if let Overlap::OriginalFinished(Ok(response)) = steer.overlap {
-                record_usage(capture, &response)?;
-            }
             self.accept(capture, &steer.claim)?;
             self.active = steer.prompt;
         }
@@ -90,17 +87,25 @@ impl Prompts {
     pub(super) fn finish(
         &mut self,
         prompt: u64,
-        result: PromptResult,
+        mut result: PromptResult,
         capture: &mut impl Write,
     ) -> agent_client_protocol::Result<Option<PromptResult>> {
+        // Recorded as it arrives, so a response's usage never waits on the other prompt's.
+        if let Ok(response) = &mut result
+            && let Some(usage) = response.usage.take()
+        {
+            record(
+                capture,
+                &capture::Event::Spent {
+                    usage: capture::prompt_usage(&usage),
+                },
+            )?;
+        }
         if prompt == self.active {
             let Some(mut steer) = self.pending.take() else {
                 return Ok(Some(result));
             };
             if let Overlap::ReplacementFinished(replacement) = steer.overlap {
-                if let Ok(response) = result {
-                    record_usage(capture, &response)?;
-                }
                 return Ok(Some(Ok(replacement)));
             }
             steer.overlap = Overlap::OriginalFinished(result);
@@ -110,21 +115,30 @@ impl Prompts {
         let Some(mut steer) = self.pending.take_if(|steer| steer.prompt == prompt) else {
             return Ok(None);
         };
-        let rejection = match &result {
+        // A replacement cancelled, or cut off by agy's exit, may have been taken before it ended.
+        let unanswered = match &result {
             Ok(response) if response.stop_reason == StopReason::Refusal => {
-                Some("agy refused the replacement prompt".to_owned())
+                Some(SteerReply::Rejected {
+                    reason: "agy refused the replacement prompt".to_owned(),
+                })
             }
             Ok(response) if response.stop_reason == StopReason::Cancelled => {
-                Some("agy cancelled the replacement prompt".to_owned())
+                Some(SteerReply::Unconfirmed {
+                    reason: "agy cancelled the replacement prompt".to_owned(),
+                })
             }
             Ok(_) => None,
-            Err(error) => Some(error.to_string()),
-        };
-        if let Some(reason) = rejection {
-            if let Ok(response) = result {
-                record_usage(capture, &response)?;
+            Err(error) if agent_client_protocol::is_incoming_transport_closed(error) => {
+                Some(SteerReply::Unconfirmed {
+                    reason: error.to_string(),
+                })
             }
-            self.reply(&steer.claim, &SteerReply::Rejected { reason });
+            Err(error) => Some(SteerReply::Rejected {
+                reason: error.to_string(),
+            }),
+        };
+        if let Some(reply) = unanswered {
+            self.reply(&steer.claim, &reply);
             return Ok(match steer.overlap {
                 Overlap::OriginalFinished(original) => Some(original),
                 _ => None,
@@ -132,10 +146,7 @@ impl Prompts {
         }
         let response = result?;
         self.accept(capture, &steer.claim)?;
-        if let Overlap::OriginalFinished(first) = steer.overlap {
-            if let Ok(response) = first {
-                record_usage(capture, &response)?;
-            }
+        if let Overlap::OriginalFinished(_) = steer.overlap {
             return Ok(Some(Ok(response)));
         }
         steer.overlap = Overlap::ReplacementFinished(response);
@@ -178,21 +189,6 @@ fn starts_prompt(update: &SessionUpdate) -> bool {
         SessionUpdate::AgentThoughtChunk(_) | SessionUpdate::ToolCall(_) => true,
         _ => false,
     }
-}
-
-pub(super) fn record_usage(
-    output: &mut impl Write,
-    response: &PromptResponse,
-) -> agent_client_protocol::Result<()> {
-    if let Some(usage) = &response.usage {
-        record(
-            output,
-            &capture::Event::Spent {
-                usage: capture::prompt_usage(usage),
-            },
-        )?;
-    }
-    Ok(())
 }
 
 pub(super) struct Progress {
