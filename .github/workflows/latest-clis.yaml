@@ -1,0 +1,78 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/SchemaStore/schemastore/refs/heads/master/src/schemas/json/github-workflow.json
+#
+# Each vendor CLI's newest release against the scripted-model tests, weekly, to learn of a release
+# that breaks agentmux before a user upgrades to it. test.yaml runs the same tests against the
+# pinned releases, which gate pull requests. A failing leg opens an issue, or comments on the one
+# it opened, and a later passing run closes it (.github/scripts/report-latest-cli.sh).
+name: latest-clis
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch: {}
+  # A change to the check runs it before it merges, without reporting.
+  pull_request:
+    paths:
+      - .github/workflows/latest-clis.yaml
+      - .github/scripts/install-latest-cli.sh
+      - .github/scripts/report-latest-cli.sh
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  MISE_GITHUB_TOKEN: ${{ github.token }}
+  MISE_AUTO_INSTALL: "0"
+  # Runners sometimes fail release downloads for several seconds, and mise's default three
+  # retries are spent within about three; twelve keep retrying for about two minutes.
+  MISE_HTTP_RETRIES: "12"
+
+jobs:
+  latest:
+    name: ${{ matrix.leg }} (latest release)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { leg: claude, vendor: claude, os: ubuntu-24.04 }
+          - { leg: codex, vendor: codex, os: ubuntu-24.04 }
+          - { leg: pi, vendor: pi, os: ubuntu-24.04 }
+          - { leg: opencode, vendor: opencode, os: ubuntu-24.04 }
+          - { leg: agy on Linux, vendor: agy, os: ubuntu-24.04 }
+          - { leg: agy on macOS, vendor: agy, os: macos-latest }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install: false
+          cache: true
+          env: false
+      - run: mise install aqua:nextest-rs/nextest/cargo-nextest
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Install the latest ${{ matrix.vendor }}
+        id: install
+        run: .github/scripts/install-latest-cli.sh ${{ matrix.vendor }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+      # The terminal sandboxes of codex and agy on Linux need unprivileged user namespaces, which
+      # Ubuntu's AppArmor restricts by default.
+      - name: Allow user namespaces
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # `chat` runs in a terminal of its own, which a private tmux server provides.
+      - name: Install tmux
+        run: command -v tmux || { if command -v apt-get >/dev/null; then sudo apt-get install -y tmux; else brew install tmux; fi; }
+      - name: Scripted-model tests
+        run: cargo nextest run -p agentmux-cli --features chat --test ${{ matrix.vendor }}_model --run-ignored only --no-tests fail
+      - name: Report
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        run: .github/scripts/report-latest-cli.sh "${{ matrix.leg }}" "${{ steps.install.outputs.version }}" "${{ job.status }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
