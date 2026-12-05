@@ -23,6 +23,7 @@ use std::fmt::Write as _;
 
 use agentmux::config::ModelRules;
 use agentmux::delegate::Delegate;
+use agentmux::left_running::LeftRunning;
 use agentmux::quota::{AccountQuota, Observation};
 use agentmux::report::{
     self, Warning, auto_resume_line, delegate_line, duration, earlier_failures_line, outcome_line,
@@ -759,6 +760,9 @@ pub struct SettledContext<'a> {
     pub questions: &'a [TurnQuestion],
     /// What each account had left when the settled turn failed for a rate limit, or nothing.
     pub quota: &'a [AccountQuota],
+    /// What the settled turn left running, as its transcript reports it, which a page that ends
+    /// early would leave out.
+    pub left_running: Option<&'a LeftRunning>,
 }
 
 /// What `wait` returns: a settled turn's transcript, under a header built from the settlement
@@ -779,6 +783,7 @@ pub fn settled(
         auto_resume,
         questions,
         quota,
+        left_running,
     } = *context;
     let id = settled.run_id();
     let turn = settled.turn_number();
@@ -817,6 +822,13 @@ pub fn settled(
     if let (Some(resume), Outcome::Failed { kind, .. }) = (auto_resume, settled.outcome()) {
         let advice = auto_resume_advice(resume, fixed_advice(*kind));
         let _ = writeln!(out, "resume:     {advice}");
+    }
+    if let Some(report) = left_running {
+        let line = report::left_running_line(&TurnLeftRunning {
+            turn: settled.turn_number(),
+            report: report.clone(),
+        });
+        let _ = writeln!(out, "warning:    {line}");
     }
     // Where else the work can go, as `status` reports it while the turn is the newest.
     for (position, line) in quota_block(quota, delegate).into_iter().enumerate() {

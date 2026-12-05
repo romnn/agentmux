@@ -932,10 +932,13 @@ fn what_a_turn_left_running_is_a_warning() -> Result<()> {
     };
     status.left_running = vec![TurnLeftRunning {
         turn: 2,
-        report: LeftRunning::of(vec![
-            process(1, ProcessFate::StillRunning),
-            process(2, ProcessFate::NoLongerRunning),
-        ])
+        report: LeftRunning::of(
+            vec![
+                process(1, ProcessFate::StillRunning),
+                process(2, ProcessFate::NoLongerRunning),
+            ],
+            Vec::new(),
+        )
         .or_fail()?,
     }];
     assert_that!(

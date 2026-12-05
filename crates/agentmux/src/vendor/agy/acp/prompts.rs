@@ -1,16 +1,17 @@
 //! ACP prompts that belong to one agentmux turn.
 
-use std::collections::HashSet;
 use std::io::Write;
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, PromptResponse, SessionUpdate, StopReason, ToolCallId, ToolCallStatus,
+    ContentBlock, PromptResponse, SessionUpdate, StopReason, ToolCallId, ToolCallStatus, ToolKind,
 };
 use tokio::time::Instant;
 
 use super::{capture, record};
+use crate::driver::RunningCommand;
 use crate::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply};
+use crate::left_running::bounded_name;
 
 pub(super) type PromptResult = agent_client_protocol::Result<Box<PromptResponse>>;
 
@@ -193,14 +194,25 @@ fn starts_prompt(update: &SessionUpdate) -> bool {
 
 pub(super) struct Progress {
     last: Instant,
-    tools: HashSet<ToolCallId>,
+    /// The tool calls agy has not finished, in the order it began them.
+    tools: Vec<(ToolCallId, ActiveCall)>,
+}
+
+/// A tool call agy has not finished, as its updates have described it so far; agy sends each
+/// field when it changes.
+#[derive(Default)]
+struct ActiveCall {
+    started: bool,
+    execute: bool,
+    label: Option<String>,
+    command_line: Option<String>,
 }
 
 impl Progress {
     pub(super) fn new() -> Self {
         Self {
             last: Instant::now(),
-            tools: HashSet::new(),
+            tools: Vec::new(),
         }
     }
 
@@ -210,12 +222,18 @@ impl Progress {
 
     pub(super) fn observe(&mut self, update: &SessionUpdate) {
         match update {
-            SessionUpdate::ToolCall(tool) => self.tool(&tool.tool_call_id, tool.status),
-            SessionUpdate::ToolCallUpdate(tool) => {
-                if let Some(status) = tool.fields.status {
-                    self.tool(&tool.tool_call_id, status);
-                }
-            }
+            SessionUpdate::ToolCall(tool) => self.tool(
+                &tool.tool_call_id,
+                Some(tool.status),
+                Some(tool.kind),
+                tool.raw_input.as_ref(),
+            ),
+            SessionUpdate::ToolCallUpdate(tool) => self.tool(
+                &tool.tool_call_id,
+                tool.fields.status,
+                tool.fields.kind,
+                tool.fields.raw_input.as_ref(),
+            ),
             SessionUpdate::AgentMessageChunk(_) | SessionUpdate::AgentThoughtChunk(_) => {
                 self.update();
             }
@@ -223,20 +241,70 @@ impl Progress {
         }
     }
 
-    fn tool(&mut self, id: &ToolCallId, status: ToolCallStatus) {
-        self.update();
-        match status {
-            ToolCallStatus::Pending | ToolCallStatus::InProgress => {
-                self.tools.insert(id.clone());
+    fn tool(
+        &mut self,
+        id: &ToolCallId,
+        status: Option<ToolCallStatus>,
+        kind: Option<ToolKind>,
+        input: Option<&serde_json::Value>,
+    ) {
+        let known = self.tools.iter().position(|(active, _)| active == id);
+        let index = match (status, known) {
+            (Some(ToolCallStatus::Pending | ToolCallStatus::InProgress), Some(index)) => {
+                self.update();
+                index
             }
-            _ => {
-                self.tools.remove(id);
+            (Some(ToolCallStatus::Pending | ToolCallStatus::InProgress), None) => {
+                self.update();
+                self.tools.push((id.clone(), ActiveCall::default()));
+                self.tools.len().saturating_sub(1)
             }
+            (Some(_), known) => {
+                self.update();
+                if let Some(index) = known {
+                    self.tools.remove(index);
+                }
+                return;
+            }
+            (None, Some(index)) => index,
+            (None, None) => return,
+        };
+        let Some((_, call)) = self.tools.get_mut(index) else {
+            return;
+        };
+        if let Some(status) = status {
+            call.started = status == ToolCallStatus::InProgress;
         }
+        if let Some(kind) = kind {
+            call.execute = kind == ToolKind::Execute;
+        }
+        let text = |key: &str| {
+            input
+                .and_then(|input| input.get(key))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+        call.command_line = text("CommandLine").or(call.command_line.take());
+        call.label = text("toolSummary").or(call.label.take());
     }
 
     pub(super) fn stalled(&self) -> bool {
         self.tools.is_empty() && self.last.elapsed() >= Duration::from_mins(15)
+    }
+
+    /// The commands agy had started, or was still asking leave to start, when it ended the turn.
+    pub(super) fn still_running(&self) -> Vec<RunningCommand> {
+        self.tools
+            .iter()
+            .filter(|(_, call)| call.execute)
+            .filter_map(|(_, call)| {
+                Some(RunningCommand {
+                    label: bounded_name(call.label.as_deref().unwrap_or("a command")),
+                    command_line: call.command_line.clone()?,
+                    started: call.started,
+                })
+            })
+            .collect()
     }
 }
 
@@ -246,6 +314,61 @@ mod tests {
     use googletest::prelude::*;
 
     use super::*;
+
+    /// A command agy started stays running until an update says otherwise, as agy's updates
+    /// merge into it; one only asked for is not started, and a finished one or a call that is no
+    /// command is left out.
+    #[gtest]
+    fn the_commands_agy_left_running_are_those_its_updates_never_finished() {
+        let mut commands = Progress::new();
+        let input = |command: &str, label: &str| serde_json::json!({"CommandLine": command, "toolSummary": label, "IsDaemon": true});
+        commands.observe(&SessionUpdate::ToolCall(
+            ToolCall::new("tests", "cargo test")
+                .kind(ToolKind::Execute)
+                .status(ToolCallStatus::Pending)
+                .raw_input(input("cargo test", "Unit test execution")),
+        ));
+        commands.observe(&SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            "tests",
+            ToolCallUpdateFields::new().status(ToolCallStatus::InProgress),
+        )));
+        commands.observe(&SessionUpdate::ToolCall(
+            ToolCall::new("build", "cargo build")
+                .kind(ToolKind::Execute)
+                .status(ToolCallStatus::InProgress)
+                .raw_input(input("cargo build", "Package build")),
+        ));
+        commands.observe(&SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            "build",
+            ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
+        )));
+        commands.observe(&SessionUpdate::ToolCall(
+            ToolCall::new("server", "npm run dev")
+                .kind(ToolKind::Execute)
+                .status(ToolCallStatus::Pending)
+                .raw_input(input("npm run dev", "Dev server startup")),
+        ));
+        commands.observe(&SessionUpdate::ToolCall(
+            ToolCall::new("read", "src/lib.rs")
+                .kind(ToolKind::Read)
+                .status(ToolCallStatus::InProgress),
+        ));
+        assert_that!(
+            commands.still_running(),
+            elements_are![
+                eq(&RunningCommand {
+                    label: "Unit test execution".to_owned(),
+                    command_line: "cargo test".to_owned(),
+                    started: true,
+                }),
+                eq(&RunningCommand {
+                    label: "Dev server startup".to_owned(),
+                    command_line: "npm run dev".to_owned(),
+                    started: false,
+                }),
+            ]
+        );
+    }
 
     /// A reported tool pauses the inactivity timer until its terminal update.
     #[gtest]

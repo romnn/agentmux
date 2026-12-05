@@ -863,10 +863,26 @@ fn left_running(
         record.or(files.exit.as_ref()),
         Some(ExitRecord::Cancelled { .. })
     );
-    if !outcome.is_terminal() || !delegate_gone || cancelled || files.dir.cancelling().exists() {
+    if !outcome.is_terminal() || !delegate_gone {
         return Ok(None);
     }
-    let path = files.dir.left_running();
+    read_left_running(&files.dir, cancelled)
+}
+
+/// What the turn in `dir`, over and its delegate gone, left running, unless it was `cancelled`
+/// or is being cancelled; see [`left_running`] for why both decide it.
+///
+/// # Errors
+///
+/// Returns [`RunError::Io`] when the record is there but cannot be read.
+pub(super) fn read_left_running(
+    dir: &TurnDir,
+    cancelled: bool,
+) -> Result<Option<LeftRunning>, RunError> {
+    if cancelled || dir.cancelling().exists() {
+        return Ok(None);
+    }
+    let path = dir.left_running();
     LeftRunning::read(&path).map_err(|source| RunError::Io {
         context: format!("reading {}", path.display()),
         source,

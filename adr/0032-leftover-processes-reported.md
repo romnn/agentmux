@@ -91,7 +91,9 @@ that event. `RunStatus::left_running` carries every turn's report, serialised fo
   reported.
 - A job still below a live command shell when the turn ends is stopped, by codex or by the sweep,
   but not reported: it cannot be told from an MCP server's child that codex had signalled and that
-  had not yet gone. So is anything first seen while the server shuts down. When the server crashes,
+  had not yet gone (superseded by [0064](0064-commands-a-turn-left-running-are-named.md) for a
+  command the delegate itself says is still running, which is named). So is anything first seen
+  while the server shuts down. When the server crashes,
   its children are reported only once the system has moved them out of its tree, which a read in
   the moment of the crash may not yet see.
 - A delegate may still ignore the notice; the report is what tells the caller then.

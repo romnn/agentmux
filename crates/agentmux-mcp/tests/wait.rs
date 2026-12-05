@@ -56,7 +56,7 @@ struct Connected {
     store: Arc<RunStore>,
     launcher: Arc<ScriptedLauncher>,
     run_id: String,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 async fn connected() -> Result<Connected> {
@@ -110,7 +110,7 @@ async fn connected_to(events: &str) -> Result<Connected> {
         store,
         launcher,
         run_id: started.run_id.to_string(),
-        _dir: dir,
+        dir,
     })
 }
 
@@ -231,6 +231,56 @@ async fn a_settled_wait_says_what_the_turn_asked() -> Result<()> {
         contains_substring("only a `follow_up` can reply now, where `status` reports")
     );
     assert_that!(transcript, contains_substring("### assistant (question)"));
+    Ok(())
+}
+
+/// A settled `wait` says what the turn left running in its header, so a page that ends before the
+/// transcript's own warning still carries it.
+#[gtest]
+#[tokio::test(start_paused = true)]
+async fn a_settled_wait_says_what_the_turn_left_running() -> Result<()> {
+    let connected = connected().await?;
+    std::fs::write(
+        connected
+            .dir
+            .path()
+            .join("runs")
+            .join(&connected.run_id)
+            .join("turns/0001/left-running.json"),
+        serde_json::json!({
+            "version": 1,
+            "processes": [],
+            "commands": [{"label": "Unit test execution", "pid": 4242, "fate": "no_longer_running"}],
+        })
+        .to_string(),
+    )
+    .or_fail()?;
+    connected
+        .launcher
+        .mark_process_gone(connected.launcher.launch_handle(0));
+    let request = tool_request(
+        "wait",
+        &serde_json::json!({ "run_id": connected.run_id, "max_bytes": 16 }),
+    )?;
+    let handle = connected
+        .client
+        .send_cancellable_request(request, PeerRequestOptions::no_options())
+        .await
+        .or_fail()?;
+    let response = tokio::time::timeout(Duration::from_secs(10), handle.await_response())
+        .await
+        .or_fail()?
+        .or_fail()?;
+    let text = answer_text(response)?;
+
+    let (header, _) = text.split_once("\n---\n").or_fail()?;
+    assert_that!(
+        header,
+        contains_substring(
+            "warning:    turn 1 ended with the delegate still running 1 background command: \
+             Unit test execution (pid 4242, no longer running)"
+        )
+    );
     Ok(())
 }
 

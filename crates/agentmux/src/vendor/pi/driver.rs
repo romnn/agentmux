@@ -186,6 +186,7 @@ pub fn drive(plan_path: &Path) -> i32 {
             descendant_monitor
                 .map(DescendantMonitor::stop)
                 .unwrap_or_default(),
+            &[],
         );
         keep_left_running(&plan.turn(), left_running);
         eprintln!("agentmux: pi did not offer stdio");
@@ -206,7 +207,7 @@ pub fn drive(plan_path: &Path) -> i32 {
     let recorded_descendants = descendant_monitor
         .map(DescendantMonitor::stop)
         .unwrap_or_default();
-    let left_running = stop_server(&mut child, input, recorded_descendants);
+    let left_running = stop_server(&mut child, input, recorded_descendants, &[]);
     if outcome != DriverOutcome::Cancelled {
         keep_left_running(&plan.turn(), left_running);
     }

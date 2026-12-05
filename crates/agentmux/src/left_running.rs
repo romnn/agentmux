@@ -10,9 +10,12 @@
 //! This record says which processes were still running once the server had exited, outside the
 //! server's process tree, and whether each still was after agentmux had signalled it, so the
 //! transcript and `status` can say it.
+//! It also names the commands a delegate said were still running when it ended the turn, which
+//! agy does for a command it started as a daemon (ADR 0064,
+//! `adr/0064-commands-a-turn-left-running-are-named.md`).
 //!
-//! The record names each process by pid, start time and process name, never by its arguments,
-//! which can carry secrets.
+//! The record names each process by pid, start time and process name, and each command by the
+//! label its delegate gave it, never by arguments, which can carry secrets.
 
 use std::path::Path;
 
@@ -37,6 +40,23 @@ pub struct LeftRunning {
     /// How many more there were, by what became of them.
     #[serde(default)]
     pub omitted: OmittedProcesses,
+    /// The commands the delegate said were still running when it ended the turn, at most
+    /// [`MAX_PROCESSES`] of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<LeftCommand>,
+}
+
+/// A command the delegate said was still running when it ended the turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftCommand {
+    /// What the delegate called it, as [`bounded_name`] keeps it; never its command line.
+    pub label: String,
+    /// The process found running it, when exactly one was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// What became of that process once agentmux had signalled it; `None` without a pid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fate: Option<ProcessFate>,
 }
 
 /// One process a turn left running.
@@ -76,15 +96,16 @@ pub struct OmittedProcesses {
 }
 
 impl LeftRunning {
-    /// The record of `processes`, or `None` when there are none.
+    /// The record of `processes` and `commands`, or `None` when there are neither.
     ///
     /// Those still running are named first, in the order given otherwise, and those beyond
-    /// [`MAX_PROCESSES`] are only counted.
+    /// [`MAX_PROCESSES`] are only counted; commands beyond it are left out.
     #[must_use]
-    pub fn of(mut processes: Vec<LeftProcess>) -> Option<Self> {
-        if processes.is_empty() {
+    pub fn of(mut processes: Vec<LeftProcess>, mut commands: Vec<LeftCommand>) -> Option<Self> {
+        if processes.is_empty() && commands.is_empty() {
             return None;
         }
+        commands.truncate(MAX_PROCESSES);
         // Stable, so the order given survives within each fate.
         processes.sort_by_key(|process| process.fate != ProcessFate::StillRunning);
         let unnamed = processes.split_off(processes.len().min(MAX_PROCESSES));
@@ -100,6 +121,7 @@ impl LeftRunning {
             version: VERSION,
             processes,
             omitted,
+            commands,
         })
     }
 
@@ -165,9 +187,14 @@ impl LeftRunning {
             version,
             mut processes,
             mut omitted,
+            mut commands,
         } = record;
         for process in &mut processes {
             process.name = bounded_name(&process.name);
+        }
+        commands.truncate(MAX_PROCESSES);
+        for command in &mut commands {
+            command.label = bounded_name(&command.label);
         }
         for process in processes.split_off(processes.len().min(MAX_PROCESSES)) {
             let count = match process.fate {
@@ -176,13 +203,15 @@ impl LeftRunning {
             };
             *count = count.saturating_add(1);
         }
-        Ok(
-            (!processes.is_empty() || omitted != OmittedProcesses::default()).then_some(Self {
-                version,
-                processes,
-                omitted,
-            }),
-        )
+        Ok((!processes.is_empty()
+            || omitted != OmittedProcesses::default()
+            || !commands.is_empty())
+        .then_some(Self {
+            version,
+            processes,
+            omitted,
+            commands,
+        }))
     }
 
     /// What became of the processes, as a clause such as `2 are no longer running and 1 still
@@ -222,6 +251,34 @@ impl LeftRunning {
     pub fn pronoun(&self) -> &'static str {
         if self.count() == 1 { "it" } else { "them" }
     }
+}
+
+impl LeftCommand {
+    /// The command as a report names it, such as `Unit test execution (pid 4242, no longer
+    /// running)`.
+    #[must_use]
+    pub fn described(&self) -> String {
+        let label = &self.label;
+        match (self.pid, self.fate) {
+            (Some(pid), Some(ProcessFate::StillRunning)) => {
+                format!("{label} (pid {pid}, still running)")
+            }
+            (Some(pid), _) => format!("{label} (pid {pid}, no longer running)"),
+            (None, _) => format!("{label} (its process was not identified)"),
+        }
+    }
+}
+
+/// The commands as a report lists them, and how many: `1 background command: …`.
+#[must_use]
+pub fn commands_listed(commands: &[LeftCommand]) -> String {
+    let count = commands.len();
+    let described: Vec<String> = commands.iter().map(LeftCommand::described).collect();
+    format!(
+        "{count} background {}: {}",
+        if count == 1 { "command" } else { "commands" },
+        described.join(", ")
+    )
 }
 
 fn is_or_are(count: u64) -> &'static str {
@@ -275,13 +332,13 @@ mod tests {
     /// are counted by fate.
     #[gtest]
     fn a_record_names_the_still_running_first_and_counts_the_rest() -> Result<()> {
-        assert_that!(LeftRunning::of(Vec::new()), none());
+        assert_that!(LeftRunning::of(Vec::new(), Vec::new()), none());
 
         let mut processes: Vec<LeftProcess> = (0..60)
             .map(|pid| process(pid, ProcessFate::NoLongerRunning))
             .collect();
         processes.push(process(100, ProcessFate::StillRunning));
-        let record = LeftRunning::of(processes).or_fail()?;
+        let record = LeftRunning::of(processes, Vec::new()).or_fail()?;
 
         assert_that!(record.processes, len(eq(MAX_PROCESSES)));
         assert_that!(
@@ -326,7 +383,7 @@ mod tests {
                 .zip(1..)
                 .map(|(fate, pid)| process(pid, *fate))
                 .collect();
-            let record = LeftRunning::of(processes).or_fail()?;
+            let record = LeftRunning::of(processes, Vec::new()).or_fail()?;
             Ok(Phrases {
                 processes: record.processes_phrase(),
                 fates: record.fates(),
@@ -397,7 +454,8 @@ mod tests {
         std::fs::write(&path, "{").or_fail()?;
         assert_that!(LeftRunning::read(&path).or_fail()?, none());
 
-        let mut record = LeftRunning::of(vec![process(1, ProcessFate::StillRunning)]).or_fail()?;
+        let mut record =
+            LeftRunning::of(vec![process(1, ProcessFate::StillRunning)], Vec::new()).or_fail()?;
         record.version = 2;
         std::fs::write(&path, serde_json::to_string(&record).or_fail()?).or_fail()?;
         assert_that!(LeftRunning::read(&path).or_fail()?, none());

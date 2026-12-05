@@ -60,7 +60,8 @@ use std::time::{Duration, Instant};
 use crate::delegate::{Billing, scrub_billing_env};
 use crate::left_running::{LeftRunning, bounded_name};
 use crate::run::layout::TurnDir;
-use leftovers::{Cohort, ProcessIdentity, SeenProcess};
+pub(crate) use leftovers::RunningCommand;
+use leftovers::{Cohort, ProcessArguments, ProcessIdentity, SeenProcess};
 
 /// How often the cancel marker, the mailbox and the server process are looked at while a turn
 /// runs.
@@ -388,12 +389,16 @@ fn copy_redacted(from: impl std::io::Read, secret: &str, to: &mut impl std::io::
 /// Once the polite signal's grace is over, every read for [`KILL_GRACE`] longer kills what it
 /// finds, so a process forked during the sweep is still caught.
 ///
+/// `commands` are the delegate's own commands it said were still running when it ended the
+/// turn; each is named in the report, with the process found running it in the first read.
+///
 /// Returns what the turn left running, as a [`Cohort`] decides it from these reads, and what
 /// became of each once it was signalled; `None` when it left nothing.
 pub(crate) fn stop_server(
     child: &mut Child,
     input: impl Sized,
     recorded_descendants: Vec<ProcessIdentity>,
+    commands: &[RunningCommand],
 ) -> Option<LeftRunning> {
     let driver_pid = std::process::id();
     // The server is stopped and waited for through `child`; once waited for, its pid is free
@@ -404,6 +409,9 @@ pub(crate) fn stop_server(
     // tree.
     let before_eof = process_tree(driver_pid);
     let mut cohort = Cohort::new(server_pid, &before_eof, &recorded_descendants);
+    if !commands.is_empty() {
+        cohort.name_commands(commands, &arguments_of(&before_eof));
+    }
     let mut known_descendants = recorded_descendants;
     add_unseen(
         &mut known_descendants,
@@ -668,6 +676,39 @@ fn process_tree(root: u32) -> Vec<SeenProcess> {
         }
     }
     found
+}
+
+/// The arguments of each of `processes` that still has the start time recorded for it, read to
+/// recognise the commands a delegate named and kept no longer.
+fn arguments_of(processes: &[SeenProcess]) -> Vec<ProcessArguments> {
+    let pids: Vec<sysinfo::Pid> = processes
+        .iter()
+        .map(|process| sysinfo::Pid::from_u32(process.identity.pid))
+        .collect();
+    let Ok(mut system) = sysinfo::System::new() else {
+        return Vec::new();
+    };
+    system.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::Some(&pids),
+        true,
+        sysinfo::ProcessRefreshKind::nothing()
+            .without_tasks()
+            .with_cmd(sysinfo::UpdateKind::Always),
+    );
+    processes
+        .iter()
+        .filter_map(|seen| {
+            let process = system.process(sysinfo::Pid::from_u32(seen.identity.pid))?;
+            (process.start_time() == seen.identity.start_time_secs).then(|| ProcessArguments {
+                identity: seen.identity,
+                arguments: process
+                    .cmd()
+                    .iter()
+                    .map(|argument| argument.to_string_lossy().into_owned())
+                    .collect(),
+            })
+        })
+        .collect()
 }
 
 /// [`process_tree`], without what only the sweep's report needs.

@@ -66,8 +66,9 @@ pub enum Command {
     /// first.
     /// Waiting too long is never fatal: the consultation keeps running and its id is printed so it
     /// can be collected later.
-    /// The exit status says how the turn ended, as `wait`'s does: 0 completed, 10 failed,
-    /// 11 cancelled, 124 when `--wait` elapsed first.
+    /// The exit status says how the turn ended: 0 completed, 10 failed, 11 cancelled, 124 when
+    /// `--wait` elapsed first; never `wait`'s 13, since the wait can end before agentmux knows
+    /// what the turn left running.
     Ask(AskArgs),
 
     /// Begin a consultation and return immediately.
@@ -120,8 +121,9 @@ pub enum Command {
     /// Returns only once each turn's transcript is published and final, never on a transcript
     /// that merely looks finished, and as long as that takes unless `--timeout` says otherwise.
     /// The exit status says how it ended: 0 completed, 10 failed, 11 cancelled, 12 when the
-    /// delegate asked a question first under `--or-delegate-question`, 124 when the timeout passed
-    /// first, 1 when agentmux itself failed and 2 for arguments it cannot act on.
+    /// delegate asked a question first under `--or-delegate-question`, 13 when it completed but
+    /// left work running, 124 when the timeout passed first, 1 when agentmux itself failed and 2
+    /// for arguments it cannot act on.
     /// Run it in a background shell and its exit is the completion notice.
     Wait(WaitArgs),
 

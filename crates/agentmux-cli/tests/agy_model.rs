@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 use agentmux::delegate::{AccountChoice, Delegate, Isolation, ModelId, Permissions, SandboxMode};
 use agentmux::launch::ProcessLauncher;
+use agentmux::left_running::{LeftCommand, ProcessFate};
 use agentmux::run::{Retention, RunStore, StartRequest};
 use agentmux::transcript::Outcome;
 use googletest::prelude::*;
@@ -445,6 +446,58 @@ async fn a_full_access_agy_turn_over_acp_writes_with_its_file_tool() -> Result<(
         matches_pattern!(Outcome::Completed { .. })
     );
     assert_that!(consulted.transcript, contains_substring("WRITE_FINISHED"));
+    Ok(())
+}
+
+/// A command agy started as a daemon, which it does not wait for, is named in what the turn left
+/// running, with its label, the process that ran it and that it is no longer running, as issue
+/// 200 found it was not: the sweep stopped it, and nothing said so.
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs agy installed; CI's agy job runs it"]
+async fn a_command_agy_left_running_as_a_daemon_is_named() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let checkout = root.path().join("checkout");
+    std::fs::create_dir_all(checkout.join(".git")).or_fail()?;
+    let call = json!({"functionCall": {"name": "run_command", "args": {
+        "CommandLine": "sleep 60; echo DAEMON_DONE",
+        "toolSummary": "Slow daemon",
+        "WaitMsBeforeAsync": 500,
+        "IsDaemon": true,
+    }}});
+    let consulted = consult(
+        root.path(),
+        None,
+        SandboxMode::DangerFullAccess,
+        &checkout,
+        "Start the slow daemon.",
+        call,
+        "Waiting for the daemon.",
+    )
+    .await?;
+
+    assert_that!(consulted.mode.as_deref(), some(eq("app_server")));
+    assert_that!(
+        consulted.status.outcome,
+        matches_pattern!(Outcome::Completed { .. })
+    );
+    let reports = &consulted.status.left_running;
+    let commands = reports
+        .first()
+        .map(|left| left.report.commands.clone())
+        .unwrap_or_default();
+    assert_that!(
+        commands,
+        elements_are![matches_pattern!(LeftCommand {
+            label: eq("Slow daemon"),
+            pid: some(anything()),
+            fate: some(eq(&ProcessFate::NoLongerRunning)),
+        })]
+    );
+    assert_that!(
+        consulted.transcript,
+        contains_substring("the delegate was still running 1 background command: Slow daemon")
+    );
     Ok(())
 }
 

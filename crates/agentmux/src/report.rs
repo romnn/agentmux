@@ -192,12 +192,23 @@ impl RunStatus {
 pub fn left_running_line(left_running: &TurnLeftRunning) -> String {
     let TurnLeftRunning { turn, report } = left_running;
     let them = report.pronoun();
-    format!(
-        "turn {turn} left {} running outside the delegate CLI's process tree after the CLI \
-         exited; agentmux signalled {them} to stop, and {} — work in {them} may be incomplete",
-        report.processes_phrase(),
-        report.fates(),
-    )
+    let mut parts = Vec::new();
+    if report.count() > 0 {
+        parts.push(format!(
+            "turn {turn} left {} running outside the delegate CLI's process tree after the CLI \
+             exited; agentmux signalled {them} to stop, and {} — work in {them} may be incomplete",
+            report.processes_phrase(),
+            report.fates(),
+        ));
+    }
+    if !report.commands.is_empty() {
+        parts.push(format!(
+            "turn {turn} ended with the delegate still running {} — work in it may be \
+             incomplete",
+            crate::left_running::commands_listed(&report.commands),
+        ));
+    }
+    parts.join("; ")
 }
 
 /// How many questions [`asked_summary_lines`] shows at most, newest kept.

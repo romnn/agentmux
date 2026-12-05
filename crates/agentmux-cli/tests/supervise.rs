@@ -668,6 +668,77 @@ fn ask_and_follow_up_exit_with_how_their_turn_ended() -> Result<()> {
     Ok(())
 }
 
+/// `agentmux wait` exits 13 for a completed turn that left work running, and names the commands
+/// in the report, as `status` and the transcript do; a cancelled turn's report is the
+/// cancellation's doing, so its wait still exits 11.
+#[gtest]
+fn a_turn_that_left_work_running_exits_13_unless_it_was_cancelled() -> Result<()> {
+    let report = serde_json::json!({
+        "version": 1,
+        "processes": [],
+        "commands": [{"label": "Unit test execution", "pid": 4242, "fate": "no_longer_running"}],
+    })
+    .to_string();
+    for (cancel, expected) in [(false, 13), (true, 11)] {
+        let machine = machine(&FakeRun {
+            stdout: if cancel { "" } else { fixtures::CLAUDE_HAPPY },
+            stderr: "",
+            exit_code: 0,
+        })?;
+        let run_id = machine.start()?;
+        std::fs::write(
+            machine
+                .run_dir(&run_id)
+                .join("turns/0001/left-running.json"),
+            &report,
+        )
+        .or_fail()?;
+        if cancel {
+            let cancelled =
+                run_in_background(machine.agentmux(&["cancel", &run_id]))?.finish(COMMAND_LIMIT)?;
+            assert_that!(cancelled.status.success(), eq(true));
+        } else {
+            machine.release()?;
+        }
+        let waited = machine
+            .spawn_wait(&run_id, &["--json"])?
+            .finish(Duration::from_secs(20))?;
+        assert_that!(
+            waited.status.code(),
+            some(eq(expected)),
+            "{}",
+            waited.stderr
+        );
+        let waited: serde_json::Value = serde_json::from_str(&waited.stdout).or_fail()?;
+        let named = waited.pointer("/settled/0/left_running/commands/0/label");
+        let status =
+            run_in_background(machine.agentmux(&["status", &run_id]))?.finish(COMMAND_LIMIT)?;
+        if cancel {
+            assert_that!(named, none());
+            assert_that!(
+                status.stdout,
+                not(contains_substring("Unit test execution"))
+            );
+        } else {
+            assert_that!(named, some(eq(&serde_json::json!("Unit test execution"))));
+            assert_that!(
+                status.stdout,
+                contains_substring("Unit test execution (pid 4242, no longer running)")
+            );
+            let transcript =
+                std::fs::read_to_string(machine.run_dir(&run_id).join("transcript.md"))
+                    .or_fail()?;
+            assert_that!(
+                transcript,
+                contains_substring(
+                    "the delegate was still running 1 background command: Unit test execution"
+                )
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A label given to `agentmux start` comes back from `wait --json` and `list --json`, and
 /// `list` finds the consultation by it and by its state.
 #[gtest]

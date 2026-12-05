@@ -18,8 +18,56 @@
 //!
 //! A job still below a live command shell when the turn ends is stopped, by codex or by the
 //! sweep, and not reported; nor is a process first seen once the server is shutting down.
+//!
+//! A delegate that says which of its commands were still running when it ended the turn, as agy
+//! does for a command it started as a daemon, has those named too, each with the one process
+//! below the server found running it, if exactly one was (ADR 0064).
 
-use crate::left_running::{LeftProcess, LeftRunning, ProcessFate};
+use crate::left_running::{LeftCommand, LeftProcess, LeftRunning, ProcessFate};
+
+/// A command its delegate said was still running when it ended the turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RunningCommand {
+    /// What the delegate called it, which a report shows.
+    pub(crate) label: String,
+    /// Its command line, kept only to recognise its process, never reported.
+    pub(crate) command_line: String,
+    /// Whether the delegate had started it, rather than still asking leave to.
+    pub(crate) started: bool,
+}
+
+/// A process below the server, with its arguments, read only to recognise a command's process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ProcessArguments {
+    pub(super) identity: ProcessIdentity,
+    pub(super) arguments: Vec<String>,
+}
+
+/// The shells agy runs a command in, by the name of their executable.
+const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
+
+/// The one process of `processes` running `command_line` as agy starts a command, a shell given
+/// it after `-c`, inside a sandbox's wrapper or not; `None` unless exactly one is.
+///
+/// A shell that replaced itself with a single command no longer shows its command line, so such a
+/// command has no process here.
+pub(super) fn process_running(
+    command_line: &str,
+    processes: &[ProcessArguments],
+) -> Option<ProcessIdentity> {
+    let is_shell = |program: &str| {
+        let name = program.rsplit('/').next().unwrap_or(program);
+        SHELLS.contains(&name)
+    };
+    let mut matching = processes.iter().filter(|process| {
+        matches!(
+            process.arguments.as_slice(),
+            [.., shell, flag, line] if is_shell(shell) && flag == "-c" && line == command_line
+        )
+    });
+    let found = matching.next()?;
+    matching.next().is_none().then_some(found.identity)
+}
 
 /// A process recognised by its pid and its start time, so a later holder of the pid is told
 /// apart.
@@ -47,6 +95,11 @@ pub(super) struct Cohort {
     candidates: Vec<ProcessIdentity>,
     /// What the turn left running, in the order the sweep first met it.
     members: Vec<SeenProcess>,
+    /// The server and what ran below it before its input closed, where a command's process is.
+    below_server: Vec<u32>,
+    /// The commands the delegate said were still running, each with the process found running
+    /// it.
+    commands: Vec<(String, Option<ProcessIdentity>)>,
 }
 
 impl Cohort {
@@ -90,6 +143,39 @@ impl Cohort {
         Self {
             candidates,
             members: Vec::new(),
+            below_server,
+            commands: Vec::new(),
+        }
+    }
+
+    /// Name `commands`, the delegate's still running ones, each with its process among
+    /// `processes` below the server before its input closed.
+    ///
+    /// Two commands with the same command line cannot be told apart, so neither gets a process.
+    /// A command the delegate had not started yet is named only if its process is found, which
+    /// says it did start.
+    pub(super) fn name_commands(
+        &mut self,
+        commands: &[RunningCommand],
+        processes: &[ProcessArguments],
+    ) {
+        let below_server: Vec<ProcessArguments> = processes
+            .iter()
+            .filter(|process| self.below_server.contains(&process.identity.pid))
+            .cloned()
+            .collect();
+        for command in commands {
+            let alone = commands
+                .iter()
+                .filter(|other| other.command_line == command.command_line)
+                .count()
+                == 1;
+            let process = alone
+                .then(|| process_running(&command.command_line, &below_server))
+                .flatten();
+            if command.started || process.is_some() {
+                self.commands.push((command.label.clone(), process));
+            }
         }
     }
 
@@ -114,12 +200,17 @@ impl Cohort {
 
     /// Whether the turn left nothing running.
     pub(super) fn is_empty(&self) -> bool {
-        self.members.is_empty()
+        self.members.is_empty() && self.commands.is_empty()
     }
 
-    /// Who is in the cohort, to look at once more after the last signal.
+    /// Who is in the cohort, and the commands' processes, to look at once more after the last
+    /// signal.
     pub(super) fn identities(&self) -> Vec<ProcessIdentity> {
-        self.members.iter().map(|member| member.identity).collect()
+        self.members
+            .iter()
+            .map(|member| member.identity)
+            .chain(self.commands.iter().filter_map(|(_, process)| *process))
+            .collect()
     }
 
     /// The report of the cohort, each member's fate read from `still_alive`, what the last look
@@ -134,15 +225,29 @@ impl Cohort {
                     pid: identity.pid,
                     start_time_secs: identity.start_time_secs,
                     name,
-                    fate: if still_alive.contains(&identity) {
-                        ProcessFate::StillRunning
-                    } else {
-                        ProcessFate::NoLongerRunning
-                    },
+                    fate: fate(still_alive, identity),
                 }
             })
             .collect();
-        LeftRunning::of(processes)
+        let commands = self
+            .commands
+            .into_iter()
+            .map(|(label, process)| LeftCommand {
+                label,
+                pid: process.map(|identity| identity.pid),
+                fate: process.map(|identity| fate(still_alive, identity)),
+            })
+            .collect();
+        LeftRunning::of(processes, commands)
+    }
+}
+
+/// What became of `identity`, from `still_alive`, what the last look found alive.
+fn fate(still_alive: &[ProcessIdentity], identity: ProcessIdentity) -> ProcessFate {
+    if still_alive.contains(&identity) {
+        ProcessFate::StillRunning
+    } else {
+        ProcessFate::NoLongerRunning
     }
 }
 
@@ -150,9 +255,11 @@ impl Cohort {
 mod tests {
     use googletest::prelude::*;
 
-    use super::{Cohort, ProcessIdentity, SeenProcess};
+    use super::{
+        Cohort, ProcessArguments, ProcessIdentity, RunningCommand, SeenProcess, process_running,
+    };
     use crate::left_running::{
-        LeftProcess, LeftRunning, MAX_PROCESSES, OmittedProcesses, ProcessFate,
+        LeftCommand, LeftProcess, LeftRunning, MAX_PROCESSES, OmittedProcesses, ProcessFate,
     };
 
     const DRIVER: u32 = 10;
@@ -224,6 +331,7 @@ mod tests {
                 version: crate::left_running::VERSION,
                 processes: vec![left(40, "sleep", ProcessFate::StillRunning)],
                 omitted: OmittedProcesses::default(),
+                commands: Vec::new(),
             }))
         );
     }
@@ -296,6 +404,131 @@ mod tests {
         );
         assert_that!(report.count(), eq(70));
         assert_that!(report.still_running(), eq(10));
+        Ok(())
+    }
+
+    fn arguments(pid: u32, arguments: &[&str]) -> ProcessArguments {
+        ProcessArguments {
+            identity: identity(pid),
+            arguments: arguments
+                .iter()
+                .map(|&argument| argument.to_owned())
+                .collect(),
+        }
+    }
+
+    fn command(label: &str, command_line: &str, started: bool) -> RunningCommand {
+        RunningCommand {
+            label: label.to_owned(),
+            command_line: command_line.to_owned(),
+            started,
+        }
+    }
+
+    /// A command's process is the one shell running it after `-c`, inside a sandbox's wrapper or
+    /// not; a process that merely has the command line among its arguments, even after a `-c` of
+    /// its own, or two shells, are none.
+    #[gtest]
+    fn a_commands_process_is_the_one_shell_running_its_command_line() {
+        let processes = [
+            arguments(20, &["bash", "-c", "sleep 30; touch done"]),
+            arguments(21, &["sleep", "30"]),
+            arguments(
+                22,
+                &["bwrap", "--ro-bind", "/", "/", "bash", "-c", "make test"],
+            ),
+            arguments(23, &["cargo", "test"]),
+            arguments(24, &["python3", "watcher.py", "--label", "cargo build"]),
+            arguments(27, &["grep", "-c", "cargo build"]),
+            arguments(28, &["/usr/bin/bash", "-c", "make lint"]),
+            arguments(25, &["sh", "-c", "npm run dev"]),
+            arguments(26, &["sh", "-c", "npm run dev"]),
+        ];
+        assert_that!(
+            process_running("sleep 30; touch done", &processes),
+            some(eq(identity(20)))
+        );
+        assert_that!(
+            process_running("make test", &processes),
+            some(eq(identity(22)))
+        );
+        assert_that!(process_running("cargo test", &processes), none());
+        assert_that!(process_running("cargo build", &processes), none());
+        assert_that!(
+            process_running("make lint", &processes),
+            some(eq(identity(28)))
+        );
+        assert_that!(process_running("npm run dev", &processes), none());
+    }
+
+    /// The delegate's still running commands are reported with the process found running each
+    /// and what became of it; a command not started yet is reported only if its process was
+    /// found.
+    #[gtest]
+    fn the_delegates_running_commands_are_reported_with_their_processes() -> Result<()> {
+        let before_eof = [
+            seen(20, SERVER, "bash"),
+            seen(21, SERVER, "bash"),
+            seen(30, DRIVER, "bash"),
+            seen(31, SERVER, "bash"),
+            seen(32, SERVER, "bash"),
+        ];
+        let mut cohort = Cohort::new(SERVER, &before_eof, &[]);
+        cohort.name_commands(
+            &[
+                command("Unit test execution", "cargo test", true),
+                command("Dev server", "npm run dev", true),
+                command("Lint run", "cargo clippy", false),
+                command("Format check", "cargo fmt --check", false),
+                command("Watcher", "make watch", true),
+                command("Watcher again", "make watch", true),
+            ],
+            &[
+                arguments(20, &["bash", "-c", "cargo test"]),
+                arguments(21, &["bash", "-c", "cargo fmt --check"]),
+                // Outside the server's tree, so no command's.
+                arguments(30, &["bash", "-c", "npm run dev"]),
+                arguments(31, &["bash", "-c", "make watch"]),
+                arguments(32, &["bash", "-c", "make watch"]),
+            ],
+        );
+        assert_that!(cohort.is_empty(), eq(false));
+        assert_that!(
+            cohort.identities(),
+            elements_are![eq(&identity(20)), eq(&identity(21))]
+        );
+        let report = cohort.report(&[identity(21)]).or_fail()?;
+        assert_that!(report.processes, is_empty());
+        assert_that!(
+            report.commands,
+            elements_are![
+                eq(&LeftCommand {
+                    label: "Unit test execution".to_owned(),
+                    pid: Some(20),
+                    fate: Some(ProcessFate::NoLongerRunning),
+                }),
+                eq(&LeftCommand {
+                    label: "Dev server".to_owned(),
+                    pid: None,
+                    fate: None,
+                }),
+                eq(&LeftCommand {
+                    label: "Format check".to_owned(),
+                    pid: Some(21),
+                    fate: Some(ProcessFate::StillRunning),
+                }),
+                eq(&LeftCommand {
+                    label: "Watcher".to_owned(),
+                    pid: None,
+                    fate: None,
+                }),
+                eq(&LeftCommand {
+                    label: "Watcher again".to_owned(),
+                    pid: None,
+                    fate: None,
+                }),
+            ]
+        );
         Ok(())
     }
 }
