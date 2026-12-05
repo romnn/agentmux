@@ -147,10 +147,26 @@ impl Terminal {
                 // tmux 3.4 can report a pane dead before, or without, the status of its process.
                 ["1", "", ""] => Program::Ended,
                 ["1", code, ""] => Program::Exited(code.parse().or_fail()?),
-                ["1", "", signal] => Program::Signalled(signal.parse().or_fail()?),
+                ["1", "", signal] => Program::Signalled((*signal).to_owned()),
                 _ => Program::Unreadable(shown),
             },
         )
+    }
+
+    /// Have the server reap its children, which tmux 3.4 can fail to do on its own: a child it
+    /// runs makes a fresh `SIGCHLD`, whose handler collects every exited child, the pane's too.
+    pub fn reap(&self) -> Result<()> {
+        let ran = self
+            .tmux(Path::new("/"))
+            .args(["run-shell", "true"])
+            .output()
+            .or_fail()?;
+        verify_that!(ran.status.success(), eq(true)).with_failure_message(|| {
+            format!(
+                "tmux could not run a shell command: {}",
+                String::from_utf8_lossy(&ran.stderr)
+            )
+        })
     }
 
     /// The processes on the terminal, which keep it open, as `ps` lists them, and how its pane's
@@ -203,7 +219,8 @@ pub enum Program {
     /// Gone, with no exit status or signal reported for it.
     Ended,
     Exited(i32),
-    Signalled(i32),
+    /// Killed by the signal tmux names.
+    Signalled(String),
     /// What tmux reported, which said neither.
     Unreadable(String),
 }

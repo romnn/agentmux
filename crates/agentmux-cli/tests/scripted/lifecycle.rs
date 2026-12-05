@@ -670,36 +670,24 @@ pub async fn chat(
     settled(agentmux, checkout, &id, 2, SECOND_ANSWER).await?;
     terminal.keys(&["C-c"])?;
     let deadline = Instant::now() + TURN_WAIT;
+    // tmux 3.4 can report the pane dead before it has collected its process's status, and
+    // only reaps it on a later `SIGCHLD`, which `reap` makes.
     let program = loop {
         let program = terminal.program()?;
-        if program != Program::Running {
+        if !matches!(program, Program::Running | Program::Ended) {
             break program;
         }
         verify_that!(Instant::now() < deadline, eq(true)).with_failure_message(|| {
             format!(
-                "chat did not leave on Ctrl-C:\n{}\n{}",
+                "chat did not leave on Ctrl-C ({program:?}):\n{}\n{}",
                 terminal.screen().unwrap_or_default(),
                 terminal.processes()
             )
         })?;
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    };
-    // Where tmux reports no status, chat's goodbye, which it prints only on leaving as it
-    // should, says how it ended.
-    let program = if program == Program::Ended {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        match terminal.program()? {
-            Program::Ended
-                if terminal
-                    .screen()?
-                    .contains("reopen with agentmux chat --resume") =>
-            {
-                Program::Exited(0)
-            }
-            reported => reported,
+        if program == Program::Ended {
+            terminal.reap()?;
         }
-    } else {
-        program
+        tokio::time::sleep(Duration::from_millis(100)).await;
     };
     verify_that!(program, eq(&Program::Exited(0))).with_failure_message(|| {
         format!(
