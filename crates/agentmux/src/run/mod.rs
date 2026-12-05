@@ -122,7 +122,7 @@ use crate::accounting::Accounting;
 use crate::delegate::{AccountChoice, Billing, SessionRef, Vendor};
 use crate::launch::{Launched, Launcher, Liveness};
 use crate::stream::TurnInput;
-use crate::transcript::{Outcome, Transcript};
+use crate::transcript::{Outcome, Transcript, TurnState};
 
 use executable::Executable;
 use layout::{TurnDir, create_private_dir};
@@ -800,6 +800,9 @@ impl RunStore {
     /// A quick answer still returns almost immediately; a ninety-minute review is not re-rendered
     /// several thousand times on its way there.
     ///
+    /// Returns the turn's state when the wait ended, [`TurnState::Running`] when the timeout passed
+    /// first, and `None` when there was no turn to wait for, or it has gone.
+    ///
     /// # Errors
     ///
     /// Returns [`RunError::NotFound`] when there is no such consultation.
@@ -807,33 +810,32 @@ impl RunStore {
         &self,
         run_id: &RunId,
         timeout: Duration,
-    ) -> Result<(), RunError> {
+    ) -> Result<Option<TurnState>, RunError> {
         let meta = self.meta(run_id)?;
-        // A run with no turn at all has nothing to wait for.
         let Some(pinned) = self.turn_files(run_id)?.last().map(|files| files.index) else {
-            return Ok(());
+            return Ok(None);
         };
         // A timeout too large to add to the clock is a wait with no deadline.
         let deadline = tokio::time::Instant::now().checked_add(timeout);
         let mut interval = Self::MIN_POLL;
         loop {
-            let running = {
+            let state = {
                 let run = self.lock(run_id)?;
                 match self
                     .turn_files(run_id)?
                     .iter()
                     .find(|files| files.index == pinned)
                 {
-                    Some(files) => !run.fold_turn(&meta, files)?.turn.outcome.is_terminal(),
-                    None => false,
+                    Some(files) => run.fold_turn(&meta, files)?.turn.outcome.state(),
+                    None => return Ok(None),
                 }
             };
-            if !running {
-                return Ok(());
+            if state != TurnState::Running {
+                return Ok(Some(state));
             }
             let now = tokio::time::Instant::now();
             let sleep = match deadline {
-                Some(deadline) if now >= deadline => return Ok(()),
+                Some(deadline) if now >= deadline => return Ok(Some(state)),
                 Some(deadline) => interval.min(deadline - now),
                 None => interval,
             };

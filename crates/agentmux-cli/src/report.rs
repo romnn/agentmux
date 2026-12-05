@@ -208,17 +208,20 @@ fn warning_lines(warning: &Warning<'_>) -> Vec<String> {
     }
 }
 
-/// Print a finished consultation's transcript, or say where to find it if it is still running,
-/// and say how its newest turn ended, as `wait` would.
+/// Print a consultation's transcript once the turn a wait ended on with `waited` has finished, or
+/// say how to wait for it if the wait gave up first.
 ///
 /// # Errors
 ///
 /// Returns an error when the transcript cannot be read or serialised.
-pub fn answer(store: &RunStore, run_id: &RunId, json: bool) -> Result<WaitStatus> {
+pub fn answer(
+    store: &RunStore,
+    run_id: &RunId,
+    waited: Option<TurnState>,
+    json: bool,
+) -> Result<()> {
     let (status, page) = store.view(run_id, 0, usize::MAX)?;
-    if status.is_terminal() {
-        transcript(&status, &page, json)?;
-    } else {
+    if waited == Some(TurnState::Running) {
         eprint!(
             "{}",
             indoc::formatdoc! {"
@@ -229,14 +232,9 @@ pub fn answer(store: &RunStore, run_id: &RunId, json: bool) -> Result<WaitStatus
                 turn = status.turns,
             }
         );
-        self::status(&status, json)?;
+        return self::status(&status, json);
     }
-    Ok(match status.outcome.state() {
-        TurnState::Completed => WaitStatus::Completed,
-        TurnState::Failed => WaitStatus::Failed,
-        TurnState::Cancelled => WaitStatus::Cancelled,
-        TurnState::Running => WaitStatus::TimedOut,
-    })
+    transcript(&status, &page, json)
 }
 
 /// Print a slice of a transcript.
@@ -346,6 +344,19 @@ pub enum WaitStatus {
 }
 
 impl WaitStatus {
+    /// How a wait on one turn ended, from the state it returned: `None` when there was no turn
+    /// to wait on.
+    #[must_use]
+    pub fn of_turn(waited: Option<TurnState>) -> Self {
+        match waited {
+            Some(TurnState::Completed) => Self::Completed,
+            Some(TurnState::Failed) => Self::Failed,
+            Some(TurnState::Cancelled) => Self::Cancelled,
+            Some(TurnState::Running) => Self::TimedOut,
+            None => Self::Unusable,
+        }
+    }
+
     /// The process exit status.
     ///
     /// 124 for a timeout is what `timeout(1)` exits with, and 1 and 2 stay what every other

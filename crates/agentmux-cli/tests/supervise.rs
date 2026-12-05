@@ -588,8 +588,8 @@ fn agentmux_wait_returns_on_settlement_with_its_outcome() -> Result<()> {
     Ok(())
 }
 
-/// `agentmux ask` and `agentmux follow-up` exit as `wait` does for the turn they waited on: 10
-/// for a failed one, 124 when `--wait` elapsed with it still running, and 0 for a completed one.
+/// `agentmux ask` and `agentmux follow-up` exit as `wait` does for the turn they started: 10
+/// for a failed one, 124 when `--wait` elapsed with it still running, and 11 for a cancelled one.
 #[gtest]
 fn ask_and_follow_up_exit_with_how_their_turn_ended() -> Result<()> {
     let ask = |machine: &Machine, wait: &str| {
@@ -615,6 +615,11 @@ fn ask_and_follow_up_exit_with_how_their_turn_ended() -> Result<()> {
     failing.release()?;
     let asked = asking.finish(COMMAND_LIMIT)?;
     assert_that!(asked.status.code(), some(eq(10)), "{}", asked.stderr);
+    let asked: serde_json::Value = serde_json::from_str(&asked.stdout).or_fail()?;
+    assert_that!(
+        asked.pointer("/outcome/state"),
+        some(eq(&serde_json::json!("failed")))
+    );
 
     let answering = machine(&FakeRun {
         stdout: fixtures::CLAUDE_HAPPY,
@@ -638,15 +643,28 @@ fn ask_and_follow_up_exit_with_how_their_turn_ended() -> Result<()> {
         .spawn_wait(&run_id, &[])?
         .finish(Duration::from_secs(20))?;
     assert_that!(settled.status.code(), some(eq(0)));
-    let followed = run_in_background(answering.agentmux(&[
+
+    // The follow-up's delegate is held until it is cancelled.
+    std::fs::remove_file(&answering.release).or_fail()?;
+    let following = run_in_background(answering.agentmux(&[
         "follow-up",
         &run_id,
         "--wait",
         "30",
         "And again.",
-    ]))?
-    .finish(COMMAND_LIMIT)?;
-    assert_that!(followed.status.code(), some(eq(0)), "{}", followed.stderr);
+    ]))?;
+    assert_that!(
+        until_exists(
+            &answering.run_dir(&run_id).join("turns/0002"),
+            Duration::from_secs(10)
+        ),
+        eq(true)
+    );
+    let cancelled =
+        run_in_background(answering.agentmux(&["cancel", &run_id]))?.finish(COMMAND_LIMIT)?;
+    assert_that!(cancelled.status.success(), eq(true), "{}", cancelled.stderr);
+    let followed = following.finish(COMMAND_LIMIT)?;
+    assert_that!(followed.status.code(), some(eq(11)), "{}", followed.stderr);
     Ok(())
 }
 
