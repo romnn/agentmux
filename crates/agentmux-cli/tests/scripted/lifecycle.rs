@@ -652,7 +652,9 @@ pub async fn chat(
     args: &[&str],
     mode: &str,
 ) -> Result<()> {
-    let terminal = super::terminal::Terminal::agentmux(agentmux, checkout, args)?;
+    use super::terminal::{Program, Terminal};
+
+    let terminal = Terminal::agentmux(agentmux, checkout, args)?;
     terminal.shows("Ready").await?;
     terminal.enter(FIRST)?;
     terminal.shows(FIRST_ANSWER).await?;
@@ -668,21 +670,23 @@ pub async fn chat(
     settled(agentmux, checkout, &id, 2, SECOND_ANSWER).await?;
     terminal.keys(&["C-c"])?;
     let deadline = Instant::now() + TURN_WAIT;
-    let exited = loop {
-        if let Some(status) = terminal.exit_status()? {
-            break status;
+    let program = loop {
+        let program = terminal.program()?;
+        if program != Program::Running {
+            break program;
         }
         verify_that!(Instant::now() < deadline, eq(true)).with_failure_message(|| {
             format!(
-                "chat did not leave on Ctrl-C:\n{}",
-                terminal.screen().unwrap_or_default()
+                "chat did not leave on Ctrl-C:\n{}\n{}",
+                terminal.screen().unwrap_or_default(),
+                terminal.processes()
             )
         })?;
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    verify_that!(exited, eq(0)).with_failure_message(|| {
+    verify_that!(program, eq(&Program::Exited(0))).with_failure_message(|| {
         format!(
-            "chat exited with {exited}:\n{}",
+            "chat left on Ctrl-C by exiting as it should not:\n{}",
             terminal.screen().unwrap_or_default()
         )
     })?;

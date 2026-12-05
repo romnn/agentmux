@@ -73,7 +73,7 @@ impl Terminal {
             .env_remove("TMUX_TMPDIR")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
+            .stderr(std::process::Stdio::piped());
         command
     }
 
@@ -119,8 +119,9 @@ impl Terminal {
             .with_failure_message(|| format!("tmux could not send {keys:?}"))
     }
 
-    /// The program's exit status once it has exited, which its kept pane reports.
-    pub fn exit_status(&self) -> Result<Option<i32>> {
+    /// How the program stands: running, or exited with a code or by a signal, as its kept pane
+    /// reports.
+    pub fn program(&self) -> Result<Program> {
         let output = self
             .tmux(Path::new("/"))
             .args([
@@ -128,17 +129,54 @@ impl Terminal {
                 "-p",
                 "-t",
                 "test",
-                "#{pane_dead} #{pane_dead_status}",
+                "#{pane_dead}|#{pane_dead_status}|#{pane_dead_signal}",
             ])
             .output()
             .or_fail()?;
-        let shown = String::from_utf8_lossy(&output.stdout);
+        verify_that!(output.status.success(), eq(true)).with_failure_message(|| {
+            format!(
+                "tmux could not report the pane: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })?;
+        let shown = String::from_utf8_lossy(&output.stdout).into_owned();
+        // Each field is empty where it does not apply.
         Ok(
-            match shown.split_whitespace().collect::<Vec<_>>().as_slice() {
-                ["1", status] => Some(status.parse().or_fail()?),
-                _ => None,
+            match shown.trim().split('|').collect::<Vec<_>>().as_slice() {
+                ["0", ..] => Program::Running,
+                ["1", code, ""] => Program::Exited(code.parse().or_fail()?),
+                ["1", "", signal] => Program::Signalled(signal.parse().or_fail()?),
+                _ => Program::Unreadable(shown),
             },
         )
+    }
+
+    /// The processes on the terminal, which keep it open, as `ps` lists them, and how its pane's
+    /// own process stands, for a failure to show.
+    pub fn processes(&self) -> String {
+        let pane = self
+            .tmux(Path::new("/"))
+            .args([
+                "display-message",
+                "-p",
+                "-t",
+                "test",
+                "#{pane_tty} #{pane_pid} #{pane_dead}",
+            ])
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .unwrap_or_default();
+        let tty = pane
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let listed = std::process::Command::new("ps")
+            .args(["-o", "pid,ppid,stat,args", "-t", &tty])
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default();
+        format!("pane (tty pid dead): {pane}\n{listed}")
     }
 }
 
@@ -154,4 +192,14 @@ fn uuid_like() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
     format!("{}-{nanos}", std::process::id())
+}
+
+/// How a terminal's program stands.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Program {
+    Running,
+    Exited(i32),
+    Signalled(i32),
+    /// What tmux reported, which said neither.
+    Unreadable(String),
 }
