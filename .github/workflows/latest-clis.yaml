@@ -67,25 +67,29 @@ jobs:
       # `chat` runs in a terminal of its own, which a private tmux server provides.
       - name: Install tmux
         run: command -v tmux || { if command -v apt-get >/dev/null; then sudo apt-get install -y tmux; else brew install tmux; fi; }
-      # Built apart from the run, so a build that fails is not reported as the release failing.
-      - name: Build the tests
-        run: cargo nextest run -p agentmux-cli --features chat --test ${{ matrix.vendor }}_model --no-run
+      # nextest exits 0 when the tests pass and 100 when some fail; any other code, such as a
+      # failed build, says nothing about the release and is not reported.
       - name: Scripted-model tests
         id: tests
-        run: cargo nextest run -p agentmux-cli --features chat --test ${{ matrix.vendor }}_model --run-ignored only --no-tests fail
-      - name: Record the result
-        if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
         run: |
-          jq -n '{leg: env.LEG, version: env.VERSION, outcome: env.OUTCOME}' > "$RUNNER_TEMP/result.json"
+          set +e
+          cargo nextest run -p agentmux-cli --features chat --test ${{ matrix.vendor }}_model --run-ignored only --no-tests fail
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          exit "$code"
+      - name: Record the result
+        if: ${{ !cancelled() && (steps.tests.outputs.code == '0' || steps.tests.outputs.code == '100') }}
+        run: |
+          jq -n '{leg: env.LEG, version: env.VERSION, outcome: env.OUTCOME}' > "$RUNNER_TEMP/result-${{ strategy.job-index }}.json"
         env:
           LEG: ${{ matrix.leg }}
           VERSION: ${{ steps.install.outputs.version }}
-          OUTCOME: ${{ steps.tests.outcome }}
-      - if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+          OUTCOME: ${{ steps.tests.outputs.code == '0' && 'success' || 'failure' }}
+      - if: ${{ !cancelled() && (steps.tests.outputs.code == '0' || steps.tests.outputs.code == '100') }}
         uses: actions/upload-artifact@v7
         with:
           name: result-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/result.json
+          path: ${{ runner.temp }}/result-${{ strategy.job-index }}.json
 
   # Only for the default branch, so a branch's run cannot close an issue that main still has, and
   # one run at a time, so two cannot both open an issue for the same leg.
@@ -107,11 +111,12 @@ jobs:
         with:
           pattern: result-*
           path: ${{ runner.temp }}/results
+          merge-multiple: true
       - name: Report each leg
         # A leg that failed before its tests ran leaves no result, and is not reported.
         run: |
           shopt -s nullglob
-          for result in "$RUNNER_TEMP"/results/*/result.json; do
+          for result in "$RUNNER_TEMP"/results/result-*.json; do
             .github/scripts/report-latest-cli.sh "$result"
           done
         env:

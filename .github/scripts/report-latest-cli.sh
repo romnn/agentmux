@@ -17,7 +17,7 @@ outcome="$(jq -r .outcome "$1")"
 export MARKER="<!-- latest-cli: $leg -->"
 export VERSION="$version"
 
-open="$(gh issue list --state open --author app/github-actions --json number,body \
+open="$(gh issue list --state open --author 'github-actions[bot]' --json number,body \
   --jq 'map(select(.body | contains(env.MARKER))) | first | .number // empty')"
 
 case "$outcome" in
@@ -32,9 +32,13 @@ The weekly check of the newest vendor releases (\`.github/workflows/latest-clis.
 The pinned release in \`test.yaml\` still gates pull requests. Before moving the pin, find out whether the release changed something agentmux relies on, or whether the check itself broke. The \`real-cli-testing\` skill describes running the scripted-model tests against a given release.
 BODY
         )"
-    elif [[ "$(gh issue view "$open" --json body,comments \
-      --jq '[.body, .comments[].body] | any(contains("with " + env.VERSION + ":"))')" == false ]]; then
-      gh issue comment "$open" --body "Still failing with $version: $RUN_URL"
+    else
+      # Assigned on its own, so a failed query stops the script rather than skipping the update.
+      reported="$(gh issue view "$open" --json body,comments \
+        --jq '[.body, .comments[].body] | any(contains("with " + env.VERSION + ":"))')"
+      if [[ "$reported" == false ]]; then
+        gh issue comment "$open" --body "Still failing with $version: $RUN_URL"
+      fi
     fi
     ;;
   success)
