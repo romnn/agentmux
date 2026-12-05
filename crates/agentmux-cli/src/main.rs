@@ -150,10 +150,11 @@ async fn run_command(cli: Cli, store: RunStore) -> Result<()> {
         Command::Chat(args) => chat::run(store, *args, cli.json).await,
         Command::Ask(args) => {
             let status = store.start(&start_request(&args.delegate, &args.question)?)?;
-            store
+            let waited = store
                 .wait_until_terminal(&status.run_id, Duration::from_secs(args.wait))
                 .await?;
-            report::answer(&store, &status.run_id, cli.json)
+            report::answer(&store, &status.run_id, cli.json)?;
+            exit_as(report::WaitStatus::of_turn(waited))
         }
         Command::Start(args) => {
             let status = store.start(&start_request(&args.delegate, &args.question)?)?;
@@ -177,10 +178,11 @@ async fn run_command(cli: Cli, store: RunStore) -> Result<()> {
                 args.permissions.options()?,
                 args.label.as_ref(),
             )?;
-            store
+            let waited = store
                 .wait_until_terminal(&status.run_id, Duration::from_secs(args.wait))
                 .await?;
-            report::answer(&store, &status.run_id, cli.json)
+            report::answer(&store, &status.run_id, cli.json)?;
+            exit_as(report::WaitStatus::of_turn(waited))
         }
         Command::ContinueFresh(args) => continue_fresh(&store, &args, cli.json),
         Command::QueueFollowUp(args) => {
@@ -200,15 +202,7 @@ async fn run_command(cli: Cli, store: RunStore) -> Result<()> {
             report::status(&store.status(args.run_id.id())?, cli.json)
         }
         Command::Steer(args) => steer(&store, &args, cli.json).await,
-        Command::Wait(args) => {
-            let waited = report::wait(&store, &args, cli.json).await?;
-            if waited != report::WaitStatus::Completed {
-                // Exiting skips the flush a return would make.
-                std::io::Write::flush(&mut std::io::stdout())?;
-                std::process::exit(waited.code());
-            }
-            Ok(())
-        }
+        Command::Wait(args) => exit_as(report::wait(&store, &args, cli.json).await?),
         Command::Cancel(args) => report::status(&store.cancel(args.run_id.id()).await?, cli.json),
         Command::List(args) => {
             let filter = args.filter();
@@ -232,6 +226,17 @@ async fn run_command(cli: Cli, store: RunStore) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// Return for a wait that ended in a completed turn, and otherwise exit with the status that
+/// says how it ended.
+fn exit_as(waited: report::WaitStatus) -> Result<()> {
+    if waited != report::WaitStatus::Completed {
+        // Flushed first, so a write error is reported rather than lost.
+        std::io::Write::flush(&mut std::io::stdout())?;
+        std::process::exit(waited.code());
+    }
+    Ok(())
 }
 
 /// The exit status of the driver `command` runs, or `None` when it runs none.

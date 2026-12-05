@@ -320,7 +320,7 @@ pub async fn tail(store: &RunStore, args: &TailArgs, json: bool) -> Result<()> {
     }
 }
 
-/// How `agentmux wait` ended, as its exit status says it.
+/// How `agentmux wait`, or the wait of `ask` or `follow-up`, ended, as its exit status says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaitStatus {
     /// Every turn returned completed.
@@ -338,6 +338,19 @@ pub enum WaitStatus {
 }
 
 impl WaitStatus {
+    /// How a wait on one turn ended, from the state it returned: `None` when there was no turn
+    /// to wait on.
+    #[must_use]
+    pub fn of_turn(waited: Option<TurnState>) -> Self {
+        match waited {
+            Some(TurnState::Completed) => Self::Completed,
+            Some(TurnState::Failed) => Self::Failed,
+            Some(TurnState::Cancelled) => Self::Cancelled,
+            Some(TurnState::Running) => Self::TimedOut,
+            None => Self::Unusable,
+        }
+    }
+
     /// The process exit status.
     ///
     /// 124 for a timeout is what `timeout(1)` exits with, and 1 and 2 stay what every other

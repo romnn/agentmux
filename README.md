@@ -1050,7 +1050,8 @@ agentmux wait <run-id> --or-delegate-question --delegate-questions-seen 1
 A wait is pinned to one turn — the newest when it starts, or `--turn N`, counted from 1 — and a
 follow-up started meanwhile is not returned in its place. `ask`, `result` with `wait_seconds`, and
 `follow_up` stay bounded: one that comes back still running has observed the consultation, not seen
-it finish.
+it finish. `agentmux ask` and `agentmux follow-up` exit as `wait` does for the turn they start: 0
+completed, 10 failed, 11 cancelled, and 124 when `--wait` elapsed first.
 
 - **Claude Code**: `start` through the MCP server, then call `wait`, or run
   `agentmux wait <run-id> --turn <n>` with `run_in_background`; the background task ends when the

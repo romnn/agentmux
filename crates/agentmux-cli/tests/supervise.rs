@@ -588,6 +588,86 @@ fn agentmux_wait_returns_on_settlement_with_its_outcome() -> Result<()> {
     Ok(())
 }
 
+/// `agentmux ask` and `agentmux follow-up` exit as `wait` does for the turn they started: 10
+/// for a failed one, 124 when `--wait` elapsed with it still running, and 11 for a cancelled one.
+#[gtest]
+fn ask_and_follow_up_exit_with_how_their_turn_ended() -> Result<()> {
+    let ask = |machine: &Machine, wait: &str| {
+        run_in_background(machine.agentmux(&[
+            "ask",
+            "--json",
+            "--delegate",
+            "claude",
+            "--model",
+            "opus",
+            "Review it.",
+            "--wait",
+            wait,
+        ]))
+    };
+
+    let failing = machine(&FakeRun {
+        stdout: "",
+        stderr: "boom: the model is unavailable",
+        exit_code: 3,
+    })?;
+    let asking = ask(&failing, "30")?;
+    failing.release()?;
+    let asked = asking.finish(COMMAND_LIMIT)?;
+    assert_that!(asked.status.code(), some(eq(10)), "{}", asked.stderr);
+    let asked: serde_json::Value = serde_json::from_str(&asked.stdout).or_fail()?;
+    assert_that!(
+        asked.pointer("/outcome/state"),
+        some(eq(&serde_json::json!("failed")))
+    );
+
+    let answering = machine(&FakeRun {
+        stdout: fixtures::CLAUDE_HAPPY,
+        stderr: "",
+        exit_code: 0,
+    })?;
+    let asked = ask(&answering, "1")?.finish(COMMAND_LIMIT)?;
+    assert_that!(asked.status.code(), some(eq(124)), "{}", asked.stderr);
+    assert_that!(
+        asked.stderr,
+        contains_substring("still running after the wait")
+    );
+    let asked: serde_json::Value = serde_json::from_str(&asked.stdout).or_fail()?;
+    let run_id = asked
+        .get("run_id")
+        .and_then(serde_json::Value::as_str)
+        .or_fail()?
+        .to_owned();
+    answering.release()?;
+    let settled = answering
+        .spawn_wait(&run_id, &[])?
+        .finish(Duration::from_secs(20))?;
+    assert_that!(settled.status.code(), some(eq(0)));
+
+    // The follow-up's delegate is held until it is cancelled.
+    std::fs::remove_file(&answering.release).or_fail()?;
+    let following = run_in_background(answering.agentmux(&[
+        "follow-up",
+        &run_id,
+        "--wait",
+        "30",
+        "And again.",
+    ]))?;
+    assert_that!(
+        until_exists(
+            &answering.run_dir(&run_id).join("turns/0002"),
+            Duration::from_secs(10)
+        ),
+        eq(true)
+    );
+    let cancelled =
+        run_in_background(answering.agentmux(&["cancel", &run_id]))?.finish(COMMAND_LIMIT)?;
+    assert_that!(cancelled.status.success(), eq(true), "{}", cancelled.stderr);
+    let followed = following.finish(COMMAND_LIMIT)?;
+    assert_that!(followed.status.code(), some(eq(11)), "{}", followed.stderr);
+    Ok(())
+}
+
 /// A label given to `agentmux start` comes back from `wait --json` and `list --json`, and
 /// `list` finds the consultation by it and by its state.
 #[gtest]

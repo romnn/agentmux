@@ -66,6 +66,8 @@ pub enum Command {
     /// first.
     /// Waiting too long is never fatal: the consultation keeps running and its id is printed so it
     /// can be collected later.
+    /// The exit status says how the turn ended, as `wait`'s does: 0 completed, 10 failed,
+    /// 11 cancelled, 124 when `--wait` elapsed first.
     Ask(AskArgs),
 
     /// Begin a consultation and return immediately.
@@ -85,6 +87,8 @@ pub enum Command {
     Result(ResultArgs),
 
     /// Ask a finished consultation one more question, in the delegate's own session.
+    ///
+    /// The exit status says how the turn ended, as `ask`'s does.
     #[command(name = "follow-up", alias = "followup")]
     FollowUp(FollowUpArgs),
 
