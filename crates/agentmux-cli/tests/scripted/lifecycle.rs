@@ -121,7 +121,10 @@ pub async fn run_through_the_commands(
         endpoint.seen(),
         elements_are![
             eq(&Heard::First),
-            eq(&Heard::Second { remembered: true }),
+            eq(&Heard::Second {
+                remembered: true,
+                worked: false
+            }),
             eq(&Heard::First)
         ]
     )?;
@@ -136,19 +139,23 @@ pub async fn run_through_the_commands(
 }
 
 /// `accounts` must read the harness's machine file, and `quota` of the vendor `delegate` names must
-/// report on that vendor's identities alone, giving the scripted API-key account no window.
+/// report on that vendor's identities alone, among them the account `delegate` names, if any,
+/// which as the scripted API-key account has no window.
 async fn accounts_and_quota(agentmux: &Agentmux, checkout: &Path, delegate: &[&str]) -> Result<()> {
     let accounts = agentmux.json(checkout, &["accounts"]).await?;
     verify_that!(
         accounts.get("source").and_then(Value::as_str),
-        some(ends_with("agentmux.toml"))
+        eq(agentmux.config_path())
     )
     .with_failure_message(|| format!("accounts: {accounts}"))?;
-    let vendor = delegate
-        .iter()
-        .skip_while(|arg| **arg != "--delegate")
-        .nth(1)
-        .or_fail()?;
+    let flag = |name: &str| {
+        delegate
+            .iter()
+            .skip_while(|arg| **arg != name)
+            .nth(1)
+            .copied()
+    };
+    let vendor = flag("--delegate").or_fail()?;
     let quota = agentmux
         .json(checkout, &["quota", "--delegate", vendor])
         .await?;
@@ -157,17 +164,28 @@ async fn accounts_and_quota(agentmux: &Agentmux, checkout: &Path, delegate: &[&s
     for identity in identities {
         verify_that!(
             identity.get("vendor").and_then(Value::as_str),
-            some(eq(*vendor))
+            some(eq(vendor))
         )
         .with_failure_message(|| format!("quota: {quota}"))?;
-        let state = identity
-            .pointer("/observation/state")
-            .and_then(Value::as_str);
-        verify_that!(state, some(anything())).with_failure_message(|| format!("quota: {quota}"))?;
-        if identity.get("account").and_then(Value::as_str) == Some("mock") {
-            verify_that!(state, some(eq("unavailable")))
-                .with_failure_message(|| format!("quota: {quota}"))?;
-        }
+        verify_that!(
+            identity
+                .pointer("/observation/state")
+                .and_then(Value::as_str),
+            some(anything())
+        )
+        .with_failure_message(|| format!("quota: {quota}"))?;
+    }
+    if let Some(account) = flag("--account") {
+        let named = identities
+            .iter()
+            .find(|identity| identity.get("account").and_then(Value::as_str) == Some(account));
+        verify_that!(
+            named
+                .and_then(|identity| identity.pointer("/observation/state"))
+                .and_then(Value::as_str),
+            some(eq("unavailable"))
+        )
+        .with_failure_message(|| format!("quota: {quota}"))?;
     }
     Ok(())
 }
@@ -336,11 +354,16 @@ pub async fn continue_fresh(
     verify_that!(successor, not(eq(&id)))?;
     settled(agentmux, checkout, &successor, 1, CONTINUED_ANSWER).await?;
     verify_that!(launched(agentmux, &successor, "0001")?, some(eq(mode)))?;
+    // A fresh session, shown nothing of the old one, reads its own copy of the old transcript.
+    let copies = std::fs::canonicalize(agentmux.run_dir(&successor)).or_fail()?;
     verify_that!(
         endpoint.seen(),
         elements_are![
             eq(&Heard::First),
-            eq(&Heard::Reading),
+            matches_pattern!(Heard::Reading {
+                path: predicate(|path: &String| Path::new(path).starts_with(&copies)),
+                remembered: eq(&false),
+            }),
             eq(&Heard::Continued { read: true })
         ]
     )?;
@@ -400,7 +423,13 @@ pub async fn queue_follow_ups(
     .with_failure_message(|| format!("status: {status}"))?;
     verify_that!(
         endpoint.seen(),
-        elements_are![eq(&Heard::Held), eq(&Heard::Second { remembered: false })]
+        elements_are![
+            eq(&Heard::Held),
+            eq(&Heard::Second {
+                remembered: true,
+                worked: false
+            })
+        ]
     )?;
 
     let id = agentmux
@@ -417,13 +446,17 @@ pub async fn queue_follow_ups(
         .run(checkout, &["wait", &id, "--turn", "1", "--timeout", "20s"])
         .await?;
     verify_that!(failed.code, some(eq(10))).with_failure_message(|| format!("wait: {failed:?}"))?;
-    // The queue holds the follow-up rather than dispatching it.
+    // The queue holds the follow-up for the failure, rather than dispatching it.
     let deadline = Instant::now() + TURN_WAIT;
     loop {
         let status = agentmux.json(checkout, &["status", &id]).await?;
         verify_that!(status.get("turns").and_then(Value::as_u64), some(eq(1)))
             .with_failure_message(|| format!("status: {status}"))?;
-        if status.pointer("/follow_up_queue/held").is_some() {
+        if let Some(held) = status.pointer("/follow_up_queue/held") {
+            verify_that!(held.as_str(), some(eq("turn 1 failed")))
+                .with_failure_message(|| format!("status: {status}"))?;
+            verify_that!(pending(&status), elements_are![eq(&SECOND)])
+                .with_failure_message(|| format!("status: {status}"))?;
             break;
         }
         verify_that!(Instant::now() < deadline, eq(true))
@@ -438,7 +471,42 @@ pub async fn queue_follow_ups(
     verify_that!(launched(agentmux, &id, "0002")?, some(eq(mode)))?;
     let status = agentmux.json(checkout, &["status", &id]).await?;
     verify_that!(status.get("turns").and_then(Value::as_u64), some(eq(2)))
-        .with_failure_message(|| format!("status: {status}"))
+        .with_failure_message(|| format!("status: {status}"))?;
+    verify_that!(pending(&status), is_empty())
+        .with_failure_message(|| format!("status: {status}"))?;
+    // The resumed turn ran in the failed one's session, shown its tool call; a CLI may retry the
+    // failure before giving up.
+    let seen = endpoint.seen();
+    let failing = seen.get(2..).unwrap_or_default();
+    verify_that!(failing.first(), some(eq(&Heard::Started)))
+        .with_failure_message(|| format!("seen: {seen:?}"))?;
+    verify_that!(
+        failing.last(),
+        some(matches_pattern!(Heard::Second {
+            worked: eq(&true),
+            ..
+        }))
+    )
+    .with_failure_message(|| format!("seen: {seen:?}"))?;
+    verify_that!(
+        failing
+            .get(1..failing.len().saturating_sub(1))
+            .unwrap_or_default()
+            .to_vec(),
+        all!(not(is_empty()), each(eq(&Heard::Failed)))
+    )
+    .with_failure_message(|| format!("seen: {seen:?}"))
+}
+
+/// The questions the queue `status` reports holds pending; an empty queue is left out of it.
+fn pending(status: &Value) -> Vec<&str> {
+    status
+        .pointer("/follow_up_queue/pending")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get("question").and_then(Value::as_str))
+        .collect()
 }
 
 /// Wait up to [`TURN_WAIT`] for consultation `id` to have `turns` turns, as the follow-up queue's
@@ -518,7 +586,7 @@ pub async fn over_mcp(
     delegate: &[&str],
     mode: &str,
 ) -> Result<()> {
-    let mut mcp = Mcp::start(agentmux, checkout).await?;
+    let mcp = Mcp::start(agentmux, checkout).await?;
     let tools = mcp.tools().await?;
     for tool in TOOLS {
         verify_that!(tools, contains(eq(tool)))?;
@@ -563,7 +631,13 @@ pub async fn over_mcp(
     }
     verify_that!(
         endpoint.seen(),
-        elements_are![eq(&Heard::First), eq(&Heard::Second { remembered: true })]
+        elements_are![
+            eq(&Heard::First),
+            eq(&Heard::Second {
+                remembered: true,
+                worked: false
+            })
+        ]
     )
 }
 
@@ -594,18 +668,33 @@ pub async fn chat(
     settled(agentmux, checkout, &id, 2, SECOND_ANSWER).await?;
     terminal.keys(&["C-c"])?;
     let deadline = Instant::now() + TURN_WAIT;
-    while !terminal.has_exited() {
+    let exited = loop {
+        if let Some(status) = terminal.exit_status()? {
+            break status;
+        }
         verify_that!(Instant::now() < deadline, eq(true))
             .with_failure_message(|| "chat did not leave on Ctrl-C".to_owned())?;
         tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    };
+    verify_that!(exited, eq(0)).with_failure_message(|| {
+        format!(
+            "chat exited with {exited}:\n{}",
+            terminal.screen().unwrap_or_default()
+        )
+    })?;
     for turn in ["0001", "0002"] {
         verify_that!(launched(agentmux, &id, turn)?, some(eq(mode)))
             .with_failure_message(|| format!("turn {turn}"))?;
     }
     verify_that!(
         endpoint.seen(),
-        elements_are![eq(&Heard::First), eq(&Heard::Second { remembered: true })]
+        elements_are![
+            eq(&Heard::First),
+            eq(&Heard::Second {
+                remembered: true,
+                worked: false
+            })
+        ]
     )
 }
 
@@ -613,6 +702,14 @@ pub async fn chat(
 async fn cancel_held(agentmux: &Agentmux, gate: &Gate, checkout: &Path, id: &str) -> Result<()> {
     verify_that!(held(gate).await?, eq(true))
         .with_failure_message(|| "the turn to cancel never reached the model".to_owned())?;
+    // Everything the turn runs, the vendor CLI under a driver or supervisor included, while it
+    // waits on the model.
+    let turn = agentmux.run_dir(id).join("turns").join("0001");
+    let roots = recorded_processes(&turn)?;
+    verify_that!(roots, not(is_empty()))
+        .with_failure_message(|| format!("no process recorded in {}", turn.display()))?;
+    let running = process_tree(&roots);
+
     let cancelled = agentmux.run(checkout, &["cancel", id]).await?;
     verify_that!(cancelled.code, some(eq(0)))
         .with_failure_message(|| format!("cancel: {cancelled:?}"))?;
@@ -623,13 +720,9 @@ async fn cancel_held(agentmux: &Agentmux, gate: &Gate, checkout: &Path, id: &str
     let status = agentmux.json(checkout, &["status", id]).await?;
     verify_that!(state(&status), some(eq("cancelled")))
         .with_failure_message(|| format!("status: {status}"))?;
-    let turn = agentmux.run_dir(id).join("turns").join("0001");
-    let recorded = recorded_processes(&turn)?;
-    verify_that!(recorded, not(is_empty()))
-        .with_failure_message(|| format!("no process recorded in {}", turn.display()))?;
     let deadline = Instant::now() + EXIT_GRACE;
     loop {
-        let alive: Vec<_> = recorded
+        let alive: Vec<_> = running
             .iter()
             .filter(|&&(pid, started)| is_running(pid, started))
             .collect();
@@ -684,6 +777,39 @@ fn recorded_processes(turn: &Path) -> Result<Vec<(u32, u64)>> {
     found.sort_unstable();
     found.dedup();
     Ok(found)
+}
+
+/// The processes `roots` name, by pid and start time, and every process running under them.
+fn process_tree(roots: &[(u32, u64)]) -> Vec<(u32, u64)> {
+    let Ok(mut system) = sysinfo::System::new() else {
+        return roots.to_vec();
+    };
+    system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    let mut tree: Vec<(u32, u64)> = roots
+        .iter()
+        .copied()
+        .filter(|&(pid, started)| {
+            system
+                .process(sysinfo::Pid::from_u32(pid))
+                .is_some_and(|process| process.start_time() == started)
+        })
+        .collect();
+    let mut next = 0;
+    while let Some(&(parent, _)) = tree.get(next) {
+        let parent = sysinfo::Pid::from_u32(parent);
+        let children: Vec<(u32, u64)> = system
+            .processes()
+            .iter()
+            // Threads are listed as tasks of their process, and are not processes of their own.
+            .filter(|(_, process)| {
+                process.parent() == Some(parent) && process.thread_kind().is_none()
+            })
+            .map(|(pid, process)| (pid.as_u32(), process.start_time()))
+            .collect();
+        tree.extend(children);
+        next += 1;
+    }
+    tree
 }
 
 /// Whether the process `pid` that started at `started` is still running, rather than gone, exited

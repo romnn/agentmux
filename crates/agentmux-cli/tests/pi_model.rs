@@ -170,6 +170,8 @@ const MODE: &str = "app_server";
 fn harness(dir: &Path, gate: Gate) -> Result<(Agentmux, Endpoint<Heard>, PathBuf)> {
     let checkout = dir.join("checkout");
     std::fs::create_dir_all(&checkout).or_fail()?;
+    // What the model reads while it works.
+    std::fs::write(checkout.join("notes.txt"), format!("{PROBE_TEXT}\n")).or_fail()?;
     let endpoint = chat::conversing(gate)?;
     let agent_dir = dir.join("pi-agent");
     std::fs::create_dir_all(&agent_dir).or_fail()?;

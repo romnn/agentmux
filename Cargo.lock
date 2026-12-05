@@ -120,6 +120,7 @@ dependencies = [
  "humantime",
  "indoc",
  "mimalloc",
+ "rmcp",
  "serde",
  "serde_json",
  "strum",

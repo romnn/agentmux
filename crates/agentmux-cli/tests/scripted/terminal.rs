@@ -26,7 +26,8 @@ impl Terminal {
             .map(super::shell_quoted)
             .collect::<Vec<_>>()
             .join(" ");
-        // The server, which this starts, runs the program in the test's environment alone.
+        // The server, which this starts, runs the program in the test's environment alone, and
+        // keeps its pane once it exits, so how it exited can be read.
         let started = terminal
             .tmux(cwd)
             .env_clear()
@@ -42,20 +43,34 @@ impl Terminal {
                 "-y",
                 "50",
                 &program,
+                ";",
+                "set-option",
+                "-t",
+                "test",
+                "remain-on-exit",
+                "on",
             ])
-            .status()
+            .output()
             .or_fail()?;
-        verify_that!(started.success(), eq(true))
-            .with_failure_message(|| "tmux could not start the program".to_owned())?;
+        verify_that!(started.status.success(), eq(true)).with_failure_message(|| {
+            format!(
+                "tmux could not start the program: {}",
+                String::from_utf8_lossy(&started.stderr)
+            )
+        })?;
         Ok(terminal)
     }
 
     /// `tmux` on this terminal's server, run in `cwd`.
+    ///
+    /// Each call finds the server's socket where the one that started it did, whatever
+    /// `TMUX_TMPDIR` the caller has.
     fn tmux(&self, cwd: &Path) -> std::process::Command {
         let mut command = std::process::Command::new("tmux");
         command
             .args(["-L", &self.socket, "-f", "/dev/null"])
             .current_dir(cwd)
+            .env_remove("TMUX_TMPDIR")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
@@ -104,13 +119,26 @@ impl Terminal {
             .with_failure_message(|| format!("tmux could not send {keys:?}"))
     }
 
-    /// Whether the program has exited, which ends the terminal's only session.
-    pub fn has_exited(&self) -> bool {
-        !self
+    /// The program's exit status once it has exited, which its kept pane reports.
+    pub fn exit_status(&self) -> Result<Option<i32>> {
+        let output = self
             .tmux(Path::new("/"))
-            .args(["has-session", "-t", "test"])
-            .status()
-            .is_ok_and(|status| status.success())
+            .args([
+                "display-message",
+                "-p",
+                "-t",
+                "test",
+                "#{pane_dead} #{pane_dead_status}",
+            ])
+            .output()
+            .or_fail()?;
+        let shown = String::from_utf8_lossy(&output.stdout);
+        Ok(
+            match shown.split_whitespace().collect::<Vec<_>>().as_slice() {
+                ["1", status] => Some(status.parse().or_fail()?),
+                _ => None,
+            },
+        )
     }
 }
 

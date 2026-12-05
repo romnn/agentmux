@@ -117,6 +117,11 @@ impl Agentmux {
             .to_owned())
     }
 
+    /// The machine file this environment names.
+    pub fn config_path(&self) -> Option<&str> {
+        self.env.get("AGENTMUX_CONFIG").map(String::as_str)
+    }
+
     /// The directory holding consultation `id`'s files.
     pub fn run_dir(&self, id: &str) -> PathBuf {
         self.state.join("runs").join(id)

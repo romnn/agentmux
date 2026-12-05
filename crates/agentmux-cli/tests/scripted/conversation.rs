@@ -47,7 +47,7 @@ pub const STEERED_ANSWER: &str = "STEERED ANSWER";
 pub const HOLD: &str = "HOLD QUESTION: wait to be released.";
 
 /// The answer to [`HOLD`] once released.
-pub const HELD_ANSWER: &str = "HELD ANSWER";
+pub const HELD_ANSWER: &str = "HELD ANSWER nonce-7f3a";
 
 /// A question the model starts on with a tool call, and then fails at its next call, once the test
 /// lets that call go: a failure after the delegate did something, which leaves its session to
@@ -88,8 +88,9 @@ pub enum Answer {
 pub enum Heard {
     /// [`FIRST`].
     First,
-    /// [`SECOND`], and whether the model was shown its first answer with it.
-    Second { remembered: bool },
+    /// [`SECOND`], whether the model was shown an earlier answer of its own with it, and whether
+    /// an earlier tool call and its result.
+    Second { remembered: bool, worked: bool },
     /// [`WORK`], not yet steered.
     Working,
     /// [`WORK`] with [`STEER`] after it.
@@ -100,8 +101,9 @@ pub enum Heard {
     Started,
     /// [`FAIL`] after its tool call, refused once released.
     Failed,
-    /// [`CONTINUE`], answered with a read of the old transcript.
-    Reading,
+    /// [`CONTINUE`], answered with a read of the transcript at `path`, and whether the model was
+    /// shown an answer of its own with it, which a fresh session has none of.
+    Reading { path: String, remembered: bool },
     /// [`CONTINUE`] with the read's result, and whether it held the first answer.
     Continued { read: bool },
     /// A request the script did not expect, answered with an error.
@@ -123,29 +125,30 @@ struct GateState {
 }
 
 impl Gate {
-    /// Count a held request in, then wait until it is let go or [`HOLD_LIMIT`] passes.
-    fn hold(&self) {
+    /// Count a held request in, then wait until it is let go, and say whether it was rather than
+    /// [`HOLD_LIMIT`] passing first.
+    fn hold(&self) -> bool {
         let (state, changed) = &*self.0;
         let Ok(mut state) = state.lock() else {
-            return;
+            return false;
         };
         let this = state.arrived;
         state.arrived += 1;
         changed.notify_all();
-        let _ = changed.wait_timeout_while(state, HOLD_LIMIT, |state| state.released <= this);
+        changed
+            .wait_timeout_while(state, HOLD_LIMIT, |state| state.released <= this)
+            .is_ok_and(|(_, waited)| !waited.timed_out())
     }
 
-    /// Hold the first [`FAIL`] request like any other; a CLI that retries the failure is answered
-    /// at once.
-    fn hold_first_failure(&self) {
+    /// Hold the first [`FAIL`] request like any other, and say whether it was let go; a CLI that
+    /// retries the failure is answered at once.
+    fn hold_first_failure(&self) -> bool {
         let first = self
             .0
             .0
             .lock()
             .is_ok_and(|mut state| !std::mem::replace(&mut state.failing, true));
-        if first {
-            self.hold();
-        }
+        !first || self.hold()
     }
 
     /// Wait up to `limit` for a held request that has not been let go, and say whether there is
@@ -190,11 +193,12 @@ pub fn answer(messages: &[Message], gate: &Gate) -> (Heard, Option<Answer>) {
     });
     match asked {
         Some(text) if text.contains(SECOND) => {
-            let remembered = messages
-                .iter()
-                .any(|(role, text)| *role == Role::Assistant && text.contains(NONCE));
+            let worked = messages.iter().any(|(role, _)| *role == Role::Tool);
             (
-                Heard::Second { remembered },
+                Heard::Second {
+                    remembered: remembered(messages),
+                    worked,
+                },
                 Some(Answer::Text(SECOND_ANSWER)),
             )
         }
@@ -218,7 +222,13 @@ pub fn answer(messages: &[Message], gate: &Gate) -> (Heard, Option<Answer>) {
                     .map(|path| path.trim_end_matches('.').to_owned())
             });
             match path {
-                Some(path) => (Heard::Reading, Some(Answer::Read(path))),
+                Some(path) => (
+                    Heard::Reading {
+                        path: path.clone(),
+                        remembered: remembered(messages),
+                    },
+                    Some(Answer::Read(path)),
+                ),
                 None => (Heard::Unexpected(text.to_owned()), None),
             }
         }
@@ -231,16 +241,31 @@ pub fn answer(messages: &[Message], gate: &Gate) -> (Heard, Option<Answer>) {
             (Heard::Working, Some(Answer::KeepWorking))
         }
         Some(text) if text.contains(HOLD) => {
-            gate.hold();
+            if !gate.hold() {
+                return (Heard::Unexpected(HELD_TOO_LONG.to_owned()), None);
+            }
             (Heard::Held, Some(Answer::Text(HELD_ANSWER)))
         }
         Some(_) => {
             if messages.iter().all(|(role, _)| *role != Role::Tool) {
                 return (Heard::Started, Some(Answer::KeepWorking));
             }
-            gate.hold_first_failure();
+            if !gate.hold_first_failure() {
+                return (Heard::Unexpected(HELD_TOO_LONG.to_owned()), None);
+            }
             (Heard::Failed, None)
         }
         None => (Heard::Unexpected(format!("{messages:?}")), None),
     }
+}
+
+/// What a request held past [`HOLD_LIMIT`] is recorded as, since the test never let it go.
+const HELD_TOO_LONG: &str = "a request held past its limit";
+
+/// Whether `messages` show the model an answer of its own that carries the nonce, which only an
+/// earlier turn of the same session does.
+fn remembered(messages: &[Message]) -> bool {
+    messages
+        .iter()
+        .any(|(role, text)| *role == Role::Assistant && text.contains(NONCE))
 }

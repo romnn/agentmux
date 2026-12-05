@@ -190,18 +190,15 @@ pub fn conversing(gate: Gate) -> Result<Endpoint<Heard>> {
                     let delta = json!({"role": "assistant", "content": text});
                     Reply::Events(completion_events(&delta, "stop"))
                 }
-                Answer::KeepWorking => {
+                // Working and reading are both a `read`: of the checkout's notes, or the path.
+                Answer::KeepWorking | Answer::Read(_) => {
+                    let path = match &answer {
+                        Answer::Read(path) => path.as_str(),
+                        _ => "notes.txt",
+                    };
                     let call = calls.fetch_add(1, Ordering::Relaxed);
                     let delta = json!({"role": "assistant", "tool_calls": [{"index": 0,
-                        "id": format!("call_work_{call}"), "type": "function",
-                        "function": {"name": "read",
-                            "arguments": json!({"path": "notes.txt"}).to_string()}}]});
-                    Reply::Events(completion_events(&delta, "tool_calls"))
-                }
-                Answer::Read(path) => {
-                    let call = calls.fetch_add(1, Ordering::Relaxed);
-                    let delta = json!({"role": "assistant", "tool_calls": [{"index": 0,
-                        "id": format!("call_read_{call}"), "type": "function",
+                        "id": format!("call_{call}"), "type": "function",
                         "function": {"name": "read",
                             "arguments": json!({"path": path}).to_string()}}]});
                     Reply::Events(completion_events(&delta, "tool_calls"))

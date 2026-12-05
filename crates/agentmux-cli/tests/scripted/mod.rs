@@ -107,7 +107,7 @@ fn write_reply(mut stream: TcpStream, reply: Reply) {
         Reply::Refused => (
             "400 Bad Request",
             "application/json",
-            // An invalid request in the shape each vendor's client reads, so none retries it.
+            // An invalid request in the shape each vendor's client reads; Claude retries it anyway.
             r#"{"type":"error","error":{"type":"invalid_request_error","code":400,"status":"INVALID_ARGUMENT","message":"unexpected request"}}"#.to_owned(),
         ),
     };
