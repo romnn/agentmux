@@ -118,10 +118,9 @@ permission flags, so a launch is picked by configuration: agy's machine file, an
 CLI's newest release, so a release that breaks agentmux shows before users upgrade to it.
 `.github/scripts/install-latest-cli.sh` resolves each one: npm's latest for claude, codex and pi,
 opencode's newest GitHub release, and for agy the archive Homebrew's `antigravity-cli` cask names,
-since Google publishes no index of releases. A failing leg opens an issue, or comments on the one
-it opened, and a passing run closes it. To try the newest releases locally, run the script per
-vendor with `RUNNER_TEMP`, `GITHUB_ENV` and `GITHUB_OUTPUT` naming scratch paths, then export the
-variables it wrote to `GITHUB_ENV` before running the tests.
+since Google publishes no index of releases. A leg whose tests fail opens an issue, and a later
+run where they pass closes it; only the default branch's runs report. To test a release locally,
+install it and point the tests at it with that vendor's `AGENTMUX_TEST_*` variable.
 
 ## Live tests
 

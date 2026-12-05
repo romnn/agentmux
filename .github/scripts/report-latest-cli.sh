@@ -1,34 +1,40 @@
 #!/usr/bin/env bash
 # Keep one issue per leg of the weekly latest-CLI check up to date.
 #
-# Usage: report-latest-cli.sh <leg> <version> <success|failure>
+# Usage: report-latest-cli.sh <result.json>
 #
-# A failing leg opens an issue, or comments on the one it opened before; a passing leg closes its
-# open issue with a comment naming the release that passes. RUN_URL names the run, and GH_TOKEN
-# and GH_REPO let `gh` reach the repository's issues.
+# The result names the leg, the release it tested and the tests' outcome, `success` or `failure`.
+# A failure opens an issue for the leg, or adds the release to the one already open when it is a
+# new one; a success closes the open issue. RUN_URL names the run, and GH_TOKEN and GH_REPO let
+# `gh` reach the repository's issues.
 set -euo pipefail
 
-leg="$1"
-version="${2:-unknown}"
-status="$3"
-title="Latest release fails the scripted-model tests: $leg"
+leg="$(jq -r .leg "$1")"
+version="$(jq -r .version "$1")"
+outcome="$(jq -r .outcome "$1")"
+# Which leg an issue is for, kept in its body, which a maintainer is less likely to edit than
+# its title; only an issue this workflow opened is matched.
+export MARKER="<!-- latest-cli: $leg -->"
+export VERSION="$version"
 
-# The open issue with exactly this title, if any; the search matches words, not the whole title.
-open="$(gh issue list --state open --label bug --search "in:title \"$title\"" --json number,title \
-  --jq "map(select(.title == \"$title\")) | first | .number // empty")"
+open="$(gh issue list --state open --author app/github-actions --json number,body \
+  --jq 'map(select(.body | contains(env.MARKER))) | first | .number // empty')"
 
-case "$status" in
+case "$outcome" in
   failure)
-    if [[ -n "$open" ]]; then
-      gh issue comment "$open" --body "Still failing with $version: $RUN_URL"
-    else
-      gh issue create --title "$title" --label bug --body "$(
-        cat <<BODY
+    if [[ -z "$open" ]]; then
+      gh issue create --title "Latest release fails the scripted-model tests: $leg" --label bug \
+        --body "$(
+          cat <<BODY
+$MARKER
 The weekly check of the newest vendor releases (\`.github/workflows/latest-clis.yaml\`) failed for $leg with $version: $RUN_URL
 
-The pinned release in \`test.yaml\` still gates pull requests. Before moving the pin, find out whether the release changed something agentmux relies on, or whether the check itself broke. Runs of the scripted-model tests against that release are described in the \`real-cli-testing\` skill.
+The pinned release in \`test.yaml\` still gates pull requests. Before moving the pin, find out whether the release changed something agentmux relies on, or whether the check itself broke. The \`real-cli-testing\` skill describes running the scripted-model tests against a given release.
 BODY
-      )"
+        )"
+    elif [[ "$(gh issue view "$open" --json body,comments \
+      --jq '[.body, .comments[].body] | any(contains("with " + env.VERSION + ":"))')" == false ]]; then
+      gh issue comment "$open" --body "Still failing with $version: $RUN_URL"
     fi
     ;;
   success)
@@ -37,7 +43,7 @@ BODY
     fi
     ;;
   *)
-    echo "unknown status: $status" >&2
+    echo "unknown outcome: $outcome" >&2
     exit 2
     ;;
 esac

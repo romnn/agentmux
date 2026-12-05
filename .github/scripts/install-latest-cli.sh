@@ -27,10 +27,15 @@ npm_latest() {
   installed "$version"
 }
 
-# Download $1 to $dir/archive.tar.gz and check it against the sha256 $2.
+# Download $1 to $dir/archive.tar.gz and check that its sha256 is $2.
 fetch_checked() {
+  local actual
   curl -fsSL --retry 5 -o "$dir/archive.tar.gz" "$1"
-  echo "$2  $dir/archive.tar.gz" | shasum -a 256 --check
+  actual="$(shasum -a 256 "$dir/archive.tar.gz" | cut -d ' ' -f 1)"
+  if [[ "$actual" != "$2" ]]; then
+    echo "$1 has sha256 $actual, not $2" >&2
+    exit 1
+  fi
 }
 
 case "$vendor" in
@@ -41,10 +46,9 @@ case "$vendor" in
     # The newest GitHub release, whose assets carry their digests.
     release="$(gh release view --repo anomalyco/opencode --json tagName,assets)"
     tag="$(jq -r .tagName <<<"$release")"
-    asset="opencode-linux-x64.tar.gz"
-    url="https://github.com/anomalyco/opencode/releases/download/$tag/$asset"
-    digest="$(jq -r --arg asset "$asset" '.assets[] | select(.name == $asset) | .digest' <<<"$release")"
-    fetch_checked "$url" "${digest#sha256:}"
+    asset="$(jq '.assets[] | select(.name == "opencode-linux-x64.tar.gz")' <<<"$release")"
+    digest="$(jq -r .digest <<<"$asset")"
+    fetch_checked "$(jq -r .url <<<"$asset")" "${digest#sha256:}"
     tar -xzf "$dir/archive.tar.gz" -C "$dir" opencode
     echo "AGENTMUX_TEST_OPENCODE=$dir/opencode" >>"$GITHUB_ENV"
     installed "$tag"
@@ -55,7 +59,7 @@ case "$vendor" in
     cask="$(curl -fsSL --retry 5 https://formulae.brew.sh/api/cask/antigravity-cli.json)"
     case "$(uname -s)-$(uname -m)" in
       Linux-x86_64) select='.variations.x86_64_linux' ;;
-      Darwin-arm64) select='.' ;;
+      Darwin-arm64) select='' ;;
       *) echo "no agy archive for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
     esac
     url="$(jq -r "$select.url" <<<"$cask")"

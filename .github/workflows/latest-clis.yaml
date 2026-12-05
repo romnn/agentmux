@@ -2,8 +2,8 @@
 #
 # Each vendor CLI's newest release against the scripted-model tests, weekly, to learn of a release
 # that breaks agentmux before a user upgrades to it. test.yaml runs the same tests against the
-# pinned releases, which gate pull requests. A failing leg opens an issue, or comments on the one
-# it opened, and a later passing run closes it (.github/scripts/report-latest-cli.sh).
+# pinned releases, which gate pull requests. A leg whose tests fail opens an issue, and a later run
+# where they pass closes it (.github/scripts/report-latest-cli.sh).
 name: latest-clis
 on:
   schedule:
@@ -16,9 +16,9 @@ on:
       - .github/scripts/install-latest-cli.sh
       - .github/scripts/report-latest-cli.sh
 
+# The legs install and run releases nobody has vetted yet, so only the reporter can write issues.
 permissions:
   contents: read
-  issues: write
 
 env:
   MISE_GITHUB_TOKEN: ${{ github.token }}
@@ -62,16 +62,58 @@ jobs:
       # The terminal sandboxes of codex and agy on Linux need unprivileged user namespaces, which
       # Ubuntu's AppArmor restricts by default.
       - name: Allow user namespaces
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && (matrix.vendor == 'codex' || matrix.vendor == 'agy')
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # `chat` runs in a terminal of its own, which a private tmux server provides.
       - name: Install tmux
         run: command -v tmux || { if command -v apt-get >/dev/null; then sudo apt-get install -y tmux; else brew install tmux; fi; }
+      # Built apart from the run, so a build that fails is not reported as the release failing.
+      - name: Build the tests
+        run: cargo nextest run -p agentmux-cli --features chat --test ${{ matrix.vendor }}_model --no-run
       - name: Scripted-model tests
+        id: tests
         run: cargo nextest run -p agentmux-cli --features chat --test ${{ matrix.vendor }}_model --run-ignored only --no-tests fail
-      - name: Report
-        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
-        run: .github/scripts/report-latest-cli.sh "${{ matrix.leg }}" "${{ steps.install.outputs.version }}" "${{ job.status }}"
+      - name: Record the result
+        if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+        run: |
+          jq -n '{leg: env.LEG, version: env.VERSION, outcome: env.OUTCOME}' > "$RUNNER_TEMP/result.json"
+        env:
+          LEG: ${{ matrix.leg }}
+          VERSION: ${{ steps.install.outputs.version }}
+          OUTCOME: ${{ steps.tests.outcome }}
+      - if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: result-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/result.json
+
+  # Only for the default branch, so a branch's run cannot close an issue that main still has, and
+  # one run at a time, so two cannot both open an issue for the same leg.
+  report:
+    name: report
+    needs: latest
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: latest-clis-report
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: result-*
+          path: ${{ runner.temp }}/results
+      - name: Report each leg
+        # A leg that failed before its tests ran leaves no result, and is not reported.
+        run: |
+          shopt -s nullglob
+          for result in "$RUNNER_TEMP"/results/*/result.json; do
+            .github/scripts/report-latest-cli.sh "$result"
+          done
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
