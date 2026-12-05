@@ -594,6 +594,10 @@ impl AgentMux {
             .auto_resume(&id, settled.turn_number())
             .map_err(|error| run_error(&error))?;
         let quota = self.store.settled_quota(&meta, &settled);
+        let left_running = self
+            .store
+            .settled_left_running(&settled)
+            .map_err(|error| run_error(&error))?;
         let context = render::SettledContext {
             meta: &meta,
             delegate: &delegate,
@@ -602,6 +606,7 @@ impl AgentMux {
             auto_resume: auto_resume.as_ref(),
             questions: &questions,
             quota: &quota,
+            left_running: left_running.as_ref(),
         };
         Ok(text(render::settled(&settled, &context, &page)))
     }
@@ -1256,7 +1261,7 @@ and have no time limit of their own:
   background reports its completion when the turn has truly finished.
 - The `agentmux wait <run_id> --turn <n>` command does the same from a shell, then prints the turn
   and exits 0 if it completed, 10 if it failed, 11 if it was cancelled and 13 if it completed but
-  left work running, which agentmux stopped. Under Claude Code, run
+  left work running. Under Claude Code, run
   it with `run_in_background`, and its exit is the completion notice. Under Codex, which ends a
   tool call after its `tool_timeout_sec` however much progress the call reports, run it as a shell
   command and wait for that command to finish. Run it with the `AGENTMUX_STATE_DIR` this server

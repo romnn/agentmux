@@ -1200,7 +1200,7 @@ fn render_left_running(rendered_turn: &mut String, left_running: &LeftRunning) {
 
             > [!WARNING]
             > **When this turn ended, the delegate was still running {}**.
-            > agentmux signalled what the turn left running to stop; work in it may be incomplete.
+            > Work in it may be incomplete.
         ",
             crate::left_running::commands_listed(&left_running.commands),
         );

@@ -1022,8 +1022,8 @@ have no deadline of their own:
   progress, and
 - `agentmux wait <run-id>... [--turn N] [--any | --all] [--timeout D] [--json]`, which prints the
   turn and exits 0 completed, 10 failed, 11 cancelled, 13 when it completed but left work running,
-  which agentmux stopped, 124 when `--timeout` passed first, 1 when agentmux itself failed and 2
-  for an id or a turn there is not.
+  124 when `--timeout` passed first, 1 when agentmux itself failed and 2 for an id or a turn there
+  is not.
 
 Delegate questions appear in the transcript under `### assistant (question)`. Use `status` for
 the turn number, prompt and choices. To hear a question while the turn runs, wait with
@@ -1052,8 +1052,9 @@ A wait is pinned to one turn — the newest when it starts, or `--turn N`, count
 follow-up started meanwhile is not returned in its place. `ask`, `result` with `wait_seconds`, and
 `follow_up` stay bounded: one that comes back still running has observed the consultation, not seen
 it finish. `agentmux ask` and `agentmux follow-up` exit as `wait` does for the turn they start: 0
-completed, 10 failed, 11 cancelled, and 124 when `--wait` elapsed first. They never exit 13: their
-wait ends before the delegate has gone, which is when agentmux learns what the turn left running.
+completed, 10 failed, 11 cancelled, and 124 when `--wait` elapsed first. They classify the outcome
+the delegate's stream reported, and can return before the turn has settled, so they never exit 13:
+only `wait` knows what a settled turn left running.
 
 - **Claude Code**: `start` through the MCP server, then call `wait`, or run
   `agentmux wait <run-id> --turn <n>` with `run_in_background`; the background task ends when the

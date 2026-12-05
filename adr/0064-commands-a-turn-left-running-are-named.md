@@ -32,28 +32,33 @@ When the turn ends, the calls still `in_progress`, or still `pending`, go to `dr
 **Each is named with the one process found running it.**
 Before closing the server's input, `stop_server` reads the arguments of the processes it already
 found, and keeps them in memory only.
-A command's process is the one that has its command line as an argument, as `bash -c` does, inside
-a sandbox's wrapper or not, or as its whole argument list, as a shell that replaced itself with
-the command leaves it (`driver::leftovers::process_running`).
-With no such process, or more than one, the command is named without a pid.
+A command's process is the one below the server whose arguments end in `-c` and its command line,
+as agy starts it, inside a sandbox's wrapper or not (`driver::leftovers::process_running`).
+With no such process, or more than one, or another command with the same command line, the
+command is named without a pid; a shell that replaced itself with a single command no longer
+shows its command line, so such a command has none either.
 A `pending` command is named only if its process is found, which shows it started.
-The sweep stops the command's process with everything else, and the last look says what became of
-it, as for the cohort.
+The sweep signals the command's process with everything else, and the report gives the fate its
+last look saw; a command without a pid has no fate.
 
 **The record carries them by label, never by command line.**
-`LeftRunning::commands` holds each command's label, agy's argument-free `toolSummary` (such as
-`Unit test execution`), its pid and its fate.
+`LeftRunning::commands` holds each command's label, agy's `toolSummary` (such as
+`Unit test execution`), bounded as a process name is, its pid and its fate.
 A command line can carry a secret, so, as with process arguments, it never leaves the driver.
+The label is prose the model wrote to describe the command, which the transcript's other model
+text, already shown by `result` and `wait`, is too; it is accepted on the same terms.
 The field is optional, so `version` stays 1 and a record without it reads as before.
-The transcript's epilogue, `status`, `result` and `wait` name the commands.
+The transcript's epilogue, `status`, `result` and `wait` name the commands, MCP `wait` in its
+header too, so a page that ends early cannot leave the warning out.
 
 **`agentmux wait` exits 13 for a completed turn that left work running.**
 A settled turn whose report the transcript shows, its named commands or the cohort of
 [0032](0032-leftover-processes-reported.md), codex's included, makes `wait` exit 13
 (`WaitStatus::LeftRunning`).
 A failure still outranks a cancellation, which outranks 13, which outranks 0.
-`wait` reads the report through the rule the fold applies (`RunStore::settled_left_running`), so a
-cancelled turn's report, which the transcript leaves out, never changes its exit status.
+`wait` reads the report by the rule the fold applies (`RunStore::settled_left_running`,
+`settle::read_left_running`), so it reports exactly what the transcript does, and a turn a caller
+cancelled, whose report the transcript leaves out, never exits 13.
 `wait --json` gives each settled turn's report as `left_running`.
 `ask` and `follow-up` keep their exit status ([0025](0025-eager-settlement-and-terminal-waiting.md)):
 their wait returns on the stream's terminal event, before the driver has written the report.
@@ -68,7 +73,8 @@ completed turn.
 - A script that took any 0 as success and anything else as failure sees exit 13 where it saw 0,
   for agy and codex turns alike; this is a breaking change.
 - The command lines stay in the turn's capture, where every other tool call's input is.
-- The command is still stopped: agentmux does not keep a turn open for agy's daemon commands,
-  which by agy's design do not hold its turn, and a dev server's would never end.
+- The command is still signalled with everything else: agentmux does not keep a turn open for
+  agy's daemon commands, which by agy's design do not hold its turn, and a dev server's would
+  never end.
 - On Windows the driver's job object stops the command and nothing enumerates processes, so a
   command is named without a pid.

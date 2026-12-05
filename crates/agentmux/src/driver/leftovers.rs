@@ -43,19 +43,20 @@ pub(super) struct ProcessArguments {
     pub(super) arguments: Vec<String>,
 }
 
-/// The one process of `processes` running `command_line`: one that has it as an argument, as a
-/// shell started with `-c` does, or as its whole argument list, as a shell that replaced itself
-/// with the command leaves it; `None` unless exactly one does.
+/// The one process of `processes` running `command_line` as agy starts a command, a shell given
+/// it after `-c`, inside a sandbox's wrapper or not; `None` unless exactly one is.
+///
+/// A shell that replaced itself with a single command no longer shows its command line, so such a
+/// command has no process here.
 pub(super) fn process_running(
     command_line: &str,
     processes: &[ProcessArguments],
 ) -> Option<ProcessIdentity> {
     let mut matching = processes.iter().filter(|process| {
-        process
-            .arguments
-            .iter()
-            .any(|argument| argument == command_line)
-            || process.arguments.join(" ") == command_line
+        matches!(
+            process.arguments.as_slice(),
+            [.., flag, line] if flag == "-c" && line == command_line
+        )
     });
     let found = matching.next()?;
     matching.next().is_none().then_some(found.identity)
@@ -87,6 +88,8 @@ pub(super) struct Cohort {
     candidates: Vec<ProcessIdentity>,
     /// What the turn left running, in the order the sweep first met it.
     members: Vec<SeenProcess>,
+    /// The server and what ran below it before its input closed, where a command's process is.
+    below_server: Vec<u32>,
     /// The commands the delegate said were still running, each with the process found running
     /// it.
     commands: Vec<(String, Option<ProcessIdentity>)>,
@@ -133,13 +136,15 @@ impl Cohort {
         Self {
             candidates,
             members: Vec::new(),
+            below_server,
             commands: Vec::new(),
         }
     }
 
     /// Name `commands`, the delegate's still running ones, each with its process among
-    /// `processes`, what ran below the server before its input closed.
+    /// `processes` below the server before its input closed.
     ///
+    /// Two commands with the same command line cannot be told apart, so neither gets a process.
     /// A command the delegate had not started yet is named only if its process is found, which
     /// says it did start.
     pub(super) fn name_commands(
@@ -147,8 +152,20 @@ impl Cohort {
         commands: &[RunningCommand],
         processes: &[ProcessArguments],
     ) {
+        let below_server: Vec<ProcessArguments> = processes
+            .iter()
+            .filter(|process| self.below_server.contains(&process.identity.pid))
+            .cloned()
+            .collect();
         for command in commands {
-            let process = process_running(&command.command_line, processes);
+            let alone = commands
+                .iter()
+                .filter(|other| other.command_line == command.command_line)
+                .count()
+                == 1;
+            let process = alone
+                .then(|| process_running(&command.command_line, &below_server))
+                .flatten();
             if command.started || process.is_some() {
                 self.commands.push((command.label.clone(), process));
             }
@@ -401,10 +418,10 @@ mod tests {
         }
     }
 
-    /// A command's process is the one shell running it with `-c`, inside a sandbox's wrapper or
-    /// not, or the one process a shell replaced itself with; two candidates are none.
+    /// A command's process is the one shell running it after `-c`, inside a sandbox's wrapper or
+    /// not; one that merely has the command line among its arguments, or two shells, are none.
     #[gtest]
-    fn a_commands_process_is_the_one_running_its_command_line() {
+    fn a_commands_process_is_the_one_shell_running_its_command_line() {
         let processes = [
             arguments(20, &["bash", "-c", "sleep 30; touch done"]),
             arguments(21, &["sleep", "30"]),
@@ -413,8 +430,9 @@ mod tests {
                 &["bwrap", "--ro-bind", "/", "/", "bash", "-c", "make test"],
             ),
             arguments(23, &["cargo", "test"]),
-            arguments(24, &["sh", "-c", "npm run dev"]),
+            arguments(24, &["python3", "watcher.py", "--label", "cargo build"]),
             arguments(25, &["sh", "-c", "npm run dev"]),
+            arguments(26, &["sh", "-c", "npm run dev"]),
         ];
         assert_that!(
             process_running("sleep 30; touch done", &processes),
@@ -424,12 +442,9 @@ mod tests {
             process_running("make test", &processes),
             some(eq(identity(22)))
         );
-        assert_that!(
-            process_running("cargo test", &processes),
-            some(eq(identity(23)))
-        );
-        assert_that!(process_running("npm run dev", &processes), none());
+        assert_that!(process_running("cargo test", &processes), none());
         assert_that!(process_running("cargo build", &processes), none());
+        assert_that!(process_running("npm run dev", &processes), none());
     }
 
     /// The delegate's still running commands are reported with the process found running each
@@ -437,17 +452,30 @@ mod tests {
     /// found.
     #[gtest]
     fn the_delegates_running_commands_are_reported_with_their_processes() -> Result<()> {
-        let mut cohort = Cohort::new(SERVER, &[seen(20, SERVER, "bash")], &[]);
+        let before_eof = [
+            seen(20, SERVER, "bash"),
+            seen(21, SERVER, "bash"),
+            seen(30, DRIVER, "bash"),
+            seen(31, SERVER, "bash"),
+            seen(32, SERVER, "bash"),
+        ];
+        let mut cohort = Cohort::new(SERVER, &before_eof, &[]);
         cohort.name_commands(
             &[
                 command("Unit test execution", "cargo test", true),
                 command("Dev server", "npm run dev", true),
                 command("Lint run", "cargo clippy", false),
                 command("Format check", "cargo fmt --check", false),
+                command("Watcher", "make watch", true),
+                command("Watcher again", "make watch", true),
             ],
             &[
                 arguments(20, &["bash", "-c", "cargo test"]),
                 arguments(21, &["bash", "-c", "cargo fmt --check"]),
+                // Outside the server's tree, so no command's.
+                arguments(30, &["bash", "-c", "npm run dev"]),
+                arguments(31, &["bash", "-c", "make watch"]),
+                arguments(32, &["bash", "-c", "make watch"]),
             ],
         );
         assert_that!(cohort.is_empty(), eq(false));
@@ -474,6 +502,16 @@ mod tests {
                     label: "Format check".to_owned(),
                     pid: Some(21),
                     fate: Some(ProcessFate::StillRunning),
+                }),
+                eq(&LeftCommand {
+                    label: "Watcher".to_owned(),
+                    pid: None,
+                    fate: None,
+                }),
+                eq(&LeftCommand {
+                    label: "Watcher again".to_owned(),
+                    pid: None,
+                    fate: None,
                 }),
             ]
         );

@@ -330,7 +330,7 @@ pub enum WaitStatus {
     Failed,
     /// A turn returned cancelled, and none failed.
     Cancelled,
-    /// Every turn returned completed, and one left work running, which agentmux stopped.
+    /// Every turn returned completed, and one left work running.
     LeftRunning,
     /// The turn, still running, asked a question first, under `--or-delegate-question`.
     Asked,
@@ -671,7 +671,7 @@ struct SettledJson<'a> {
     /// The questions the turn asked.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     delegate_questions: Vec<TurnQuestion>,
-    /// What the turn left running when it ended, which agentmux stopped.
+    /// What the turn left running when it ended, as its transcript reports it.
     #[serde(skip_serializing_if = "Option::is_none")]
     left_running: Option<LeftRunning>,
     /// What each account had left when the turn failed for a rate limit.

@@ -17,7 +17,7 @@ use serde::Serialize;
 use crate::delegate::Vendor;
 use crate::left_running::LeftRunning;
 use crate::stream::Fold;
-use crate::transcript::{Outcome, Turn, turn_number};
+use crate::transcript::{Turn, turn_number};
 use crate::vendor::agy::questions as agy_questions;
 
 use super::RunStore;
@@ -267,8 +267,8 @@ impl RunStore {
             .collect())
     }
 
-    /// What a settled turn left running, as its transcript reports it: nothing for a cancelled
-    /// turn, whose leftovers are the cancellation's doing.
+    /// What a settled turn left running, as its transcript reports it, by the fold's own rule:
+    /// nothing for a turn a caller cancelled, whose leftovers are the cancellation's doing.
     ///
     /// # Errors
     ///
@@ -278,11 +278,10 @@ impl RunStore {
         settled: &SettledTurn,
     ) -> Result<Option<LeftRunning>, RunError> {
         let dir = self.turn_dir(settled.run_id(), settled.turn_index());
-        let cancelled = *settled.outcome() == Outcome::Cancelled
-            || matches!(
-                read_json::<ExitRecord>(&dir.exit())?,
-                Some(ExitRecord::Cancelled { .. })
-            );
+        let cancelled = matches!(
+            read_json::<ExitRecord>(&dir.exit())?,
+            Some(ExitRecord::Cancelled { .. })
+        );
         settle::read_left_running(&dir, cancelled)
     }
 

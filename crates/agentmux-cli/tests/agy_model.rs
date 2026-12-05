@@ -450,8 +450,8 @@ async fn a_full_access_agy_turn_over_acp_writes_with_its_file_tool() -> Result<(
 }
 
 /// A command agy started as a daemon, which it does not wait for, is named in what the turn left
-/// running, with its label and the process that ran it, which agentmux stopped, as issue 200
-/// found it was not: the sweep stopped it, and nothing said so.
+/// running, with its label, the process that ran it and that it is no longer running, as issue
+/// 200 found it was not: the sweep stopped it, and nothing said so.
 #[gtest]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs agy installed; CI's agy job runs it"]

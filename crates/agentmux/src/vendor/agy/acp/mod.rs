@@ -379,7 +379,6 @@ struct Prompting {
     receiver: UnboundedReceiver<Traffic>,
     prompts: prompts::Prompts,
     progress: prompts::Progress,
-    commands: prompts::Commands,
     capture: std::io::BufWriter<std::io::Stdout>,
 }
 
@@ -392,7 +391,6 @@ impl Prompting {
         match message {
             Traffic::Update(update) if update.session_id == self.session => {
                 self.progress.observe(&update.update);
-                self.commands.observe(&update.update);
                 self.prompts.observe(&update.update, &mut self.capture)?;
                 record(&mut self.capture, &capture::Event::Update { update })?;
             }
@@ -439,7 +437,6 @@ async fn run_turn(
         receiver,
         prompts: prompts::Prompts::new(plan.mailbox()),
         progress: prompts::Progress::new(),
-        commands: prompts::Commands::default(),
         capture,
     };
     let outcome = loop {
@@ -475,7 +472,7 @@ async fn run_turn(
     };
     // What agy left running as it ended the turn, such as a command it started as a daemon,
     // which it does not wait for.
-    let still_running = prompting.commands.still_running();
+    let still_running = prompting.progress.still_running();
     let mut capture = prompting.capture;
     let native_error = native.as_ref().and_then(native::Transcript::terminal_error);
     let terminal = match outcome {

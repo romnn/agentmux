@@ -203,8 +203,8 @@ pub fn left_running_line(left_running: &TurnLeftRunning) -> String {
     }
     if !report.commands.is_empty() {
         parts.push(format!(
-            "turn {turn} ended with the delegate still running {}; agentmux signalled what the \
-             turn left running to stop — work in it may be incomplete",
+            "turn {turn} ended with the delegate still running {} — work in it may be \
+             incomplete",
             crate::left_running::commands_listed(&report.commands),
         ));
     }
