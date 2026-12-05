@@ -421,6 +421,69 @@ fn cancellation_keeps_pending_follow_ups_held() -> Result<()> {
     Ok(())
 }
 
+/// A queue held by a failed turn in which the delegate said nothing is not resumed: there is no
+/// conversation to continue, so `resume-follow-up-queue` refuses with that reason, the queue
+/// stays held, and no turn starts.
+/// Once the consultation is continued in a fresh session, it refuses for that instead.
+#[gtest]
+fn a_queue_held_by_a_turn_with_nothing_to_continue_is_not_resumed() -> Result<()> {
+    let machine = machine(&FakeRun {
+        stdout: "",
+        stderr: "boom: the model is unavailable",
+        exit_code: 3,
+    })?;
+    let run_id = machine.start()?;
+    let queued =
+        run_in_background(machine.agentmux(&["queue-follow-up", &run_id, "Run this later"]))?
+            .finish(COMMAND_LIMIT)?;
+    assert_that!(queued.status.success(), eq(true));
+    machine.release()?;
+    let status = |machine: &Machine| -> Result<serde_json::Value> {
+        let read = run_in_background(machine.agentmux(&["status", &run_id, "--json"]))?
+            .finish(COMMAND_LIMIT)?;
+        serde_json::from_str(&read.stdout).or_fail()
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while status(&machine)?.pointer("/follow_up_queue/held").is_none() {
+        verify_that!(Instant::now() < deadline, eq(true))
+            .with_failure_message(|| "the queue never held".to_owned())?;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let resumed = run_in_background(machine.agentmux(&["resume-follow-up-queue", &run_id]))?
+        .finish(COMMAND_LIMIT)?;
+    assert_that!(resumed.status.success(), eq(false));
+    assert_that!(
+        resumed.stderr,
+        contains_substring("without the delegate saying or doing anything")
+    );
+    let status = status(&machine)?;
+    assert_that!(
+        status.pointer("/follow_up_queue/held"),
+        some(eq(&serde_json::json!("turn 1 failed")))
+    );
+    assert_that!(
+        status.pointer("/follow_up_queue/pending/0/question"),
+        some(eq(&serde_json::json!("Run this later")))
+    );
+    assert_that!(
+        machine.run_dir(&run_id).join("turns/0002").exists(),
+        eq(false)
+    );
+
+    let fresh = run_in_background(machine.agentmux(&["continue-fresh", &run_id, "Finish it."]))?
+        .finish(COMMAND_LIMIT)?;
+    assert_that!(fresh.status.success(), eq(true), "{}", fresh.stderr);
+    let resumed = run_in_background(machine.agentmux(&["resume-follow-up-queue", &run_id]))?
+        .finish(COMMAND_LIMIT)?;
+    assert_that!(resumed.status.success(), eq(false));
+    assert_that!(
+        resumed.stderr,
+        contains_substring("continued in a fresh session")
+    );
+    Ok(())
+}
+
 /// A caller capturing a wrapper that itself captures `agentmux start` sees the end of the
 /// wrapper's output once the wrapper exits, while the turn it started still runs.
 ///

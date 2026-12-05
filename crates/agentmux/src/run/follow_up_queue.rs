@@ -61,6 +61,12 @@ pub enum FollowUpQueueError {
     /// This question already started or is absent.
     #[error("follow-up {0} is no longer queued")]
     NotQueued(Uuid),
+    /// The consultation was continued in a fresh session, which takes its follow-ups instead.
+    #[error(
+        "the consultation was continued in a fresh session; ask the follow-up there, in the \
+         consultation its status names"
+    )]
+    ContinuedFresh,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -193,7 +199,12 @@ impl RunStore {
     ///
     /// # Errors
     ///
-    /// Returns an error when the consultation or queue cannot be read, or its worker cannot start.
+    /// Returns the refusals the worker would otherwise find only once restarted:
+    /// [`FollowUpQueueError::ContinuedFresh`] for a consultation continued in a fresh session, and
+    /// [`RunError::NotResumable`] when the newest turn has settled with nothing a follow-up could
+    /// continue.
+    /// Returns an error too when the consultation or queue cannot be read, or its worker cannot
+    /// start.
     pub fn resume_follow_up_queue(&self, run_id: &RunId) -> Result<(), RunError> {
         let meta = self.meta(run_id)?;
         self.refuse_to_spawn(meta.delegate.vendor())?;
@@ -203,18 +214,29 @@ impl RunStore {
         if queue.pending.is_empty() {
             return Ok(());
         }
-        if let Some(folded) = run.fold_newest_turn(&meta)? {
-            if folded.turn.outcome == Outcome::Cancelled {
-                return Err(super::NotResumable::Cancelled {
-                    run_id: run_id.clone(),
-                }
-                .into());
-            }
-            queue.retry_after =
-                matches!(folded.turn.outcome, Outcome::Failed { .. }).then_some(folded.turn.index);
+        self.refuse_continued(run_id)?;
+        let state = run.fold_run(&meta)?;
+        match RunStore::resumable_session(run_id, &state) {
+            Ok(_)
+            | Err(
+                super::NotResumable::StillRunning { .. }
+                | super::NotResumable::AwaitingDelegateExit { .. },
+            ) => {}
+            Err(err) => return Err(err.into()),
         }
+        queue.retry_after = state.newest.and_then(|newest| {
+            matches!(state.transcript.outcome(), Outcome::Failed { .. }).then_some(newest.index)
+        });
         queue.held = None;
         self.save_and_start_queue(&meta, &mut queue)
+    }
+
+    /// Refuse to dispatch the queue of a consultation continued in a fresh session.
+    fn refuse_continued(&self, run_id: &RunId) -> Result<(), FollowUpQueueError> {
+        if self.continued_by_path(run_id).is_file() {
+            return Err(FollowUpQueueError::ContinuedFresh);
+        }
+        Ok(())
     }
 
     fn save_and_start_queue(&self, meta: &Meta, queue: &mut Queue) -> Result<(), RunError> {
@@ -286,10 +308,7 @@ impl LockedRun<'_> {
 
     fn advance_queue(&self, meta: &Meta, queue: &mut Queue) -> Result<Dispatch, RunError> {
         let store = self.store;
-        if store.continued_by_path(&self.run_id).is_file() {
-            queue.held = Some("the consultation was continued in a fresh session".into());
-            return Ok(Dispatch::Settled);
-        }
+        store.refuse_continued(&self.run_id)?;
         let Some(newest) = store.turn_files(&self.run_id)?.into_iter().last() else {
             queue.held = Some("the consultation has no turn to follow up".into());
             return Ok(Dispatch::Settled);
