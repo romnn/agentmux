@@ -45,25 +45,25 @@ const MODEL_ROUTE: &str = "/v1beta/models/gemini-4-carbon:streamGenerateContent?
 /// What the scripted endpoint saw, in order, but for agy's title requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Seen {
-    /// The question, answered with a call to `run_command`.
+    /// The question, answered with the scripted tool call.
     Question,
-    /// The command's result, answered with the final reply.
-    CommandResult(String),
+    /// The tool's result, answered with the final reply.
+    ToolResult(String),
     /// A request the script did not expect, on any route, answered with an error.
     Unexpected(String),
 }
 
-/// A scripted Gemini endpoint that answers the question with one `run_command` call of
-/// `command`, and the command's result with `reply`.
-fn gemini(command: &str, reply: &str) -> Result<Endpoint<Seen>> {
-    let (command, reply) = (command.to_owned(), reply.to_owned());
+/// A scripted Gemini endpoint that answers `question` with the tool call `call`, and the tool's
+/// result with `reply`.
+fn gemini(question: &str, call: Value, reply: &str) -> Result<Endpoint<Seen>> {
+    let (question, reply) = (question.to_owned(), reply.to_owned());
     Endpoint::serve(
         move |request| {
             let Request {
                 method, path, body, ..
             } = request;
             let (step, parts) = if method == "POST" && path == MODEL_ROUTE {
-                let (step, parts) = script(body, &command, &reply);
+                let (step, parts) = script(body, &question, &call, &reply);
                 (Some(step), parts)
             } else if method == "POST"
                 && path.starts_with("/v1beta/models/")
@@ -97,7 +97,8 @@ fn gemini(command: &str, reply: &str) -> Result<Endpoint<Seen>> {
 
 /// What the turn's route answers `body` with, and what it saw: the question gets the call, the
 /// call's result gets the reply, and anything else gets no answer.
-fn script(body: &Value, command: &str, reply: &str) -> (Seen, Option<Value>) {
+fn script(body: &Value, question: &str, call: &Value, reply: &str) -> (Seen, Option<Value>) {
+    let tool = call.pointer("/functionCall/name").and_then(Value::as_str);
     let last = body
         .pointer("/contents")
         .and_then(Value::as_array)
@@ -110,35 +111,38 @@ fn script(body: &Value, command: &str, reply: &str) -> (Seen, Option<Value>) {
         .into_iter()
         .flatten()
         .find_map(|part| part.get("functionResponse"))
-        .filter(|response| response.get("name").and_then(Value::as_str) == Some("run_command"));
+        .filter(|response| response.get("name").and_then(Value::as_str) == tool);
     if let Some(result) = result {
         let output = result
             .pointer("/response/output")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        return (Seen::CommandResult(output), Some(json!([{"text": reply}])));
+        return (Seen::ToolResult(output), Some(json!([{"text": reply}])));
     }
-    let offers_command = body
+    let offers_tool = body
         .pointer("/tools")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|tool| tool.get("functionDeclarations").and_then(Value::as_array))
         .flatten()
-        .any(|declaration| declaration.get("name").and_then(Value::as_str) == Some("run_command"));
-    if offers_command && last.to_string().contains(command) {
-        let call = json!({"functionCall": {"name": "run_command", "args": {
-            "CommandLine": command,
-            "toolSummary": "Run the probe",
-            "WaitMsBeforeAsync": 5000,
-        }}});
+        .any(|declaration| declaration.get("name").and_then(Value::as_str) == tool);
+    if offers_tool && last.to_string().contains(question) {
         return (Seen::Question, Some(json!([call])));
     }
     (Seen::Unexpected(last.to_string()), None)
 }
 
-/// A directory holding an `agy` that runs the real one against `endpoint` with a dummy key.
+/// The call to agy's `run_command` that runs `command`.
+fn run_command(command: &str) -> Value {
+    json!({"functionCall": {"name": "run_command", "args": {
+        "CommandLine": command,
+        "toolSummary": "Run the probe",
+        "WaitMsBeforeAsync": 5000,
+    }}})
+}
+
 /// One streamed Gemini response whose candidate says `parts`.
 fn gemini_events(parts: &Value) -> String {
     let event = json!({
@@ -230,6 +234,7 @@ fn conversing(gate: Gate) -> Result<Endpoint<Heard>> {
     )
 }
 
+/// A directory holding an `agy` that runs the real one against `endpoint` with a dummy key.
 fn wrapper_dir(root: &Path, endpoint: &str) -> Result<PathBuf> {
     let dir = root.join("bin");
     std::fs::create_dir_all(&dir).or_fail()?;
@@ -259,8 +264,8 @@ struct Consulted {
 }
 
 /// Run one consultation of the real agy in `checkout` under `sandbox`, with `launch` as the
-/// machine file's `[agy.defaults] launch` or its default, against a scripted endpoint that answers
-/// the question with `command` and the command's result with `reply`.
+/// machine file's `[agy.defaults] launch` or its default, asking `question` of a scripted endpoint
+/// that answers it with the tool call `call` and the tool's result with `reply`.
 ///
 /// Everything it writes besides the checkout is under `root`: agy's home, whose settings use the
 /// Gemini API and ask before a write to `target/`, as a user's often do, the wrapper, the machine
@@ -270,10 +275,11 @@ async fn consult(
     launch: Option<&str>,
     sandbox: SandboxMode,
     checkout: &Path,
-    command: &str,
+    question: &str,
+    call: Value,
     reply: &str,
 ) -> Result<Consulted> {
-    let gemini = gemini(command, reply)?;
+    let gemini = gemini(question, call, reply)?;
     let home = root.join("home");
     let settings = home.join(".gemini/antigravity-cli");
     std::fs::create_dir_all(&settings).or_fail()?;
@@ -315,7 +321,7 @@ async fn consult(
             isolation: Some(Isolation::Inherit),
             permissions: Permissions::Agy { sandbox },
         },
-        question: command.to_owned(),
+        question: question.to_owned(),
         cwd: checkout.to_path_buf(),
         retention: Retention::UntilReleased,
         env: BTreeMap::new(),
@@ -370,6 +376,7 @@ async fn a_full_access_agy_turn_over_acp_runs_its_command() -> Result<()> {
         SandboxMode::DangerFullAccess,
         &checkout,
         command,
+        run_command(command),
         "PROBE_FINISHED",
     )
     .await?;
@@ -385,7 +392,7 @@ async fn a_full_access_agy_turn_over_acp_runs_its_command() -> Result<()> {
         consulted.seen,
         elements_are![
             eq(&Seen::Question),
-            matches_pattern!(Seen::CommandResult(predicate(|output: &String| printed(
+            matches_pattern!(Seen::ToolResult(predicate(|output: &String| printed(
                 output,
                 "PROBE_RAN"
             ))))
@@ -397,6 +404,47 @@ async fn a_full_access_agy_turn_over_acp_runs_its_command() -> Result<()> {
         matches_pattern!(Outcome::Completed { .. })
     );
     assert_that!(consulted.transcript, contains_substring("PROBE_FINISHED"));
+    Ok(())
+}
+
+/// A full-access consultation over ACP writes a source file with agy's own file tool, as issue
+/// 174 found it could not: over ACP agy asks the client about every native write, and agentmux
+/// refused them all.
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs agy installed; CI's agy job runs it"]
+async fn a_full_access_agy_turn_over_acp_writes_with_its_file_tool() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let checkout = root.path().join("checkout");
+    std::fs::create_dir_all(checkout.join(".git")).or_fail()?;
+    std::fs::create_dir_all(checkout.join("src")).or_fail()?;
+    let probe = checkout.join("src/probe.rs");
+    let call = json!({"functionCall": {"name": "write_file", "args": {
+        "Path": probe.to_string_lossy(),
+        "Content": "// PROBE\n",
+    }}});
+    let consulted = consult(
+        root.path(),
+        None,
+        SandboxMode::DangerFullAccess,
+        &checkout,
+        "Write the probe file.",
+        call,
+        "WRITE_FINISHED",
+    )
+    .await?;
+
+    assert_that!(consulted.mode.as_deref(), some(eq("app_server")));
+    assert_that!(
+        consulted.seen,
+        elements_are![eq(&Seen::Question), matches_pattern!(Seen::ToolResult(_))]
+    );
+    assert_that!(std::fs::read_to_string(&probe).ok(), some(eq("// PROBE\n")));
+    assert_that!(
+        consulted.status.outcome,
+        matches_pattern!(Outcome::Completed { .. })
+    );
+    assert_that!(consulted.transcript, contains_substring("WRITE_FINISHED"));
     Ok(())
 }
 
@@ -448,6 +496,7 @@ async fn every_agy_sandbox_mode_writes_only_where_it_may() -> Result<()> {
                 sandbox,
                 &checkout,
                 &command,
+                run_command(&command),
                 "MODE_FINISHED",
             )
             .await?;
@@ -462,7 +511,7 @@ async fn every_agy_sandbox_mode_writes_only_where_it_may() -> Result<()> {
                 consulted.seen,
                 elements_are![
                     eq(&Seen::Question),
-                    matches_pattern!(Seen::CommandResult(predicate(|output: &String| printed(
+                    matches_pattern!(Seen::ToolResult(predicate(|output: &String| printed(
                         output, "DONE"
                     ))))
                 ],
