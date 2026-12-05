@@ -10,6 +10,8 @@ pub mod chat;
 pub mod cli;
 pub mod conversation;
 pub mod lifecycle;
+pub mod mcp;
+pub mod terminal;
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -105,7 +107,8 @@ fn write_reply(mut stream: TcpStream, reply: Reply) {
         Reply::Refused => (
             "400 Bad Request",
             "application/json",
-            r#"{"error":{"code":400,"message":"unexpected request"}}"#.to_owned(),
+            // An invalid request in the shape each vendor's client reads; Claude retries it anyway.
+            r#"{"type":"error","error":{"type":"invalid_request_error","code":400,"status":"INVALID_ARGUMENT","message":"unexpected request"}}"#.to_owned(),
         ),
     };
     let response = format!(

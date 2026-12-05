@@ -24,6 +24,7 @@ use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use agentmux::delegate::{
     AccountAlias, AccountChoice, Delegate, Isolation, ModelId, Permissions, SandboxMode,
@@ -37,8 +38,8 @@ use indoc::formatdoc;
 use serde_json::{Value, json};
 
 use scripted::cli::Agentmux;
-use scripted::conversation::{self, Heard, Message, Role};
-use scripted::lifecycle;
+use scripted::conversation::{self, Answer, Gate, Heard, Message, Role};
+use scripted::lifecycle::{self, Steering};
 use scripted::{Endpoint, Reply, Request, TURN_WAIT, printed, real_executable, shell_quoted};
 
 /// The route Codex sends every model request to, below the account's `base_url`.
@@ -181,35 +182,45 @@ fn offers_command(request: &Request) -> bool {
         .any(|tool| tool.get("name").and_then(Value::as_str) == Some("exec_command"))
 }
 
-/// The user and assistant messages a Responses request shows the model, in order.
+/// The user and assistant messages a Responses request shows the model, in order, with the output
+/// of each tool call.
 fn messages(body: &Value) -> Vec<Message> {
     body.pointer("/input")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|item| item.get("type").and_then(Value::as_str) == Some("message"))
         .filter_map(|item| {
-            let role = match item.get("role").and_then(Value::as_str) {
-                Some("user") => Role::User,
-                Some("assistant") => Role::Assistant,
-                _ => return None,
+            // An output is a string, or a list of text parts, as a message's content is.
+            let texts = |content: Option<&Value>| match content {
+                Some(Value::String(text)) => text.clone(),
+                Some(Value::Array(parts)) => parts
+                    .iter()
+                    .filter_map(|part| part.get("text").and_then(Value::as_str))
+                    .collect(),
+                _ => String::new(),
             };
-            let text = item
-                .get("content")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|part| part.get("text").and_then(Value::as_str))
-                .collect();
-            Some((role, text))
+            match item.get("type").and_then(Value::as_str) {
+                Some("function_call_output") => Some((Role::Tool, texts(item.get("output")))),
+                Some("message") => {
+                    let role = match item.get("role").and_then(Value::as_str) {
+                        Some("user") => Role::User,
+                        Some("assistant") => Role::Assistant,
+                        _ => return None,
+                    };
+                    Some((role, texts(item.get("content"))))
+                }
+                _ => None,
+            }
         })
         .collect()
 }
 
-/// A scripted Responses endpoint that holds [`conversation`] with Codex.
-fn conversing() -> Result<Endpoint<Heard>> {
+/// A scripted Responses endpoint that holds [`conversation`] with Codex, whose held answers wait
+/// on `gate`.
+fn conversing(gate: Gate) -> Result<Endpoint<Heard>> {
+    let calls = AtomicUsize::new(0);
     Endpoint::serve(
-        |request| {
+        move |request| {
             let Request { method, path, .. } = request;
             if method != "POST" || path != RESPONSES_ROUTE {
                 return (
@@ -228,9 +239,27 @@ fn conversing() -> Result<Endpoint<Heard>> {
             if !offers_command(request) {
                 return (None, Reply::Events(response_events(&message("Probe"))));
             }
-            let (heard, text) = conversation::answer(&messages(&request.body));
-            let reply = text.map_or(Reply::Refused, |text| {
-                Reply::Events(response_events(&message(text)))
+            let (heard, answer) = conversation::answer(&messages(&request.body), &gate);
+            let reply = answer.map_or(Reply::Refused, |answer| {
+                let item = match answer {
+                    Answer::Text(text) => message(text),
+                    Answer::KeepWorking => {
+                        let call = calls.fetch_add(1, Ordering::Relaxed);
+                        json!({"type": "function_call", "id": format!("fc_work_{call}"),
+                            "call_id": format!("call_work_{call}"), "name": "exec_command",
+                            "status": "completed",
+                            "arguments": json!({"cmd": "true"}).to_string()})
+                    }
+                    Answer::Read(path) => {
+                        let call = calls.fetch_add(1, Ordering::Relaxed);
+                        let cmd = format!("cat {}", shell_quoted(&path));
+                        json!({"type": "function_call", "id": format!("fc_read_{call}"),
+                            "call_id": format!("call_read_{call}"), "name": "exec_command",
+                            "status": "completed",
+                            "arguments": json!({"cmd": cmd}).to_string()})
+                    }
+                };
+                Reply::Events(response_events(&item))
             });
             (Some(heard), reply)
         },
@@ -370,52 +399,186 @@ async fn a_codex_turn_on_an_api_account_runs_its_command() -> Result<()> {
     Ok(())
 }
 
-/// A Codex consultation, over the app-server and with `codex exec` alike, runs through the commands of its life through the `agentmux` binary; see
+/// Codex's launches: the setting that picks each, the launch it records, and what it does with a
+/// steer.
+const LAUNCHES: [(&str, &str, Steering); 2] = [
+    ("--ignore-user-config=false", "app_server", Steering::Takes),
+    ("--ignore-user-config", "exec", Steering::Refuses),
+];
+
+/// The binary on a store under `dir`, whose `[accounts.codex.mock]` reaches a scripted endpoint
+/// holding [`conversation`] on `gate`, and a checkout to consult in.
+fn harness(dir: &Path, gate: Gate) -> Result<(Agentmux, Endpoint<Heard>, PathBuf)> {
+    let checkout = dir.join("checkout");
+    std::fs::create_dir_all(&checkout).or_fail()?;
+    let endpoint = conversing(gate)?;
+    let agentmux = Agentmux::new(
+        dir,
+        &formatdoc! {r#"
+            [accounts.codex.mock]
+            base_url = "{address}/v1"
+            api_key_env = "MOCK_OPENAI_KEY"
+            billing = "api"
+        "#, address = endpoint.address},
+        &wrapper_dir(dir)?,
+        [("MOCK_OPENAI_KEY".to_owned(), KEY.to_owned())],
+    )?;
+    Ok((agentmux, endpoint, checkout))
+}
+
+/// The delegate arguments of a Codex consultation launched by `settings`.
+fn delegate(settings: &str) -> [&str; 9] {
+    [
+        "--delegate",
+        "codex",
+        "--model",
+        "scripted-model",
+        "--account",
+        "mock",
+        "--sandbox",
+        "read-only",
+        settings,
+    ]
+}
+
+/// A Codex consultation, over the app-server and with `codex exec` alike, runs through the
+/// commands of its life through the `agentmux` binary; see
 /// [`lifecycle::run_through_the_commands`].
 #[gtest]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Codex installed; CI's codex job runs it"]
 async fn a_codex_consultation_runs_through_the_commands() -> Result<()> {
     let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
-    for (settings, mode) in [
-        ("--ignore-user-config=false", "app_server"),
-        ("--ignore-user-config", "exec"),
-    ] {
-        let dir = root.path().join(mode);
-        let checkout = dir.join("checkout");
-        std::fs::create_dir_all(&checkout).or_fail()?;
-        let endpoint = conversing()?;
-        let agentmux = Agentmux::new(
-            &dir,
-            &formatdoc! {r#"
-                [accounts.codex.mock]
-                base_url = "{address}/v1"
-                api_key_env = "MOCK_OPENAI_KEY"
-                billing = "api"
-            "#, address = endpoint.address},
-            &wrapper_dir(&dir)?,
-            [("MOCK_OPENAI_KEY".to_owned(), KEY.to_owned())],
-        )?;
-
+    for (settings, mode, _) in LAUNCHES {
+        // Names the launch a failure below belongs to.
+        eprintln!("launch {mode}");
+        let (agentmux, endpoint, checkout) = harness(&root.path().join(mode), Gate::default())?;
         lifecycle::run_through_the_commands(
             &agentmux,
             &endpoint,
             &checkout,
+            &delegate(settings),
+            mode,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// A Codex consultation, over the app-server and with `codex exec` alike, continues in a fresh
+/// one that reads its transcript; see [`lifecycle::continue_fresh`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Codex installed; CI's codex job runs it"]
+async fn a_codex_consultation_continues_in_a_fresh_one() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    for (settings, mode, _) in LAUNCHES {
+        // Names the launch a failure below belongs to.
+        eprintln!("launch {mode}");
+        let (agentmux, endpoint, checkout) = harness(&root.path().join(mode), Gate::default())?;
+        lifecycle::continue_fresh(&agentmux, &endpoint, &checkout, &delegate(settings), mode)
+            .await?;
+    }
+    Ok(())
+}
+
+/// A Codex consultation, over the app-server and with `codex exec` alike, runs the follow-ups
+/// queued on it; see [`lifecycle::queue_follow_ups`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Codex installed; CI's codex job runs it"]
+async fn a_codex_consultation_runs_its_queued_follow_ups() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    for (settings, mode, _) in LAUNCHES {
+        // Names the launch a failure below belongs to.
+        eprintln!("launch {mode}");
+        let gate = Gate::default();
+        let (agentmux, endpoint, checkout) = harness(&root.path().join(mode), gate.clone())?;
+        lifecycle::queue_follow_ups(
+            &agentmux,
+            &endpoint,
+            &gate,
+            &checkout,
+            &delegate(settings),
+            mode,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// A Codex consultation, over the app-server and with `codex exec` alike, runs through `agentmux
+/// mcp`; see [`lifecycle::over_mcp`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Codex installed; CI's codex job runs it"]
+async fn a_codex_consultation_runs_over_mcp() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    for (settings, mode, _) in LAUNCHES {
+        // Names the launch a failure below belongs to.
+        eprintln!("launch {mode}");
+        let (agentmux, endpoint, checkout) = harness(&root.path().join(mode), Gate::default())?;
+        lifecycle::over_mcp(&agentmux, &endpoint, &checkout, &delegate(settings), mode).await?;
+    }
+    Ok(())
+}
+
+/// A chat with Codex, over the app-server and with `codex exec` alike, answers what is typed into
+/// it; see [`lifecycle::chat`].
+#[cfg(feature = "chat")]
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Codex installed; CI's codex job runs it"]
+async fn a_chat_with_codex_answers_in_the_terminal() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    for (launch, mode) in [("app-server", "app_server"), ("exec", "exec")] {
+        // Names the launch a failure below belongs to.
+        eprintln!("launch {mode}");
+        let (agentmux, endpoint, checkout) = harness(&root.path().join(mode), Gate::default())?;
+        lifecycle::chat(
+            &agentmux,
+            &endpoint,
+            &checkout,
             &[
+                "--codex-launch",
+                launch,
+                "chat",
                 "--delegate",
                 "codex",
                 "--model",
                 "scripted-model",
                 "--account",
                 "mock",
-                "--sandbox",
-                "read-only",
-                settings,
             ],
             mode,
         )
-        .await
-        .with_failure_message(|| mode.to_owned())?;
+        .await?;
+    }
+    Ok(())
+}
+
+/// A Codex turn over the app-server is steered and one with `codex exec` refuses a steer, and a
+/// turn on either is cancelled; see [`lifecycle::steer_and_cancel`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Codex installed; CI's codex job runs it"]
+async fn a_codex_turn_is_steered_and_cancelled() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    for (settings, mode, steering) in LAUNCHES {
+        // Names the launch a failure below belongs to.
+        eprintln!("launch {mode}");
+        let gate = Gate::default();
+        let (agentmux, endpoint, checkout) = harness(&root.path().join(mode), gate.clone())?;
+        lifecycle::steer_and_cancel(
+            &agentmux,
+            &endpoint,
+            &gate,
+            &checkout,
+            &delegate(settings),
+            mode,
+            steering,
+        )
+        .await?;
     }
     Ok(())
 }

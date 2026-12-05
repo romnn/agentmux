@@ -86,8 +86,11 @@ jobs:
       - name: Allow user namespaces
         if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # `chat` runs in a terminal of its own, which a private tmux server provides.
+      - name: Install tmux
+        run: command -v tmux || { if command -v apt-get >/dev/null; then sudo apt-get install -y tmux; else brew install tmux; fi; }
       - name: Scripted-model tests
-        run: cargo nextest run -p agentmux-cli --test agy_model --run-ignored only --no-tests fail
+        run: cargo nextest run -p agentmux-cli --features chat --test agy_model --run-ignored only --no-tests fail
 
   # The real Claude Code against a scripted Anthropic endpoint, through an API-key account of
   # the test's own (crates/agentmux-cli/tests/claude_model.rs).
@@ -114,8 +117,11 @@ jobs:
           prefix="$RUNNER_TEMP/claude-code"
           npm install --global --prefix "$prefix" "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
           echo "AGENTMUX_TEST_CLAUDE=$prefix/bin/claude" >> "$GITHUB_ENV"
+      # `chat` runs in a terminal of its own, which a private tmux server provides.
+      - name: Install tmux
+        run: command -v tmux || { if command -v apt-get >/dev/null; then sudo apt-get install -y tmux; else brew install tmux; fi; }
       - name: Scripted-model tests
-        run: cargo nextest run -p agentmux-cli --test claude_model --run-ignored only --no-tests fail
+        run: cargo nextest run -p agentmux-cli --features chat --test claude_model --run-ignored only --no-tests fail
 
   # The pinned codex against a scripted Responses endpoint, through an API-key account of the test's
   # own (crates/agentmux-cli/tests/codex_model.rs).
@@ -146,8 +152,11 @@ jobs:
       # restricts by default.
       - name: Allow user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # `chat` runs in a terminal of its own, which a private tmux server provides.
+      - name: Install tmux
+        run: command -v tmux || { if command -v apt-get >/dev/null; then sudo apt-get install -y tmux; else brew install tmux; fi; }
       - name: Scripted-model tests
-        run: cargo nextest run -p agentmux-cli --test codex_model --run-ignored only --no-tests fail
+        run: cargo nextest run -p agentmux-cli --features chat --test codex_model --run-ignored only --no-tests fail
 
   # The pinned opencode against a scripted chat-completions endpoint, through a provider of the
   # test's machine file (crates/agentmux-cli/tests/opencode_model.rs).
@@ -180,8 +189,11 @@ jobs:
           echo "$OPENCODE_SHA256  $dir/opencode.tar.gz" | shasum -a 256 --check
           tar -xzf "$dir/opencode.tar.gz" -C "$dir" opencode
           echo "AGENTMUX_TEST_OPENCODE=$dir/opencode" >> "$GITHUB_ENV"
+      # `chat` runs in a terminal of its own, which a private tmux server provides.
+      - name: Install tmux
+        run: command -v tmux || { if command -v apt-get >/dev/null; then sudo apt-get install -y tmux; else brew install tmux; fi; }
       - name: Scripted-model tests
-        run: cargo nextest run -p agentmux-cli --test opencode_model --run-ignored only --no-tests fail
+        run: cargo nextest run -p agentmux-cli --features chat --test opencode_model --run-ignored only --no-tests fail
 
   # The pinned pi against a scripted chat-completions endpoint, through an account's agent directory
   # (crates/agentmux-cli/tests/pi_model.rs).
@@ -208,8 +220,11 @@ jobs:
           prefix="$RUNNER_TEMP/pi"
           npm install --global --prefix "$prefix" "@earendil-works/pi-coding-agent@$PI_VERSION"
           echo "AGENTMUX_TEST_PI=$prefix/bin/pi" >> "$GITHUB_ENV"
+      # `chat` runs in a terminal of its own, which a private tmux server provides.
+      - name: Install tmux
+        run: command -v tmux || { if command -v apt-get >/dev/null; then sudo apt-get install -y tmux; else brew install tmux; fi; }
       - name: Scripted-model tests
-        run: cargo nextest run -p agentmux-cli --test pi_model --run-ignored only --no-tests fail
+        run: cargo nextest run -p agentmux-cli --features chat --test pi_model --run-ignored only --no-tests fail
 
   publish:
     name: publish (dry-run)

@@ -28,9 +28,11 @@ use agentmux::transcript::Outcome;
 use googletest::prelude::*;
 use indoc::formatdoc;
 
+use scripted::Endpoint;
 use scripted::chat::{self, PROBE_TEXT, QUESTION, Seen, completions};
 use scripted::cli::Agentmux;
-use scripted::lifecycle;
+use scripted::conversation::{Gate, Heard};
+use scripted::lifecycle::{self, Steering};
 use scripted::{TURN_WAIT, real_executable, shell_quoted};
 
 /// A directory holding an `opencode` that runs the real one.
@@ -135,37 +137,122 @@ async fn an_opencode_turn_on_a_machine_provider_reads_its_file() -> Result<()> {
     Ok(())
 }
 
-/// An opencode consultation on a provider of the machine file runs through the commands of its life through the `agentmux` binary; see
-/// [`lifecycle::run_through_the_commands`].
-#[gtest]
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs opencode installed; CI's opencode job runs it"]
-async fn an_opencode_consultation_runs_through_the_commands() -> Result<()> {
-    let root = tempfile::tempdir().or_fail()?;
-    let checkout = root.path().join("checkout");
+/// The delegate arguments of an opencode consultation on the scripted provider.
+const DELEGATE: [&str; 4] = [
+    "--delegate",
+    "opencode",
+    "--model",
+    "scripted/scripted-model",
+];
+
+/// The launch an opencode turn records.
+const MODE: &str = "app_server";
+
+/// The binary on a store under `dir`, whose machine file names a keyless provider on a scripted
+/// endpoint holding [`conversation`] on `gate`, and a checkout to consult in.
+fn harness(dir: &Path, gate: Gate) -> Result<(Agentmux, Endpoint<Heard>, PathBuf)> {
+    let checkout = dir.join("checkout");
     std::fs::create_dir_all(&checkout).or_fail()?;
-    let endpoint = chat::conversing()?;
+    // What the model reads while it works.
+    std::fs::write(checkout.join("notes.txt"), format!("{PROBE_TEXT}\n")).or_fail()?;
+    let endpoint = chat::conversing(gate)?;
     let agentmux = Agentmux::new(
-        root.path(),
+        dir,
         &formatdoc! {r#"
             [opencode.providers.scripted]
             base_url = "{address}/v1"
             models."scripted-model" = {{ context = 65536 }}
         "#, address = endpoint.address},
-        &wrapper_dir(root.path())?,
+        &wrapper_dir(dir)?,
         [],
     )?;
-    lifecycle::run_through_the_commands(
+    Ok((agentmux, endpoint, checkout))
+}
+
+/// An opencode consultation on a provider of the machine file runs through the commands of its
+/// life through the `agentmux` binary; see [`lifecycle::run_through_the_commands`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs opencode installed; CI's opencode job runs it"]
+async fn an_opencode_consultation_runs_through_the_commands() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
+    lifecycle::run_through_the_commands(&agentmux, &endpoint, &checkout, &DELEGATE, MODE).await
+}
+
+/// An opencode consultation continues in a fresh one that reads its transcript; see
+/// [`lifecycle::continue_fresh`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs opencode installed; CI's opencode job runs it"]
+async fn an_opencode_consultation_continues_in_a_fresh_one() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
+    lifecycle::continue_fresh(&agentmux, &endpoint, &checkout, &DELEGATE, MODE).await
+}
+
+/// An opencode consultation runs the follow-ups queued on it; see
+/// [`lifecycle::queue_follow_ups`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs opencode installed; CI's opencode job runs it"]
+async fn an_opencode_consultation_runs_its_queued_follow_ups() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let gate = Gate::default();
+    let (agentmux, endpoint, checkout) = harness(root.path(), gate.clone())?;
+    lifecycle::queue_follow_ups(&agentmux, &endpoint, &gate, &checkout, &DELEGATE, MODE).await
+}
+
+/// An opencode consultation runs through `agentmux mcp`; see [`lifecycle::over_mcp`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs opencode installed; CI's opencode job runs it"]
+async fn an_opencode_consultation_runs_over_mcp() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
+    lifecycle::over_mcp(&agentmux, &endpoint, &checkout, &DELEGATE, MODE).await
+}
+
+/// A chat with opencode answers what is typed into it; see [`lifecycle::chat`].
+#[cfg(feature = "chat")]
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs opencode installed; CI's opencode job runs it"]
+async fn a_chat_with_opencode_answers_in_the_terminal() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
+    lifecycle::chat(
         &agentmux,
         &endpoint,
         &checkout,
         &[
+            "chat",
             "--delegate",
             "opencode",
             "--model",
             "scripted/scripted-model",
         ],
-        "app_server",
+        MODE,
+    )
+    .await
+}
+
+/// An opencode turn is steered, and another is cancelled; see [`lifecycle::steer_and_cancel`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs opencode installed; CI's opencode job runs it"]
+async fn an_opencode_turn_is_steered_and_cancelled() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let gate = Gate::default();
+    let (agentmux, endpoint, checkout) = harness(root.path(), gate.clone())?;
+    lifecycle::steer_and_cancel(
+        &agentmux,
+        &endpoint,
+        &gate,
+        &checkout,
+        &DELEGATE,
+        MODE,
+        Steering::Takes,
     )
     .await
 }
