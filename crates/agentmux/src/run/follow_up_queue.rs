@@ -193,7 +193,9 @@ impl RunStore {
     ///
     /// # Errors
     ///
-    /// Returns an error when the consultation or queue cannot be read, or its worker cannot start.
+    /// Returns [`RunError::NotResumable`] when the newest turn has settled with nothing a
+    /// follow-up could continue, which the worker would otherwise find only once restarted, and
+    /// an error when the consultation or queue cannot be read, or its worker cannot start.
     pub fn resume_follow_up_queue(&self, run_id: &RunId) -> Result<(), RunError> {
         let meta = self.meta(run_id)?;
         self.refuse_to_spawn(meta.delegate.vendor())?;
@@ -203,16 +205,18 @@ impl RunStore {
         if queue.pending.is_empty() {
             return Ok(());
         }
-        if let Some(folded) = run.fold_newest_turn(&meta)? {
-            if folded.turn.outcome == Outcome::Cancelled {
-                return Err(super::NotResumable::Cancelled {
-                    run_id: run_id.clone(),
-                }
-                .into());
-            }
-            queue.retry_after =
-                matches!(folded.turn.outcome, Outcome::Failed { .. }).then_some(folded.turn.index);
+        let state = run.fold_run(&meta)?;
+        match RunStore::resumable_session(run_id, &state) {
+            Ok(_)
+            | Err(
+                super::NotResumable::StillRunning { .. }
+                | super::NotResumable::AwaitingDelegateExit { .. },
+            ) => {}
+            Err(err) => return Err(err.into()),
         }
+        queue.retry_after = state.newest.and_then(|newest| {
+            matches!(state.transcript.outcome(), Outcome::Failed { .. }).then_some(newest.index)
+        });
         queue.held = None;
         self.save_and_start_queue(&meta, &mut queue)
     }

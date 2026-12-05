@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`resume-follow-up-queue` refuses a consultation it cannot continue,** such as one whose turn
+  failed before the delegate said anything, rather than succeeding and leaving the queue to be held
+  again; the MCP tool `resume_follow_up_queue` does the same.
+
 - **A cancelled headless agy turn settles as cancelled, not failed,** where agy reported its stop
   as `interrupted` before agentmux recorded the cancellation; `wait` now exits 11 for it.
 
