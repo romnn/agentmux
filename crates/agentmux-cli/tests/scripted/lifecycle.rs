@@ -684,6 +684,23 @@ pub async fn chat(
         })?;
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
+    // Where tmux reports no status, chat's goodbye, which it prints only on leaving as it
+    // should, says how it ended.
+    let program = if program == Program::Ended {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        match terminal.program()? {
+            Program::Ended
+                if terminal
+                    .screen()?
+                    .contains("reopen with agentmux chat --resume") =>
+            {
+                Program::Exited(0)
+            }
+            reported => reported,
+        }
+    } else {
+        program
+    };
     verify_that!(program, eq(&Program::Exited(0))).with_failure_message(|| {
         format!(
             "chat left on Ctrl-C by exiting as it should not:\n{}",

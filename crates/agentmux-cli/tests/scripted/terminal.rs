@@ -144,6 +144,8 @@ impl Terminal {
         Ok(
             match shown.trim().split('|').collect::<Vec<_>>().as_slice() {
                 ["0", ..] => Program::Running,
+                // tmux 3.4 can report a pane dead before, or without, the status of its process.
+                ["1", "", ""] => Program::Ended,
                 ["1", code, ""] => Program::Exited(code.parse().or_fail()?),
                 ["1", "", signal] => Program::Signalled(signal.parse().or_fail()?),
                 _ => Program::Unreadable(shown),
@@ -198,6 +200,8 @@ fn uuid_like() -> String {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Program {
     Running,
+    /// Gone, with no exit status or signal reported for it.
+    Ended,
     Exited(i32),
     Signalled(i32),
     /// What tmux reported, which said neither.
