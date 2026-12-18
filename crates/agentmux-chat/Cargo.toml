@@ -18,7 +18,7 @@ agentmux.workspace = true
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache", "unstable-rendered-line-info"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt"] }
-tui-textarea = { package = "tui-textarea-2", version = "0.13.2" }
+tui-textarea = { package = "tui-textarea-2", version = "0.14.0" }
 
 [dev-dependencies]
 googletest.workspace = true

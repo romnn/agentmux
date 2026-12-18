@@ -155,7 +155,7 @@ base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 # rather than the direct child.
 # The minor version is pinned because `nix` makes breaking changes within 0.x.
 # Features are chosen per crate.
-nix = "0.31.3"
+nix = "0.32.0"
 # Process start time and liveness by pid, on every release target and without `unsafe` of our
 # own. A delegate outlives the agentmux that started it, so a pid on disk needs a start time
 # beside it before it can be trusted not to have been recycled.
@@ -175,6 +175,6 @@ escargot = "1.0.1"
 # Holds the test server's messages, and the driver's, to codex's own JSON Schema rather than to
 # the types generated from it.
 # Without remote references, because the schema is vendored.
-jsonschema = { version = "0.60.2", default-features = false }
+jsonschema = { version = "0.64.1", default-features = false }
 googletest = "0"
 tempfile = "3"
