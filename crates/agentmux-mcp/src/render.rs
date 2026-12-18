@@ -85,7 +85,7 @@ pub fn header(status: &RunStatus, caller: Caller, page: Option<&TranscriptPage>)
             earlier_failures_line(&status.earlier_failures),
         );
     }
-    out.push_str(&indoc::formatdoc! {"
+    let _ = indoc::writedoc! {out, "
         delegate:   {delegate}
         reading:    {reading}
         progress:   {elapsed} elapsed · {turns} turn(s) · {messages} message(s)",
@@ -94,7 +94,7 @@ pub fn header(status: &RunStatus, caller: Caller, page: Option<&TranscriptPage>)
         elapsed = duration(status.elapsed),
         turns = status.turns,
         messages = status.message_count,
-    });
+    };
     out.push('\n');
     let _ = write!(out, "usage:      {}", report::usage_line(status));
     for line in report::spend_lines(status) {
@@ -157,12 +157,14 @@ pub fn warnings(status: &RunStatus) -> String {
                 detail,
                 stderr,
             } => {
-                let _ = write!(
+                let _ = indoc::writedoc!(
                     out,
-                    "warning:    this consultation failed ({}), and the failure did not discard the work.\n\
-                     \x20           {} message(s) arrived before it and are all in the transcript below.\n\
-                     \x20           {}\n\
-                     \x20           The delegate said: {}\n",
+                    "
+                    warning:    this consultation failed ({}), and the failure did not discard the work.
+                                {} message(s) arrived before it and are all in the transcript below.
+                                {}
+                                The delegate said: {}
+                    ",
                     kind.label(),
                     status.message_count,
                     failure_advice(status, kind),
@@ -196,36 +198,38 @@ pub fn warnings(status: &RunStatus) -> String {
             Warning::LeftRunning(left_running) => out.push_str(&left_running_warning(left_running)),
             Warning::SessionNotSaved { store } => out.push_str(&session_not_saved_warning(store)),
             Warning::FollowUpRefused { reason } => out.push_str(&follow_up_refused_warning(reason)),
-            Warning::BrokeContinuity => out.push_str(
-                "warning:    a follow-up did not resume the earlier session.\n\
-                 \x20           The delegate CLI accepted the resume and silently started a new\n\
-                 \x20           conversation, so that turn answered with no memory of the earlier\n\
-                 \x20           ones. Read it as a fresh consultation, and restate the brief if the\n\
-                 \x20           answer looks context-free.\n",
-            ),
-            Warning::HookReopened(HookReopening::Expected) => out.push_str(
-                "note:       a hook in the account's settings reopened a finished turn, which is\n\
-                 \x20           expected because this run inherited them. The answer is above the\n\
-                 \x20           injection, which is marked in the transcript.\n",
-            ),
-            Warning::HookReopened(HookReopening::Unexpected) => out.push_str(
-                "warning:    a hook reopened a finished turn even though this run loaded no\n\
-                 \x20           settings. That should not be possible: treat this transcript as\n\
-                 \x20           untrusted, and re-run with `ignore_user_config: true` set\n\
-                 \x20           explicitly. The last thing the delegate said is NOT the answer —\n\
-                 \x20           the answer is above the injection.\n",
-            ),
+            Warning::BrokeContinuity => out.push_str(indoc::indoc! {"
+                warning:    a follow-up did not resume the earlier session.
+                            The delegate CLI accepted the resume and silently started a new
+                            conversation, so that turn answered with no memory of the earlier
+                            ones. Read it as a fresh consultation, and restate the brief if the
+                            answer looks context-free.
+            "}),
+            Warning::HookReopened(HookReopening::Expected) => out.push_str(indoc::indoc! {"
+                note:       a hook in the account's settings reopened a finished turn, which is
+                            expected because this run inherited them. The answer is above the
+                            injection, which is marked in the transcript.
+            "}),
+            Warning::HookReopened(HookReopening::Unexpected) => out.push_str(indoc::indoc! {"
+                warning:    a hook reopened a finished turn even though this run loaded no
+                            settings. That should not be possible: treat this transcript as
+                            untrusted, and re-run with `ignore_user_config: true` set
+                            explicitly. The last thing the delegate said is NOT the answer —
+                            the answer is above the injection.
+            "}),
             Warning::Unrecognised {
                 total,
                 summary,
                 events_path,
                 has_undecoded_app_server_messages,
             } => {
-                let _ = write!(
+                let _ = indoc::writedoc!(
                     out,
-                    "warning:    agentmux did not recognise {total} event(s) from the delegate CLI ({summary}).\n\
-                     \x20           The CLI may have changed its output format and this transcript may be\n\
-                     \x20           missing content. The raw stream is at {}.\n",
+                    "
+                    warning:    agentmux did not recognise {total} event(s) from the delegate CLI ({summary}).
+                                The CLI may have changed its output format and this transcript may be
+                                missing content. The raw stream is at {}.
+                    ",
                     events_path.display(),
                 );
                 if has_undecoded_app_server_messages {
@@ -671,9 +675,9 @@ pub fn next_steps(status: &RunStatus) -> String {
         // Offered only where it would be accepted, because a caller that takes the suggestion
         // otherwise spends a call on a refusal.
         if status.steerable {
-            next_steps_text.push_str(&indoc::formatdoc! {r#"
+            let _ = indoc::writedoc! {next_steps_text, r#"
                             steer {{"run_id": "{id}", "message": "…"}} — redirect the running turn
-            "#});
+            "#};
         }
         next_steps_text
     }
@@ -682,9 +686,10 @@ pub fn next_steps(status: &RunStatus) -> String {
 /// What `steer` returns: the confirmation, then the consultation's state.
 #[must_use]
 pub fn steer_confirmation(status: &RunStatus) -> String {
-    format!(
-        "steered:    the delegate accepted the message; the transcript \
-         records it as `### user (steer)`\n{}",
+    indoc::formatdoc!(
+        "
+        steered:    the delegate accepted the message; the transcript records it as `### user (steer)`
+        {}",
         self::status(status)
     )
 }
@@ -713,11 +718,17 @@ pub fn transcript(status: &RunStatus, page: &TranscriptPage) -> String {
     out.push_str("\n---\n\n");
     out.push_str(&page.text);
     if !page.at_end {
-        let _ = write!(
+        let _ = indoc::writedoc!(
             out,
-            "\n\n---\n[truncated. Continue with result {{\"run_id\": \"{}\", \"offset\": {}}}, or \
-             read the whole transcript from the file named above with your own file tools.]\n",
-            status.run_id, page.next_offset,
+            "
+
+
+            ---
+            [truncated. Continue with result {{\"run_id\": \"{}\", \"offset\": {}}}, or \
+            read the whole transcript from the file named above with your own file tools.]
+            ",
+            status.run_id,
+            page.next_offset,
         );
     }
     // A finished consultation's one remaining move is the follow-up, and a running one still needs
@@ -849,22 +860,22 @@ pub fn settled(
         ));
     }
     if let Some(newest) = newest.filter(|newest| *newest > turn) {
-        out.push_str(&indoc::formatdoc! {r#"
+        let _ = indoc::writedoc! {out, r#"
             newer:      turn {newest} has begun since;
                         wait {{"run_id": "{id}", "turn": {newest}}} for it
-        "#});
+        "#};
     }
     out.push_str("\n---\n\n");
     out.push_str(&page.text);
     if !page.at_end {
         let next = page.next_offset;
-        out.push_str(&indoc::formatdoc! {r#"
+        let _ = indoc::writedoc! {out, r#"
 
 
             ---
             [truncated. Continue with wait {{"run_id": "{id}", "turn": {turn}, "offset": {next}}}, or
             read the transcript from the file named above with your own file tools.]
-        "#});
+        "#};
     }
     out
 }
@@ -902,10 +913,10 @@ pub fn asked(asked: &Asked) -> String {
         let call = serde_json::json!({"run_id": id, "message": "…"});
         let _ = writeln!(out, "next:       steer {call} — reply in the conversation");
     }
-    out.push_str(&indoc::formatdoc! {r#"
+    let _ = indoc::writedoc! {out, r#"
                     wait {{"run_id": "{id}", "turn": {turn}, "or_delegate_question": true, "delegate_questions_seen": {seen}}} — keep waiting, and hear of the next question
                     tail {{"run_id": "{id}", "from_end": true}} — what the delegate said around it
-    "#});
+    "#};
     out
 }
 
@@ -925,12 +936,22 @@ pub fn tail(status: &RunStatus, page: &TranscriptPage) -> String {
     out.push_str("\n---\n\n");
     out.push_str(&page.text);
     if !page.at_end {
-        out.push_str("\n\n---\n[more is already waiting; call tail again with next_cursor.]\n");
+        out.push_str(indoc::indoc! {"
+
+
+            ---
+            [more is already waiting; call tail again with next_cursor.]
+        "});
     } else if !status.is_terminal() {
-        let _ = write!(
+        let _ = indoc::writedoc!(
             out,
-            "\n\n---\n[caught up. Call tail again with next_cursor {}, or wait to block until \
-             the turn has settled.]\n",
+            "
+
+
+            ---
+            [caught up. Call tail again with next_cursor {}, or wait to block until the turn has \
+            settled.]
+            ",
             page.next_offset,
         );
     }
@@ -992,11 +1013,14 @@ pub fn quota(report: &QuotaReport) -> String {
         None => "across every vendor".to_owned(),
     };
     let mut out = String::new();
-    let _ = writeln!(
+    let _ = indoc::writedoc!(
         out,
-        "accounts:   {} {scope}\nnote:       figures are the vendor's own; agentmux does not rank \
-         accounts, because a percentage means nothing without the plan behind it.\nwarning:    an \
-         account reported unavailable is NOT an idle account — it could not be asked.",
+        "
+        accounts:   {} {scope}
+        note:       figures are the vendor's own; agentmux does not rank accounts, because a \
+        percentage means nothing without the plan behind it.
+        warning:    an account reported unavailable is NOT an idle account — it could not be asked.
+        ",
         report.accounts.len()
     );
     if let Some(error) = &report.project_error {

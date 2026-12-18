@@ -86,7 +86,14 @@ fn response_events(item: &Value) -> String {
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let _ = write!(stream, "event: {name}\ndata: {event}\n\n");
+        let _ = indoc::writedoc!(
+            stream,
+            "
+            event: {name}
+            data: {event}
+
+        "
+        );
         stream
     })
 }

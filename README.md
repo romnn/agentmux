@@ -613,7 +613,7 @@ parameters on `start` and `ask` or as `--ignore-user-config`, `--sandbox`, `--ne
 launched, naming the limit and the file, and never lowered to fit:
 
 ```text
-Cannot launch codex: sandbox="danger_full_access" exceeds codex.limits.max_sandbox="workspace_write"
+cannot launch codex: sandbox="danger_full_access" exceeds codex.limits.max_sandbox="workspace_write"
 in /home/you/.config/agentmux/agentmux.toml. Request sandbox="workspace_write" or "read_only". Only
 the owner can raise this limit.
 ```

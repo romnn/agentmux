@@ -169,13 +169,18 @@ async fn wait_or_delegate_question_answers_on_a_question_the_running_turn_asks()
 
     assert_that!(
         text,
-        contains_substring("this wait returned because the\n            delegate asked a question")
+        contains_substring(indoc::indoc! {"
+            this wait returned because the
+                        delegate asked a question"})
     );
     assert_that!(text, contains_substring("turn 1 question 1, asked"));
     assert_that!(text, contains_substring("Assume valid namespace names?"));
     assert_that!(
         text,
-        contains_substring("options:\n              - Yes (Recommended)\n              - No")
+        contains_substring(indoc::indoc! {"
+            options:
+                          - Yes (Recommended)
+                          - No"})
     );
     assert_that!(text, contains_substring("Reply with `steer`"));
     assert_that!(

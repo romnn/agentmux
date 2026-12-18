@@ -176,7 +176,7 @@ fn a_session_the_filter_keeps_refusing_is_pointed_at_a_fresh_one() -> Result<()>
         all![
             contains_substring("refused the last 2 turns in a row"),
             contains_substring("likely to be refused too"),
-            contains_substring("continue_fresh {\"run_id\""),
+            contains_substring(r#"continue_fresh {"run_id""#),
             not(contains_substring("follow_up {")),
         ]
     );
@@ -192,7 +192,7 @@ fn a_session_the_filter_keeps_refusing_is_pointed_at_a_fresh_one() -> Result<()>
     assert_that!(old, not(contains_substring("continue_fresh {")));
     assert_that!(
         old,
-        contains_substring(format!("status {{\"run_id\": \"{}\"}}", fresh.run_id).as_str())
+        contains_substring(format!(r#"status {{"run_id": "{}"}}"#, fresh.run_id).as_str())
     );
     assert_that!(old, not(contains_substring("follow_up {")));
     assert_that!(
@@ -267,7 +267,7 @@ fn a_pending_automatic_resume_replaces_the_advice_to_follow_up() -> Result<()> {
     );
     assert_that!(rendered, contains_substring("as turn 2"));
     assert_that!(rendered, contains_substring("(attempt 3 of 12)"));
-    let wait = format!("wait {{\"run_id\": \"{}\", \"turn\": 2}}", status.run_id);
+    let wait = format!(r#"wait {{"run_id": "{}", "turn": 2}}"#, status.run_id);
     assert_that!(rendered, contains_substring(wait.as_str()));
     assert_that!(rendered, contains_substring("cancel {"));
     assert_that!(rendered, not(contains_substring("follow_up {")));
@@ -306,10 +306,12 @@ fn an_exhausted_automatic_resume_hands_the_consultation_back() -> Result<()> {
 /// A vendor's error text is unbounded; the header line it lands on is not.
 #[gtest]
 fn a_long_failure_detail_does_not_break_the_header() -> Result<()> {
-    let sprawling = "line one\\nline two\\n".repeat(60);
-    let (store, status, _dir) = consult(&format!(
-        "{{\"type\":\"thread.started\",\"thread_id\":\"01a0\"}}\n\
-         {{\"type\":\"turn.failed\",\"error\":{{\"message\":\"{sprawling}\"}}}}\n"
+    let sprawling = r"line one\nline two\n".repeat(60);
+    let (store, status, _dir) = consult(&indoc::formatdoc!(
+        r#"
+        {{"type":"thread.started","thread_id":"01a0"}}
+        {{"type":"turn.failed","error":{{"message":"{sprawling}"}}}}
+        "#
     ))?;
     let page = store.page(&status.run_id, 0, 100_000).or_fail()?;
     let rendered = agentmux_mcp::render::transcript(&status, &page);
@@ -379,7 +381,7 @@ fn a_finished_consultation_names_the_next_call() -> Result<()> {
     let (_store, status, _dir) = consult(agentmux::testing::fixtures::CODEX_HAPPY)?;
     let rendered = agentmux_mcp::render::status(&status);
 
-    let expected_id = format!("\"run_id\": \"{}\"", status.run_id);
+    let expected_id = format!(r#""run_id": "{}""#, status.run_id);
     assert_that!(rendered, contains_substring(expected_id.as_str()));
     assert_that!(rendered, contains_substring("result {"));
     assert_that!(rendered, contains_substring("follow_up {"));
@@ -398,7 +400,7 @@ fn a_finished_transcript_offers_the_follow_up() -> Result<()> {
     let rendered = agentmux_mcp::render::transcript(&status, &page);
 
     assert_that!(rendered, contains_substring("follow_up {"));
-    let expected_id = format!("\"run_id\": \"{}\"", status.run_id);
+    let expected_id = format!(r#""run_id": "{}""#, status.run_id);
     assert_that!(rendered, contains_substring(expected_id.as_str()));
     Ok(())
 }
@@ -440,7 +442,7 @@ fn a_running_consultation_hands_back_a_usable_cursor() -> Result<()> {
 
     let rendered = agentmux_mcp::render::status(&status);
     assert_that!(rendered, contains_substring("Still working"));
-    let expected_cursor = format!("\"cursor\": {}", status.transcript_bytes);
+    let expected_cursor = format!(r#""cursor": {}"#, status.transcript_bytes);
     assert_that!(rendered, contains_substring(expected_cursor.as_str()));
     assert_that!(rendered, contains_substring("cancel {"));
     // A running consultation has nothing to continue, so it must not offer one.

@@ -242,7 +242,6 @@ impl ClaudeInput {
         for claim in self.mailbox.claim_all() {
             self.reject(&claim, why);
         }
-        drop(run);
     }
 
     /// Give the writer `line`, which is `writing`.

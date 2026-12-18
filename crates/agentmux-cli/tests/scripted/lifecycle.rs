@@ -678,8 +678,11 @@ pub async fn chat(
             break program;
         }
         verify_that!(Instant::now() < deadline, eq(true)).with_failure_message(|| {
-            format!(
-                "chat did not leave on Ctrl-C ({program:?}):\n{}\n{}",
+            indoc::formatdoc!(
+                "
+                    chat did not leave on Ctrl-C ({program:?}):
+                    {}
+                    {}",
                 terminal.screen().unwrap_or_default(),
                 terminal.processes()
             )
@@ -690,8 +693,10 @@ pub async fn chat(
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     verify_that!(program, eq(&Program::Exited(0))).with_failure_message(|| {
-        format!(
-            "chat left on Ctrl-C by exiting as it should not:\n{}",
+        indoc::formatdoc!(
+            "
+                chat left on Ctrl-C by exiting as it should not:
+                {}",
             terminal.screen().unwrap_or_default()
         )
     })?;

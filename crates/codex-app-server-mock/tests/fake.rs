@@ -187,7 +187,7 @@ fn a_steerable_turn_takes_one_steer_and_refuses_the_rest() -> Result<()> {
         eq("turn/started")
     );
     // The turn's command, which dropping the fake stops.
-    assert_that!(fake.wait_for_command_pids(1)?.len(), eq(1));
+    assert_that!(fake.wait_for_command_pids(1)?, len(eq(1)));
 
     let wrong_turn_response = send_request_and_expect_response::<methods::TurnSteer>(
         &mut fake.client,
@@ -270,7 +270,7 @@ fn a_crashing_server_exits_with_a_failure() -> Result<()> {
     assert_that!(status.code(), some(eq(1)));
     // The command recorded itself only once it was set up; dropping the fake stops it.
     let recorded = fake.wait_for_command_pids(1)?;
-    assert_that!(recorded.len(), eq(1));
+    assert_that!(recorded, len(eq(1)));
     // On Unix, set up means leading a session of its own.
     #[cfg(unix)]
     {

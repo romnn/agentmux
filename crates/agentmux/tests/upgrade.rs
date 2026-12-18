@@ -60,7 +60,7 @@ fn a_replaced_executable_launches_nothing() -> Result<()> {
         .with_supervisor(&executable)
         .with_driver(&executable);
     store.start(&request()?)?;
-    assert_that!(launcher.launches().len(), eq(1));
+    assert_that!(launcher.launches(), len(eq(1)));
 
     std::fs::write(&executable, "agentmux 0.0.10, upgraded").or_fail()?;
     assert_that!(
@@ -70,8 +70,8 @@ fn a_replaced_executable_launches_nothing() -> Result<()> {
         }))
     );
     // Nothing was launched, and no consultation was left behind to report as running.
-    assert_that!(launcher.launches().len(), eq(1));
-    assert_that!(store.list(10, &ListFilter::default())?.len(), eq(1));
+    assert_that!(launcher.launches(), len(eq(1)));
+    assert_that!(store.list(10, &ListFilter::default())?, len(eq(1)));
     Ok(())
 }
 
@@ -133,7 +133,7 @@ fn an_upgrade_during_the_launch_launches_nothing() -> Result<()> {
             path: eq(&executable)
         }))
     );
-    assert_that!(launcher.scripted.launches().len(), eq(0));
-    assert_that!(store.list(10, &ListFilter::default())?.len(), eq(0));
+    assert_that!(launcher.scripted.launches(), is_empty());
+    assert_that!(store.list(10, &ListFilter::default())?, is_empty());
     Ok(())
 }

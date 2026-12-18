@@ -7,21 +7,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use parking_lot::Mutex;
 
 use crate::delegate::{Invocation, Vendor};
 use crate::launch::{
     ExitStatus, LaunchError, LaunchInput, LaunchSpec, Launched, Launcher, Liveness,
 };
-
-/// Take a lock, recovering from a poisoned one rather than panicking.
-///
-/// A failing assertion in one test unwinds and poisons any lock it held.
-/// Panicking here would turn that one failure into a cascade of unrelated ones and bury the real
-/// message.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
+use strum::VariantArray as _;
 
 /// What one scripted child does when it is launched.
 #[derive(Debug, Clone, Default)]
@@ -281,7 +274,7 @@ impl ScriptedLauncher {
     /// Everything the launcher was asked to run, in order.
     #[must_use]
     pub fn launches(&self) -> Vec<RecordedLaunch> {
-        lock(&self.launches).clone()
+        self.launches.lock().clone()
     }
 
     /// The handle this launcher returns for its `index`th launch, counting from zero, so a test
@@ -307,19 +300,19 @@ impl ScriptedLauncher {
     /// The pids the launcher was asked to terminate.
     #[must_use]
     pub fn terminated(&self) -> Vec<u32> {
-        lock(&self.terminated).clone()
+        self.terminated.lock().clone()
     }
 
     /// The pids the launcher was asked to kill outright, after termination was not enough.
     #[must_use]
     pub fn killed(&self) -> Vec<u32> {
-        lock(&self.killed).clone()
+        self.killed.lock().clone()
     }
 
     /// Take a child out of the process table without being asked, as one agentmux cannot signal
     /// leaves when it is done.
     pub fn mark_process_gone(&self, launched: Launched) {
-        lock(&self.gone_pids).insert(launched.pid);
+        self.gone_pids.lock().insert(launched.pid);
     }
 
     /// Whether a scripted child has been asked to stop.
@@ -329,11 +322,11 @@ impl ScriptedLauncher {
     /// A script that flushes on liveness still gets to flush first, which is how the "outran the
     /// signal" interleaving is reproduced.
     fn stopped(&self, pid: u32) -> bool {
-        lock(&self.terminated).contains(&pid) || lock(&self.killed).contains(&pid)
+        self.terminated.lock().contains(&pid) || self.killed.lock().contains(&pid)
     }
 
     fn script_for(&self, index: usize) -> Script {
-        lock(&self.scripts).get(index).cloned().unwrap_or_default()
+        self.scripts.lock().get(index).cloned().unwrap_or_default()
     }
 
     /// Count one observation of `pid`, and say whether a child that leaves after a number of
@@ -343,14 +336,14 @@ impl ScriptedLauncher {
             return false;
         };
         let seen = {
-            let mut observations = lock(&self.observations);
+            let mut observations = self.observations.lock();
             let seen = observations.entry(pid).or_insert(0);
             *seen = seen.saturating_add(1);
             *seen
         };
         if seen == alive_for.saturating_add(1)
             && let Some(text) = &script.last_message_on_departure
-            && let Some(recorded) = lock(&self.launches).get(index)
+            && let Some(recorded) = self.launches.lock().get(index)
         {
             std::fs::write(recorded.events.with_file_name("last-message.md"), text)
                 .inspect_err(|err| {
@@ -369,8 +362,8 @@ impl ScriptedLauncher {
         let leaving = script.exit.is_some() || self.stopped(pid);
         if leaving
             && let Some(tail) = &script.flush_on_departure
-            && lock(&self.flushed).insert(pid)
-            && let Some(recorded) = lock(&self.launches).get(index)
+            && self.flushed.lock().insert(pid)
+            && let Some(recorded) = self.launches.lock().get(index)
             && let Ok(mut existing) = std::fs::read_to_string(&recorded.events)
         {
             existing.push_str(tail);
@@ -410,7 +403,7 @@ impl Launcher for ScriptedLauncher {
     }
 
     fn launch(&self, spec: &LaunchSpec<'_>) -> Result<Launched, LaunchError> {
-        let mut launches = lock(&self.launches);
+        let mut launches = self.launches.lock();
         let index = launches.len();
         let script = self.script_for(index);
 
@@ -451,7 +444,7 @@ impl Launcher for ScriptedLauncher {
         if script.exit.is_some()
             || self.observe_departure(launched.pid, index, &script)
             || (self.stopped(launched.pid) && !script.survives_stop)
-            || lock(&self.gone_pids).contains(&launched.pid)
+            || self.gone_pids.lock().contains(&launched.pid)
         {
             Liveness::Gone
         } else if script.unidentifiable {
@@ -465,13 +458,13 @@ impl Launcher for ScriptedLauncher {
     // launcher delivers them: a test counting terminations sees what a process would have seen.
     fn terminate(&self, launched: Launched) {
         if self.liveness(launched) == Liveness::Alive {
-            lock(&self.terminated).push(launched.pid);
+            self.terminated.lock().push(launched.pid);
         }
     }
 
     fn kill(&self, launched: Launched) {
         if self.liveness(launched) == Liveness::Alive {
-            lock(&self.killed).push(launched.pid);
+            self.killed.lock().push(launched.pid);
         }
     }
 
@@ -507,7 +500,7 @@ pub fn save_announced_session(
     events: &str,
     within: &Path,
 ) {
-    for vendor in [Vendor::Claude, Vendor::Codex, Vendor::Agy] {
+    for &vendor in Vendor::VARIANTS {
         let session = crate::stream::fold(vendor, 0, "", events).session;
         let store = vendor
             .config_dir(env)

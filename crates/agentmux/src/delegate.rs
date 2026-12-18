@@ -76,7 +76,7 @@ pub enum DelegateError {
     /// A request spelled its isolation twice, once as `ignore_user_config` and once as its inverse
     /// `inherit_settings`, and the two disagree.
     #[error(
-        "Conflicting settings: ignore_user_config={ignore_user_config} and \
+        "conflicting settings: ignore_user_config={ignore_user_config} and \
          inherit_settings={inherit_settings}. Supply only one spelling, or matching inverse values."
     )]
     ConflictingSettings {
@@ -1495,31 +1495,35 @@ const BASE_ALLOWLIST: &[&str] = &[
     "NODE_EXTRA_CA_CERTS",
 ];
 
-/// Variables a Windows process needs before it can do anything at all.
-///
-/// Both delegates are Node programs, and a child started without `SystemRoot` cannot initialise
-/// winsock, so it fails to reach the network rather than failing to authenticate.
-/// `USERPROFILE` is Windows' `HOME`, which is how the CLIs find their own configuration.
-#[cfg(windows)]
-const PLATFORM_ALLOWLIST: &[&str] = &[
-    "SystemRoot",
-    "SystemDrive",
-    "windir",
-    "COMSPEC",
-    "PATHEXT",
-    "USERPROFILE",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "PROGRAMDATA",
-    "TEMP",
-    "TMP",
-    "NUMBER_OF_PROCESSORS",
-    "PROCESSOR_ARCHITECTURE",
-];
-
-/// Nothing beyond [`BASE_ALLOWLIST`] is needed on a unix host.
-#[cfg(not(windows))]
-const PLATFORM_ALLOWLIST: &[&str] = &[];
+cfg_select! {
+    windows => {
+        /// Variables a Windows process needs before it can do anything at all.
+        ///
+        /// Both delegates are Node programs, and a child started without `SystemRoot` cannot
+        /// initialise winsock, so it fails to reach the network rather than failing to
+        /// authenticate.
+        /// `USERPROFILE` is Windows' `HOME`, which is how the CLIs find their own configuration.
+        const PLATFORM_ALLOWLIST: &[&str] = &[
+            "SystemRoot",
+            "SystemDrive",
+            "windir",
+            "COMSPEC",
+            "PATHEXT",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "PROGRAMDATA",
+            "TEMP",
+            "TMP",
+            "NUMBER_OF_PROCESSORS",
+            "PROCESSOR_ARCHITECTURE",
+        ];
+    }
+    _ => {
+        /// Nothing beyond [`BASE_ALLOWLIST`] is needed on a unix host.
+        const PLATFORM_ALLOWLIST: &[&str] = &[];
+    }
+}
 
 /// Marks a process as already running underneath agentmux.
 ///
@@ -2268,7 +2272,7 @@ fn apply_account(
                 "a checkout's agentmux.toml selected the account, and that never runs on API \
                  pricing"
             } else {
-                "the account does not set `billing = \"api\"` in the machine's agentmux.toml"
+                r#"the account does not set `billing = "api"` in the machine's agentmux.toml"#
             },
         });
     }

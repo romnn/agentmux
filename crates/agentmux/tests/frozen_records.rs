@@ -280,7 +280,7 @@ fn a_frozen_codex_record_continues_as_its_newest_turn_ran() -> Result<()> {
         eq(true)
     );
     assert_that!(
-        resumed.has_flag_with("--config", "sandbox_mode=\"read-only\""),
+        resumed.has_flag_with("--config", r#"sandbox_mode="read-only""#),
         eq(true)
     );
 
@@ -303,7 +303,7 @@ fn a_frozen_codex_record_continues_as_its_newest_turn_ran() -> Result<()> {
     // The sandbox is the one asked for, and the network the one the newest turn ran with.
     let launch = machine.launch(3)?;
     assert_that!(
-        launch.has_flag_with("--config", "sandbox_mode=\"workspace-write\""),
+        launch.has_flag_with("--config", r#"sandbox_mode="workspace-write""#),
         eq(true)
     );
     assert_that!(

@@ -678,7 +678,15 @@ mod tests {
     fn a_limit_reads_only_the_frozen_prefix() -> Result<()> {
         let dir = tempfile::tempdir().or_fail()?;
         let path = dir.path().join("events.jsonl");
-        std::fs::write(&path, "one\ntwo\nthree\n").or_fail()?;
+        std::fs::write(
+            &path,
+            indoc::indoc! {"
+            one
+            two
+            three
+        "},
+        )
+        .or_fail()?;
 
         // Cut mid-record: only the records wholly inside the limit are read.
         assert_that!(
@@ -688,11 +696,27 @@ mod tests {
         // A limit past the end reads what is there, and none reads everything.
         assert_that!(
             read_complete_records(&path, Some(1_000)).or_fail()?,
-            eq(&("one\ntwo\nthree\n".to_owned(), 14))
+            eq(&(
+                indoc::indoc! {"
+                one
+                two
+                three
+            "}
+                .to_owned(),
+                14
+            ))
         );
         assert_that!(
             read_complete_records(&path, None).or_fail()?,
-            eq(&("one\ntwo\nthree\n".to_owned(), 14))
+            eq(&(
+                indoc::indoc! {"
+                one
+                two
+                three
+            "}
+                .to_owned(),
+                14
+            ))
         );
         // A file that is not there is an empty capture.
         assert_that!(

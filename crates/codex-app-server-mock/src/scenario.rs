@@ -69,7 +69,7 @@ pub enum Scenario {
 }
 
 /// How a [`Scenario::ServerExit`] server dies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::VariantArray)]
 #[serde(rename_all = "kebab-case")]
 pub enum ServerExitMode {
     /// It never answers `turn/start` and exits with a failure; its command runs in a session of

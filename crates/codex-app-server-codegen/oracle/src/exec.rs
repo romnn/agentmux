@@ -164,7 +164,7 @@ fn mirror_item_details(details: codex::ThreadItemDetails) -> mirror_exec::Thread
             result,
             error,
             status,
-        }) => MirrorItemDetails::McpToolCall(mirror_exec::McpToolCallItem {
+        }) => MirrorItemDetails::McpToolCall(Box::new(mirror_exec::McpToolCallItem {
             server,
             tool,
             arguments,
@@ -187,7 +187,7 @@ fn mirror_item_details(details: codex::ThreadItemDetails) -> mirror_exec::Thread
                 codex::McpToolCallStatus::Completed => mirror_exec::McpToolCallStatus::Completed,
                 codex::McpToolCallStatus::Failed => mirror_exec::McpToolCallStatus::Failed,
             },
-        }),
+        })),
         CodexItemDetails::CollabToolCall(codex::CollabToolCallItem {
             tool,
             sender_thread_id,

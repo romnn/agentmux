@@ -24,6 +24,7 @@ codex-app-server-protocol.workspace = true
 jsonschema.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+strum.workspace = true
 thiserror.workspace = true
 
 # A command the `codex` binary starts runs in a session of its own, as codex's sandbox runs it.

@@ -59,7 +59,12 @@ fn write_machine(dir: &Path, alias: &str) -> Result<()> {
     std::fs::create_dir_all(dir).or_fail()?;
     agentmux::testing::write_config_file(
         dir.join("agentmux.toml"),
-        format!("[accounts.claude.{alias}]\nconfig_dir = \"/tmp\"\n"),
+        indoc::formatdoc!(
+            r#"
+            [accounts.claude.{alias}]
+            config_dir = "/tmp"
+        "#
+        ),
     )
     .or_fail()?;
     Ok(())
@@ -70,7 +75,12 @@ fn write_project(dir: &Path, alias: &str) -> Result<()> {
     std::fs::create_dir_all(dir).or_fail()?;
     agentmux::testing::write_config_file(
         dir.join("agentmux.toml"),
-        format!("[defaults.claude]\naccount = \"{alias}\"\n"),
+        indoc::formatdoc!(
+            r#"
+            [defaults.claude]
+            account = "{alias}"
+        "#
+        ),
     )
     .or_fail()?;
     Ok(())
@@ -360,7 +370,7 @@ fn no_config_anywhere_is_not_an_error() -> Result<()> {
     let config = Config::load(&env(home.path()), home.path()).or_fail()?;
 
     assert_that!(config.source, none());
-    assert_that!(config.accounts.is_empty(), eq(true));
+    assert_that!(config.accounts, is_empty());
     Ok(())
 }
 
@@ -552,12 +562,11 @@ fn every_documented_config_example_parses() -> Result<()> {
             {
                 examples += 1;
                 let parsed = toml::from_str::<agentmux::config::Config>(&block);
-                assert_that!(
-                    parsed.is_ok(),
-                    eq(true),
-                    "a README example does not parse: {:?}\n{block}",
-                    parsed.err()
-                );
+                verify_that!(parsed, ok(anything())).with_failure_message(|| {
+                    indoc::formatdoc! {"
+                        a README example does not parse:
+                        {block}"}
+                })?;
             }
             continue;
         }
@@ -677,9 +686,9 @@ fn a_relative_config_base_is_ignored() -> Result<()> {
     let paths = Config::machine_paths(&host);
 
     assert_that!(
-        paths.iter().all(|path| path.is_absolute()),
-        eq(true),
-        "a relative machine path was searched: {paths:?}"
+        paths,
+        each(predicate(|path: &std::path::PathBuf| path.is_absolute())),
+        "a relative machine path was searched"
     );
 
     host.insert(
@@ -944,9 +953,11 @@ fn a_config_base_outside_home_is_ignored() -> Result<()> {
 
     let paths = Config::machine_paths(&host);
     assert_that!(
-        paths.iter().all(|path| path.starts_with(home.path())),
-        eq(true),
-        "a machine path outside home was searched: {paths:?}"
+        paths,
+        each(predicate(
+            |path: &std::path::PathBuf| path.starts_with(home.path())
+        )),
+        "a machine path outside home was searched"
     );
 
     host.insert(
@@ -976,12 +987,14 @@ fn a_config_base_outside_home_is_ignored() -> Result<()> {
     );
     let paths = Config::machine_paths(&host);
     assert_that!(
-        paths.iter().all(|path| path.starts_with(home.path())
-            && !path
-                .components()
-                .any(|part| part == std::path::Component::ParentDir)),
-        eq(true),
-        "a machine path climbing out of home was searched: {paths:?}"
+        paths,
+        each(predicate(|path: &std::path::PathBuf| {
+            path.starts_with(home.path())
+                && !path
+                    .components()
+                    .any(|part| part == std::path::Component::ParentDir)
+        })),
+        "a machine path climbing out of home was searched"
     );
     Ok(())
 }
@@ -995,7 +1008,10 @@ fn a_malformed_file_is_reported_without_its_contents() -> Result<()> {
     let home = tempfile::tempdir().or_fail()?;
     agentmux::testing::write_config_file(
         home.path().join("agentmux.toml"),
-        "[accounts.claude.work]\napi_key = \"sk-ant-live-secret\n",
+        indoc::indoc! {r#"
+            [accounts.claude.work]
+            api_key = "sk-ant-live-secret
+        "#},
     )
     .or_fail()?;
 
@@ -1004,7 +1020,10 @@ fn a_malformed_file_is_reported_without_its_contents() -> Result<()> {
     // A value of the wrong kind is repeated by the parser's own message, quotes and all.
     agentmux::testing::write_config_file(
         home.path().join("agentmux.toml"),
-        "[accounts.claude.work]\ninherit_settings = \"sk-ant-live-secret\"\n",
+        indoc::indoc! {r#"
+            [accounts.claude.work]
+            inherit_settings = "sk-ant-live-secret"
+        "#},
     )
     .or_fail()?;
     let wrong_kind = Config::load(&env(home.path()), home.path()).expect_err("wrong kind");
@@ -1032,7 +1051,10 @@ fn a_default_naming_an_invalid_alias_is_refused_at_load() -> Result<()> {
     let home = tempfile::tempdir().or_fail()?;
     agentmux::testing::write_config_file(
         home.path().join("agentmux.toml"),
-        "[defaults.claude]\naccount = \"work account\"\n",
+        indoc::indoc! {r#"
+            [defaults.claude]
+            account = "work account"
+        "#},
     )
     .or_fail()?;
 
@@ -1514,11 +1536,11 @@ fn a_block_keyed_by_a_rewritten_model_is_refused_at_load() -> Result<()> {
     let advice = refused.err().map(|err| err.to_string()).or_fail()?;
     assert_that!(
         advice,
-        contains_substring("Remove the rewrite to refuse \"gpt-5.6-sol\"")
+        contains_substring(r#"Remove the rewrite to refuse "gpt-5.6-sol""#)
     );
     assert_that!(
         advice,
-        contains_substring("remove the block to keep sending it to \"gpt-6.1-sol\"")
+        contains_substring(r#"remove the block to keep sending it to "gpt-6.1-sol""#)
     );
     Ok(())
 }
@@ -1817,9 +1839,13 @@ fn an_opencode_provider_must_say_whether_it_bills() -> Result<()> {
         let home = tempfile::tempdir().or_fail()?;
         agentmux::testing::write_config_file(
             home.path().join("agentmux.toml"),
-            format!(
-                "[opencode.providers.local]\n{provider}\n\
-                 [opencode.providers.local.models.qwen]\ncontext = 65536\n"
+            indoc::formatdoc!(
+                "
+                [opencode.providers.local]
+                {provider}
+                [opencode.providers.local.models.qwen]
+                context = 65536
+                "
             ),
         )
         .or_fail()?;

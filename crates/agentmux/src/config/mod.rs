@@ -46,7 +46,15 @@ use trust::refuse_if_untrusted;
 mod model_rules;
 mod opencode;
 mod permissions;
-mod trust;
+cfg_select! {
+    unix => {
+        mod trust;
+    }
+    _ => {
+        mod trust_shape;
+        use trust_shape as trust;
+    }
+}
 
 pub use model_rules::{BlockedModel, ModelRules, RefusedModel, ResolvedModel};
 pub use opencode::{
@@ -1191,7 +1199,9 @@ impl Config {
             }
         }
         self.validate_agy_accounts(path)?;
-        for vendor in [Vendor::Agy, Vendor::Pi, Vendor::Opencode] {
+        // An account of these vendors only selects a profile directory.
+        let directory_account_vendors = [Vendor::Agy, Vendor::Pi, Vendor::Opencode];
+        for vendor in directory_account_vendors {
             for (alias, account) in self.accounts(vendor) {
                 let directory_only = Account {
                     config_dir: account.config_dir.clone(),

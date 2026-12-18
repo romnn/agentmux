@@ -9,13 +9,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
+use strum::VariantArray;
 
 use crate::{Error, NAMESPACES};
 
 use crate::surface::{Entry, EntryParams, Surface};
 
 /// Who sends a message, and whether it is answered: one of the bundle's message unions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+///
+/// The generated module lists them in the order they are declared here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, VariantArray)]
 pub enum MessageKind {
     /// A request the client sends.
     ClientRequest,
@@ -28,14 +31,6 @@ pub enum MessageKind {
 }
 
 impl MessageKind {
-    /// Every message kind, in the order the generated module lists them.
-    pub const ALL: [Self; 4] = [
-        Self::ClientRequest,
-        Self::ClientNotification,
-        Self::ServerRequest,
-        Self::ServerNotification,
-    ];
-
     /// The bundle's union of every message of this kind, which is also the name of the
     /// protocol crate's trait for it.
     #[must_use]
@@ -126,7 +121,7 @@ pub struct PayloadSchemas {
 pub fn read(bundle: &Value, surface: &Surface) -> Result<Vec<MethodBinding>, Error> {
     let mut methods = Vec::new();
     let mut rust_type_names = BTreeSet::new();
-    for kind in MessageKind::ALL {
+    for &kind in MessageKind::VARIANTS {
         let union_name = kind.union_name();
         let mut listed = BTreeMap::new();
         for branch in branches(bundle, union_name)? {

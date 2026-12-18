@@ -38,7 +38,6 @@ use std::fs::File;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
@@ -175,13 +174,13 @@ impl From<i32> for ExitStatus {
 
 impl From<std::process::ExitStatus> for ExitStatus {
     fn from(status: std::process::ExitStatus) -> Self {
-        #[cfg(unix)]
-        let signal = {
-            use std::os::unix::process::ExitStatusExt as _;
-            status.signal()
+        let signal = cfg_select! {
+            unix => {{
+                use std::os::unix::process::ExitStatusExt as _;
+                status.signal()
+            }}
+            _ => None,
         };
-        #[cfg(not(unix))]
-        let signal = None;
         Self {
             code: status.code(),
             signal,
@@ -317,7 +316,7 @@ impl Tracked {
 /// as long as agentmux lives.
 #[derive(Debug, Default)]
 pub struct ProcessLauncher {
-    children: Mutex<HashMap<u32, Tracked>>,
+    children: parking_lot::Mutex<HashMap<u32, Tracked>>,
 }
 
 impl ProcessLauncher {
@@ -327,10 +326,8 @@ impl ProcessLauncher {
         Self::default()
     }
 
-    fn children(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Tracked>> {
-        self.children
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn children(&self) -> parking_lot::MutexGuard<'_, HashMap<u32, Tracked>> {
+        self.children.lock()
     }
 
     /// The retained entry for `launched`, if it is still the child that was launched.
@@ -572,21 +569,22 @@ impl ProcessLauncher {
     /// concurrent `reap` would need to free the pid, so the pid cannot be recycled between them.
     /// After a restart there is no handle, and the recorded identity is the only check.
     fn signal(&self, launched: Launched, signal: Signal) {
-        let mut children = self.children();
-        match Self::tracked(&mut children, launched).map(|tracked| &mut tracked.state) {
-            Some(State::Running(child)) => match observe(child) {
-                Observed::Running => {
-                    platform::signal(launched, Some(child), signal);
-                    return;
-                }
-                Observed::Finished(_) => return,
-                // A handle that cannot be waited on decides nothing; the process table does.
-                Observed::Unobservable => {}
-            },
-            Some(State::Finished(_)) => return,
-            None => {}
+        {
+            let mut children = self.children();
+            match Self::tracked(&mut children, launched).map(|tracked| &mut tracked.state) {
+                Some(State::Running(child)) => match observe(child) {
+                    Observed::Running => {
+                        platform::signal(launched, Some(child), signal);
+                        return;
+                    }
+                    Observed::Finished(_) => return,
+                    // A handle that cannot be waited on decides nothing; the process table does.
+                    Observed::Unobservable => {}
+                },
+                Some(State::Finished(_)) => return,
+                None => {}
+            }
         }
-        drop(children);
         if identity::liveness(launched) == Liveness::Alive {
             platform::signal(launched, None, signal);
         }
@@ -657,37 +655,40 @@ mod identity {
     }
 }
 
-/// Whether the launcher starts `invocation`'s program as the process it records, rather than
-/// through a shim.
-///
-/// On Windows an npm-installed CLI is a `.cmd` shim, which the launcher falls back to when the
-/// bare name finds no executable, and whose process is the command interpreter rather than the
-/// CLI.
-/// Only a `.exe` on the child's `PATH`, or named by its path, is taken to start natively.
-#[cfg(windows)]
-pub(crate) fn starts_natively(invocation: &Invocation) -> bool {
-    let program = Path::new(invocation.program());
-    let executable = match program.extension() {
-        None => program.with_extension("exe"),
-        Some(extension) if extension.eq_ignore_ascii_case("exe") => program.to_path_buf(),
-        Some(_) => return false,
-    };
-    if executable.components().count() > 1 {
-        return executable.is_file();
+cfg_select! {
+    windows => {
+        /// Whether the launcher starts `invocation`'s program as the process it records, rather
+        /// than through a shim.
+        ///
+        /// On Windows an npm-installed CLI is a `.cmd` shim, which the launcher falls back to when
+        /// the bare name finds no executable, and whose process is the command interpreter rather
+        /// than the CLI.
+        /// Only a `.exe` on the child's `PATH`, or named by its path, is taken to start natively.
+        pub(crate) fn starts_natively(invocation: &Invocation) -> bool {
+            let program = Path::new(invocation.program());
+            let executable = match program.extension() {
+                None => program.with_extension("exe"),
+                Some(extension) if extension.eq_ignore_ascii_case("exe") => program.to_path_buf(),
+                Some(_) => return false,
+            };
+            if executable.components().count() > 1 {
+                return executable.is_file();
+            }
+            invocation
+                .env()
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+                .is_some_and(|(_, path)| {
+                    std::env::split_paths(path).any(|dir| dir.join(&executable).is_file())
+                })
+        }
     }
-    invocation
-        .env()
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
-        .is_some_and(|(_, path)| {
-            std::env::split_paths(path).any(|dir| dir.join(&executable).is_file())
-        })
-}
-
-/// Every program starts natively off Windows.
-#[cfg(not(windows))]
-pub(crate) fn starts_natively(_invocation: &Invocation) -> bool {
-    true
+    _ => {
+        /// Every program starts natively off Windows.
+        pub(crate) fn starts_natively(_invocation: &Invocation) -> bool {
+            true
+        }
+    }
 }
 
 /// Keep this process's own standard handles out of every child it starts.
@@ -780,55 +781,58 @@ pub fn ancestors() -> Vec<u32> {
     chain
 }
 
-#[cfg(unix)]
-mod platform {
-    use std::process::Child;
+cfg_select! {
+    unix => {
+        mod platform {
+            use std::process::Child;
 
-    use nix::sys::signal::killpg;
-    use nix::unistd::Pid;
+            use nix::sys::signal::killpg;
+            use nix::unistd::Pid;
 
-    use super::{Launched, Signal};
+            use super::{Launched, Signal};
 
-    /// Signal the whole process group.
-    ///
-    /// A delegate CLI spawns tool subprocesses, and signalling only the leader would leave them
-    /// running and still writing; the retained handle is not needed because the group is the
-    /// address.
-    pub(super) fn signal(launched: Launched, _child: Option<&mut Child>, signal: Signal) {
-        let Some(group) = launched.process_group.and_then(|g| i32::try_from(g).ok()) else {
-            return;
-        };
-        let signal = match signal {
-            Signal::Terminate => nix::sys::signal::Signal::SIGTERM,
-            Signal::Kill => nix::sys::signal::Signal::SIGKILL,
-        };
-        let _ = killpg(Pid::from_raw(group), signal);
-    }
-}
-
-#[cfg(not(unix))]
-mod platform {
-    use std::process::Child;
-
-    use sysinfo::Pid;
-
-    use super::{Launched, Signal};
-
-    /// Windows has no graceful signal; both requests terminate the process outright.
-    ///
-    /// Only the direct child is reached: nothing here creates a job object, so a tool
-    /// subprocess the delegate started may outlive it.
-    /// The handle is used while agentmux still holds it; afterwards the process is found by pid,
-    /// which the caller has already verified is still this child.
-    pub(super) fn signal(launched: Launched, child: Option<&mut Child>, _signal: Signal) {
-        if let Some(child) = child {
-            let _ = child.kill();
-            return;
+            /// Signal the whole process group.
+            ///
+            /// A delegate CLI spawns tool subprocesses, and signalling only the leader would leave
+            /// them running and still writing; the retained handle is not needed because the group
+            /// is the address.
+            pub(super) fn signal(launched: Launched, _child: Option<&mut Child>, signal: Signal) {
+                let Some(group) = launched.process_group.and_then(|g| i32::try_from(g).ok()) else {
+                    return;
+                };
+                let signal = match signal {
+                    Signal::Terminate => nix::sys::signal::Signal::SIGTERM,
+                    Signal::Kill => nix::sys::signal::Signal::SIGKILL,
+                };
+                let _ = killpg(Pid::from_raw(group), signal);
+            }
         }
-        if let Some(system) = super::identity::lookup(launched.pid)
-            && let Some(process) = system.process(Pid::from_u32(launched.pid))
-        {
-            let _ = process.kill();
+    }
+    _ => {
+        mod platform {
+            use std::process::Child;
+
+            use sysinfo::Pid;
+
+            use super::{Launched, Signal};
+
+            /// Windows has no graceful signal; both requests terminate the process outright.
+            ///
+            /// Only the direct child is reached: nothing here creates a job object, so a tool
+            /// subprocess the delegate started may outlive it.
+            /// The handle is used while agentmux still holds it; afterwards the process is found by
+            /// pid, which the caller has already verified is still this child.
+            pub(super) fn signal(launched: Launched, child: Option<&mut Child>, _signal: Signal) {
+                if let Some(child) = child {
+                    let _ = child.kill();
+                    return;
+                }
+                if let Some(system) = super::identity::lookup(launched.pid)
+                    && let Some(process) = system.process(Pid::from_u32(launched.pid))
+                {
+                    let _ = process.kill();
+                }
+            }
         }
     }
 }

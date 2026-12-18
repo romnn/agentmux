@@ -53,7 +53,7 @@ pub const PERMISSION_PROFILE_MIN_CODEX: (u64, u64, u64) = (0, 162, 1);
 pub enum PermissionRefusal {
     /// The sandbox mode exceeds the vendor's `max_sandbox`.
     #[error(
-        "Cannot launch {vendor}: sandbox=\"{}\" exceeds {vendor}.limits.max_sandbox=\"{}\" \
+        "cannot launch {vendor}: sandbox=\"{}\" exceeds {vendor}.limits.max_sandbox=\"{}\" \
          {set_by}. Request {}. Only the owner can raise this limit.",
         requested.config_name(),
         limit.config_name(),
@@ -71,7 +71,7 @@ pub enum PermissionRefusal {
     },
     /// Network was asked for under `codex.limits.allow_network = false`.
     #[error(
-        "Cannot launch codex: network_access=true is forbidden by codex.limits.allow_network=false \
+        "cannot launch codex: network_access=true is forbidden by codex.limits.allow_network=false \
          {set_by}. Request network_access=false. Only the owner can change this limit."
     )]
     NetworkForbidden {
@@ -81,7 +81,7 @@ pub enum PermissionRefusal {
     /// Full access was asked for under `codex.limits.allow_network = false`, and full access has
     /// no network switch.
     #[error(
-        "Cannot launch codex: sandbox=\"danger_full_access\" gives commands unrestricted network, \
+        "cannot launch codex: sandbox=\"danger_full_access\" gives commands unrestricted network, \
          which codex.limits.allow_network=false {set_by} forbids. Request {}. Only the owner can \
          change this limit.",
         sandboxes_within(SandboxMode::WorkspaceWrite)
@@ -92,14 +92,14 @@ pub enum PermissionRefusal {
     },
     /// Full access was asked for without network, which Codex cannot do.
     #[error(
-        "Cannot launch codex: sandbox=\"danger_full_access\" has no network switch, so \
+        "cannot launch codex: sandbox=\"danger_full_access\" has no network switch, so \
          network_access=false cannot be honoured. Request sandbox=\"workspace_write\" or \
          \"read_only\" with network_access=false, or leave network_access unset."
     )]
     FullAccessCannotDenyNetwork,
     /// pi's extensions were asked for under `pi.limits.allow_extensions = false`.
     #[error(
-        "Cannot launch pi: enable_extensions=true is forbidden by pi.limits.allow_extensions=false \
+        "cannot launch pi: enable_extensions=true is forbidden by pi.limits.allow_extensions=false \
          {set_by}. Request enable_extensions=false. Only the owner can change this limit."
     )]
     ExtensionsForbidden {
@@ -108,7 +108,7 @@ pub enum PermissionRefusal {
     },
     /// The user's own configuration was asked for under `allow_user_config = false`.
     #[error(
-        "Cannot launch {vendor}: ignore_user_config=false is forbidden by \
+        "cannot launch {vendor}: ignore_user_config=false is forbidden by \
          {vendor}.limits.allow_user_config=false {set_by}. Request ignore_user_config=true."
     )]
     UserConfigForbidden {
@@ -119,7 +119,7 @@ pub enum PermissionRefusal {
     },
     /// The Claude permission mode is not among `claude.limits.allowed_permission_modes`.
     #[error(
-        "Cannot launch claude: permission_mode=\"{mode}\" is not in \
+        "cannot launch claude: permission_mode=\"{mode}\" is not in \
          claude.limits.allowed_permission_modes {set_by}. Request {}. Only the owner can change \
          this limit.",
         modes_named(allowed)
@@ -135,7 +135,7 @@ pub enum PermissionRefusal {
     /// Read-only with network needs a permission profile, and the installed codex is not one
     /// whose support for it is verified.
     #[error(
-        "Cannot launch codex exec with sandbox=\"read_only\" and network_access=true: this Codex \
+        "cannot launch codex exec with sandbox=\"read_only\" and network_access=true: this Codex \
          installation lacks verified permission-profile support. Upgrade Codex, request \
          network_access=false, or use a supported app-server launch. It reports {}, and agentmux \
          has verified codex-cli {} and later.",
@@ -207,7 +207,7 @@ fn sandboxes_within(limit: SandboxMode) -> String {
         .iter()
         .rev()
         .filter(|sandbox| **sandbox <= limit)
-        .map(|sandbox| format!("\"{}\"", sandbox.config_name()))
+        .map(|sandbox| format!(r#""{}""#, sandbox.config_name()))
         .collect();
     format!("sandbox={}", allowed.join(" or "))
 }
@@ -217,7 +217,7 @@ fn modes_named(allowed: &[ClaudePermissionMode]) -> String {
     if allowed.is_empty() {
         return "nothing: the owner allows no permission mode".to_owned();
     }
-    let names: Vec<String> = allowed.iter().map(|mode| format!("\"{mode}\"")).collect();
+    let names: Vec<String> = allowed.iter().map(|mode| format!(r#""{mode}""#)).collect();
     format!("permission_mode={}", names.join(" or "))
 }
 

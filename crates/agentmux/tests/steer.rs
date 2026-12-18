@@ -188,7 +188,7 @@ fn an_inheriting_codex_turn_is_launched_through_the_driver() -> Result<()> {
     assert_that!(plan.settings.model.as_str(), eq("gpt-6-astra"));
     assert_that!(
         plan.settings.args,
-        contains(eq("model_reasoning_effort=\"high\""))
+        contains(eq(r#"model_reasoning_effort="high""#))
     );
     assert_that!(plan.settings.sandbox, eq(SandboxMode::WorkspaceWrite));
     assert_that!(plan.resume_thread_id, none());
@@ -1164,6 +1164,8 @@ async fn a_steer_claude_echoes_is_accepted_whether_or_not_its_supervisor_is_stil
         let claude = turn.take_first_steer(move |_| {
             if supervisor_dies {
                 launcher.mark_process_gone(supervisor);
+                // This runs on the scripted Claude's own thread, not on the test's runtime.
+                // ast-grep-ignore: no-thread-sleep-in-async
                 std::thread::sleep(Duration::from_millis(500));
             }
             Ok(())
@@ -1178,7 +1180,10 @@ async fn a_steer_claude_echoes_is_accepted_whether_or_not_its_supervisor_is_stil
         );
         assert_that!(
             turn.harness.transcript(&turn.run_id)?,
-            contains_substring("### user (steer)\n\nNarrow it to auth.")
+            contains_substring(indoc::indoc! {"
+                ### user (steer)
+
+                Narrow it to auth."})
         );
     }
     Ok(())

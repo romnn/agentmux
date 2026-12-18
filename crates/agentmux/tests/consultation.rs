@@ -16,7 +16,7 @@ use agentmux::run::{
     StartRequest, TURN_END_NOTICE,
 };
 use agentmux::testing::{Script, ScriptedLauncher, fixtures};
-use agentmux::transcript::{FailureKind, Outcome, TurnState};
+use agentmux::transcript::{FailureKind, Outcome, TurnState, UnrecognisedEvents};
 use agentmux::vendor::claude::ClaudePermissions;
 use agentmux::vendor::codex::CodexPermissions;
 use googletest::prelude::*;
@@ -112,7 +112,9 @@ fn a_run_id_cannot_escape_the_run_directory() {
         r"..\..\windows",
         "a/b",
         "a\0b",
-        "a\nb",
+        indoc::indoc! {"
+            a
+            b"},
         "a b",
         ".",
         "",
@@ -191,7 +193,7 @@ fn a_follow_up_is_refused_when_there_is_nothing_to_resume() -> Result<()> {
     let refused = harness.store.follow_up(&started.run_id, "and now?");
     assert_that!(refused.map(|_| ()), err(anything()));
     // Only the original launch happened; no second child was started against a dead session.
-    assert_that!(harness.launcher.launches().len(), eq(1));
+    assert_that!(harness.launcher.launches(), len(eq(1)));
     Ok(())
 }
 
@@ -220,7 +222,7 @@ fn a_follow_up_waits_for_the_delegate_to_leave() -> Result<()> {
             }
         ))))
     );
-    assert_that!(harness.launcher.launches().len(), eq(1));
+    assert_that!(harness.launcher.launches(), len(eq(1)));
 
     // Once the delegate has gone, the same follow-up is a new turn.
     harness
@@ -255,7 +257,7 @@ fn a_follow_up_waits_for_a_delegate_it_cannot_identify() -> Result<()> {
             }
         ))))
     );
-    assert_that!(harness.launcher.launches().len(), eq(1));
+    assert_that!(harness.launcher.launches(), len(eq(1)));
 
     // Once the pid is free, the same follow-up is a new turn.
     harness
@@ -375,15 +377,18 @@ fn recent_consultations_are_listed_newest_first() -> Result<()> {
         Script::completed(fixtures::CODEX_HAPPY),
         Script::completed(fixtures::CODEX_HAPPY),
     ])?;
-    let first = harness
-        .store
-        .start(&request(codex()?, "the first question\nwith a second line"))?;
+    let first = harness.store.start(&request(
+        codex()?,
+        indoc::indoc! {"
+            the first question
+            with a second line"},
+    ))?;
     let second = harness
         .store
         .start(&request(codex()?, "the second question"))?;
 
     let listed = harness.store.list(10, &ListFilter::default())?;
-    assert_that!(listed.len(), eq(2));
+    assert_that!(listed, len(eq(2)));
     let ids: Vec<String> = listed.iter().map(|r| r.run_id.to_string()).collect();
     assert_that!(
         ids,
@@ -403,8 +408,8 @@ fn recent_consultations_are_listed_newest_first() -> Result<()> {
         ..ListFilter::default()
     };
     assert_that!(
-        harness.store.list(10, &since(first.created_at))?.len(),
-        eq(2)
+        harness.store.list(10, &since(first.created_at))?,
+        len(eq(2))
     );
     assert_that!(
         harness
@@ -517,7 +522,7 @@ fn an_agy_turn_reads_its_question_as_a_record() -> Result<()> {
     };
     let started = harness
         .store
-        .start(&request(agy, "Run `echo \"PROBE_B\"`."))?;
+        .start(&request(agy, r#"Run `echo "PROBE_B"`."#))?;
     harness.store.follow_up(&started.run_id, "Again?")?;
 
     let launches = harness.launcher.launches();
@@ -530,9 +535,12 @@ fn an_agy_turn_reads_its_question_as_a_record() -> Result<()> {
     assert_that!(record["event"], eq(&serde_json::json!("user")));
     assert_that!(
         record["message"]["content"].as_str(),
-        some(starts_with(
-            "Run `echo \"PROBE_B\"`.\n\n---\n\nNote from agentmux"
-        ))
+        some(starts_with(indoc::indoc! {r#"
+                Run `echo "PROBE_B"`.
+
+                ---
+
+                Note from agentmux"#}))
     );
     assert_that!(first.question.lines().count(), eq(1));
     assert_that!(first.question, ends_with("\n"));
@@ -548,7 +556,7 @@ fn an_agy_turn_reads_its_question_as_a_record() -> Result<()> {
     assert_that!(
         transcript,
         all![
-            contains_substring("Run `echo \"PROBE_B\"`."),
+            contains_substring(r#"Run `echo "PROBE_B"`."#),
             not(contains_substring(r#"{"event":"user""#)),
             contains_substring("settings=inherited")
         ]
@@ -656,7 +664,7 @@ fn an_agy_follow_up_cannot_change_its_isolation() -> Result<()> {
             ))),
             "{started:?}"
         );
-        assert_that!(harness.launcher.launches().len(), eq(1), "{started:?}");
+        assert_that!(harness.launcher.launches(), len(eq(1)), "{started:?}");
         assert_that!(
             harness.store.status(&run.run_id)?.turns,
             eq(1),
@@ -723,7 +731,7 @@ fn an_isolated_agy_consultation_runs_every_turn_in_the_stores_agy_home() -> Resu
             }
         ))))
     );
-    assert_that!(harness.launcher.launches().len(), eq(2));
+    assert_that!(harness.launcher.launches(), len(eq(2)));
     Ok(())
 }
 
@@ -828,14 +836,14 @@ fn an_agy_follow_up_cannot_move_to_another_account_home() -> Result<()> {
             "#},
         )
     };
-    #[cfg(unix)]
-    let profile = {
-        let link = root.join("profile");
-        std::os::unix::fs::symlink(&guarded, &link)?;
-        link
+    let profile = cfg_select! {
+        unix => {{
+            let link = root.join("profile");
+            std::os::unix::fs::symlink(&guarded, &link)?;
+            link
+        }}
+        _ => guarded.clone(),
     };
-    #[cfg(not(unix))]
-    let profile = guarded.clone();
     configure(&profile)?;
     let agy = Delegate {
         model: ModelId::parse("gemini-3.8-flash-low").or_fail()?,
@@ -858,13 +866,15 @@ fn an_agy_follow_up_cannot_move_to_another_account_home() -> Result<()> {
     harness.store.follow_up(&started.run_id, "Again?")?;
     assert_that!(harness.store.status(&started.run_id)?.resumable, eq(true));
 
-    #[cfg(unix)]
-    {
-        std::fs::remove_file(&profile)?;
-        std::os::unix::fs::symlink(&other, &profile)?;
+    cfg_select! {
+        unix => {
+            std::fs::remove_file(&profile)?;
+            std::os::unix::fs::symlink(&other, &profile)?;
+        }
+        _ => {
+            configure(&other)?;
+        }
     }
-    #[cfg(not(unix))]
-    configure(&other)?;
     let status = harness.store.status(&started.run_id)?;
     assert_that!(
         status.follow_up_refused,
@@ -879,7 +889,7 @@ fn an_agy_follow_up_cannot_move_to_another_account_home() -> Result<()> {
         ))))
     );
     assert_that!(other.join(login).exists(), eq(false));
-    assert_that!(harness.launcher.launches().len(), eq(2));
+    assert_that!(harness.launcher.launches(), len(eq(2)));
     Ok(())
 }
 
@@ -1022,7 +1032,7 @@ fn status_surfaces_drift_and_hook_interference() -> Result<()> {
     );
 
     assert_that!(status.hook_reopening, some(eq(HookReopening::Unexpected)));
-    assert_that!(status.unrecognised.is_empty(), eq(true));
+    assert_that!(status.unrecognised, eq(&UnrecognisedEvents::default()));
     assert_that!(status.message_count, gt(2));
     assert_that!(status.transcript_bytes, gt(0));
     assert_that!(status.transcript_path.is_file(), eq(true));
@@ -1419,6 +1429,8 @@ fn a_page_from_the_end_is_the_newest_bytes_and_never_more() -> Result<()> {
 
     for max_bytes in 1..=whole.text.len() + 2 {
         let (_, page) = harness.store.view_end(&started.run_id, max_bytes)?;
+        // A page is measured in bytes, which no matcher of a String counts.
+        // ast-grep-ignore: prefer-len-matcher
         assert_that!(page.text.len(), le(max_bytes), "max_bytes {max_bytes}");
         assert_that!(
             whole.text,
@@ -1508,7 +1520,7 @@ fn every_turn_owns_its_own_capture_files() -> Result<()> {
         .into_iter()
         .map(|launch| launch.events)
         .collect();
-    assert_that!(events.len(), eq(3));
+    assert_that!(events, len(eq(3)));
     Ok(())
 }
 
@@ -1748,7 +1760,7 @@ fn a_refused_start_leaves_no_phantom_consultation() -> Result<()> {
         "q",
     ));
     assert_that!(refused.map(|_| ()), err(anything()));
-    assert_that!(harness.launcher.launches().len(), eq(0));
+    assert_that!(harness.launcher.launches(), is_empty());
     assert_that!(harness.store.list(10, &ListFilter::default())?, is_empty());
     assert_that!(
         harness
@@ -1960,7 +1972,14 @@ fn a_stale_render_does_not_overwrite_a_newer_transcript() -> Result<()> {
 
     // Stand in for a newer render published by another caller: the same bytes plus more, which is
     // the only way the render can grow.
-    let newer = format!("{complete}\n## Turn 2 — question\n\na later turn\n");
+    let newer = indoc::formatdoc!(
+        "
+        {complete}
+        ## Turn 2 — question
+
+        a later turn
+    "
+    );
     std::fs::write(&path, &newer)?;
 
     // A read that folds the older state must leave the newer publication alone.
@@ -2203,7 +2222,7 @@ fn a_consultation_on_the_cli_login_stays_there_when_a_default_appears() -> Resul
     // The follow-up kept the CLI login: neither the record nor the launch moved to the default.
     assert_that!(resumed.delegate.account, eq(&AccountChoice::CliLogin));
     let launches = launcher.launches();
-    assert_that!(launches.len(), eq(2));
+    assert_that!(launches, len(eq(2)));
     assert_that!(
         launches.last().or_fail()?.env.get("CLAUDE_CONFIG_DIR"),
         none()
@@ -2225,7 +2244,10 @@ fn a_rollout_is_found_where_the_requests_environment_sent_the_child() -> Result<
     let config_path = home.path().join("agentmux.toml");
     agentmux::testing::write_config_file(
         &config_path,
-        "[launch]\nrequest_env = [\"CODEX_HOME\"]\n",
+        indoc::indoc! {r#"
+            [launch]
+            request_env = ["CODEX_HOME"]
+        "#},
     )?;
     // The account's own store, which holds nothing of this consultation.
     std::fs::create_dir_all(home.path().join(".codex/sessions"))?;
@@ -2532,7 +2554,10 @@ fn a_checkout_selected_account_does_not_widen_request_env_through_the_store() ->
     // Selected by the checkout: refused, and refused just the same when named outright.
     agentmux::testing::write_config_file(
         repo.join("agentmux.toml"),
-        "[defaults.claude]\naccount = \"debug\"\n",
+        indoc::indoc! {r#"
+            [defaults.claude]
+            account = "debug"
+        "#},
     )?;
     assert_that!(
         store.start(&with_env(None)?).map(|_| ()),
@@ -2779,7 +2804,7 @@ fn a_default_effort_fills_in_only_what_the_caller_left_out() -> Result<()> {
             label: None,
         })
     };
-    let reasoning = |effort: &str| format!("model_reasoning_effort=\"{effort}\"");
+    let reasoning = |effort: &str| format!(r#"model_reasoning_effort="{effort}""#);
 
     // Asked by the name the file rewrites, with no effort: the default for the model that runs.
     let defaulted = start(codex("gpt-6", None)?)?;
@@ -2833,7 +2858,7 @@ fn a_default_effort_fills_in_only_what_the_caller_left_out() -> Result<()> {
 #[gtest]
 fn a_failed_follow_up_quotes_what_its_cli_wrote_to_stderr() -> Result<()> {
     let session = fixtures::CLAUDE_HAPPY
-        .split("\"session_id\":\"")
+        .split(r#""session_id":""#)
         .nth(1)
         .and_then(|rest| rest.split('"').next())
         .or_fail()?;
@@ -3119,7 +3144,7 @@ fn a_session_its_vendor_no_longer_holds_is_not_followed_up() -> Result<()> {
             .map(|_| ()),
         err(displays_as(contains_substring("`continue_fresh`")))
     );
-    assert_that!(harness.launcher.launches().len(), eq(1));
+    assert_that!(harness.launcher.launches(), len(eq(1)));
     Ok(())
 }
 

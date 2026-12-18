@@ -15,7 +15,6 @@ use super::ConfigError;
 ///
 /// A group-writable file is accepted when its owner is the group's only member (see
 /// [`is_owners_alone`]).
-#[cfg(unix)]
 pub(super) fn refuse_if_untrusted(path: &Path, file: &std::fs::File) -> Result<(), ConfigError> {
     use std::os::unix::fs::MetadataExt as _;
     use std::os::unix::fs::PermissionsExt as _;
@@ -38,21 +37,7 @@ pub(super) fn refuse_if_untrusted(path: &Path, file: &std::fs::File) -> Result<(
         })
 }
 
-/// Permission bits and ownership do not carry the same meaning on Windows, so only the shape is
-/// checked there.
-#[cfg(not(unix))]
-pub(super) fn refuse_if_untrusted(path: &Path, file: &std::fs::File) -> Result<(), ConfigError> {
-    if file.metadata().is_ok_and(|metadata| !metadata.is_file()) {
-        return Err(ConfigError::Untrusted {
-            path: path.to_path_buf(),
-            problem: "is not a regular file",
-        });
-    }
-    Ok(())
-}
-
 /// What the trust decision reads from a file's metadata.
-#[cfg(unix)]
 struct FileTrust {
     is_file: bool,
     mode: u32,
@@ -61,7 +46,6 @@ struct FileTrust {
     reader_uid: u32,
 }
 
-#[cfg(unix)]
 impl FileTrust {
     /// Why the file is refused, if it is.
     ///
@@ -85,7 +69,6 @@ impl FileTrust {
 }
 
 /// Who belongs to a file's group, by both routes a user can.
-#[cfg(unix)]
 struct GroupOfFile {
     owner_uid: u32,
     owner_name: String,
@@ -96,7 +79,6 @@ struct GroupOfFile {
 }
 
 /// Look up the file's group and its owner, or `None` when either cannot be found.
-#[cfg(unix)]
 fn group_of(file_gid: u32, owner_uid: u32) -> Option<GroupOfFile> {
     use nix::unistd::{Gid, Group, Uid, User};
 
@@ -123,7 +105,6 @@ fn group_of(file_gid: u32, owner_uid: u32) -> Option<GroupOfFile> {
 /// Names are compared as nix decodes them, which replaces bytes that are not UTF-8 with U+FFFD, so
 /// two different names could read the same; a name with that replacement character in it is
 /// refused rather than compared.
-#[cfg(unix)]
 fn is_owners_alone(group: &GroupOfFile) -> bool {
     let decoded_faithfully = |name: &str| !name.contains(char::REPLACEMENT_CHARACTER);
     if !decoded_faithfully(&group.owner_name)
@@ -156,13 +137,10 @@ fn is_owners_alone(group: &GroupOfFile) -> bool {
 ///
 /// `getpwent` walks one cursor shared by the whole process, so two walks at once would interleave;
 /// the lock keeps each walk whole, and nothing else in agentmux uses that cursor.
-#[cfg(unix)]
 fn accounts_with_primary_group(gid: u32) -> Vec<u32> {
-    static PASSWD_CURSOR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static PASSWD_CURSOR: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-    let cursor = PASSWD_CURSOR
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _cursor = PASSWD_CURSOR.lock();
     let mut uids = Vec::new();
     // SAFETY: the lock above gives this walk sole use of the process's password-database cursor.
     // Each entry `getpwent` returns stays valid until its next call, and only its plain integer
@@ -185,11 +163,10 @@ fn accounts_with_primary_group(gid: u32) -> Vec<u32> {
         }
         nix::libc::endpwent();
     }
-    drop(cursor);
     uids
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use googletest::prelude::*;
 

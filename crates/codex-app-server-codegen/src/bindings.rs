@@ -1,7 +1,10 @@
 //! Renders `methods.rs`: a marker type per method, bound to its payload types, and per message kind
 //! an `Any*` enum that classifies an incoming message by its method.
 
-use indoc::{formatdoc, indoc};
+use std::fmt::Write as _;
+
+use indoc::{formatdoc, indoc, writedoc};
+use strum::VariantArray as _;
 
 use crate::methods::{MessageKind, MethodBinding, ParamsSpec, PayloadSchemas};
 
@@ -29,17 +32,17 @@ pub fn render(methods: &[MethodBinding], codex_version: &str) -> String {
         };
     "}
     .to_owned();
-    source_text.push_str(&formatdoc! {"
+    let _ = writedoc! {source_text, "
 
         /// The codex release this protocol was generated from.
         pub const CODEX_VERSION: &str = {codex_version:?};
-    "});
+    "};
 
     for method in methods {
         source_text.push('\n');
         source_text.push_str(&render_method_binding(method));
     }
-    for kind in MessageKind::ALL {
+    for &kind in MessageKind::VARIANTS {
         let members: Vec<&MethodBinding> = methods
             .iter()
             .filter(|method| method.kind == kind)

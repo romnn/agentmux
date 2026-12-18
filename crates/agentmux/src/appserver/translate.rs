@@ -720,27 +720,29 @@ fn translate_file_change(
 fn translate_mcp_tool_call(
     call: wire::McpToolCallThreadItem,
 ) -> Result<ExecItemDetails, UnknownProtocolValue> {
-    Ok(ExecItemDetails::McpToolCall(exec::McpToolCallItem {
-        server: call.server,
-        tool: call.tool,
-        arguments: call.arguments,
-        result: call.result.map(|result| exec::McpToolCallItemResult {
-            content: result.content,
-            meta: result.meta,
-            structured_content: result.structured_content,
-        }),
-        error: call.error.map(|error| exec::McpToolCallItemError {
-            message: error.message,
-        }),
-        status: match call.status {
-            wire::McpToolCallStatus::InProgress => exec::McpToolCallStatus::InProgress,
-            wire::McpToolCallStatus::Completed => exec::McpToolCallStatus::Completed,
-            wire::McpToolCallStatus::Failed => exec::McpToolCallStatus::Failed,
-            wire::McpToolCallStatus::Unknown(status) => {
-                return Err(UnknownProtocolValue::value("MCP tool call status", status));
-            }
+    Ok(ExecItemDetails::McpToolCall(Box::new(
+        exec::McpToolCallItem {
+            server: call.server,
+            tool: call.tool,
+            arguments: call.arguments,
+            result: call.result.map(|result| exec::McpToolCallItemResult {
+                content: result.content,
+                meta: result.meta,
+                structured_content: result.structured_content,
+            }),
+            error: call.error.map(|error| exec::McpToolCallItemError {
+                message: error.message,
+            }),
+            status: match call.status {
+                wire::McpToolCallStatus::InProgress => exec::McpToolCallStatus::InProgress,
+                wire::McpToolCallStatus::Completed => exec::McpToolCallStatus::Completed,
+                wire::McpToolCallStatus::Failed => exec::McpToolCallStatus::Failed,
+                wire::McpToolCallStatus::Unknown(status) => {
+                    return Err(UnknownProtocolValue::value("MCP tool call status", status));
+                }
+            },
         },
-    }))
+    )))
 }
 
 /// What a web search did, as `exec` names it; one that says nothing is `Other`, as in `exec`.
@@ -886,7 +888,12 @@ mod tests {
             "item": {
                 "id": "call_89bd",
                 "type": "agentMessage",
-                "text": "Assume valid names?\n- Yes (Recommended)\n- No\n\nWhich chart?",
+                "text": indoc::indoc! {"
+                    Assume valid names?
+                    - Yes (Recommended)
+                    - No
+
+                    Which chart?"},
                 "phase": "final_answer",
                 "delivery": "async",
                 "questions": [
@@ -1159,7 +1166,7 @@ mod tests {
 
         let novel = json!({"threadId": "th", "said": "something new"});
         let drift = translated_events(&mut translator, "thread/somethingNew", &novel);
-        assert_that!(drift.len(), eq(1));
+        assert_that!(drift, len(eq(1)));
         assert_that!(drift[0]["type"], eq(&json!("agentmux.undecoded")));
         assert_that!(drift[0]["payload"], eq(&novel));
     }
@@ -1179,7 +1186,7 @@ mod tests {
         // Neither item is written as an `exec` item; each is drift that keeps what codex said.
         for params in [&command, &novel_item] {
             let drift = translated_events(&mut translator, "item/completed", params);
-            assert_that!(drift.len(), eq(1));
+            assert_that!(drift, len(eq(1)));
             assert_that!(drift[0]["type"], eq(&json!("agentmux.undecoded")));
             assert_that!(drift[0]["payload"], eq(params));
         }

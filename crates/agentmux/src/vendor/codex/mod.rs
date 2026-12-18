@@ -365,7 +365,7 @@ pub(crate) fn codex_args(
     // Absent when nobody named one, for the same reason as Claude's `--effort`.
     if let Some(effort) = effort {
         args.push("--config".to_owned());
-        args.push(format!("model_reasoning_effort=\"{effort}\""));
+        args.push(format!(r#"model_reasoning_effort="{effort}""#));
     }
     if !isolation.inherits() {
         args.push("--ignore-user-config".to_owned());
@@ -391,16 +391,16 @@ fn codex_sandbox_args(permissions: CodexPermissions, plan: &TurnPlan<'_>) -> Vec
         let profile = permission_profile_name();
         return vec![
             "--config".to_owned(),
-            format!("permissions.{profile}={{extends=\":read-only\",network={{enabled=true}}}}"),
+            format!(r#"permissions.{profile}={{extends=":read-only",network={{enabled=true}}}}"#),
             "--config".to_owned(),
-            format!("default_permissions=\"{profile}\""),
+            format!(r#"default_permissions="{profile}""#),
         ];
     }
     let sandbox = permissions.sandbox();
     let mut args = if plan.resume.is_some() {
         vec![
             "--config".to_owned(),
-            format!("sandbox_mode=\"{}\"", sandbox.as_str()),
+            format!(r#"sandbox_mode="{}""#, sandbox.as_str()),
         ]
     } else {
         vec!["--sandbox".to_owned(), sandbox.as_str().to_owned()]
@@ -413,9 +413,9 @@ fn codex_sandbox_args(permissions: CodexPermissions, plan: &TurnPlan<'_>) -> Vec
 fn unattended_approval_args() -> Vec<String> {
     vec![
         "--config".to_owned(),
-        "approval_policy=\"never\"".to_owned(),
+        r#"approval_policy="never""#.to_owned(),
         "--config".to_owned(),
-        "approvals_reviewer=\"user\"".to_owned(),
+        r#"approvals_reviewer="user""#.to_owned(),
     ]
 }
 
@@ -492,7 +492,7 @@ fn provider_args(env: &BTreeMap<String, String>) -> Vec<String> {
             "model_providers.{PROVIDER_ID}={}",
             toml::Value::Table(provider)
         ),
-        format!("model_provider=\"{PROVIDER_ID}\""),
+        format!(r#"model_provider="{PROVIDER_ID}""#),
     ])
 }
 
@@ -529,7 +529,7 @@ pub(crate) fn codex_app_server_args(
     let mut args = vec!["app-server".to_owned()];
     if let Some(effort) = effort {
         args.push("--config".to_owned());
-        args.push(format!("model_reasoning_effort=\"{effort}\""));
+        args.push(format!(r#"model_reasoning_effort="{effort}""#));
     }
     args.extend(workspace_args(permissions));
     args.extend(temp_exclusion_args(temp));

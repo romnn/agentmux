@@ -667,6 +667,8 @@ mod tests {
             client_writer,
             client_reader: _client_reader,
         } = test_connection()?;
+        // Closing the client's output is what the test does.
+        // ast-grep-ignore: no-explicit-drop
         drop(client_writer);
         assert_that!(peer.expect_closed(), ok(anything()));
         Ok(())

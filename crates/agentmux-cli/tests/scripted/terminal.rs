@@ -95,8 +95,13 @@ impl Terminal {
             if screen.contains(text) {
                 return Ok(());
             }
-            verify_that!(Instant::now() < deadline, eq(true))
-                .with_failure_message(|| format!("never showed {text:?}:\n{screen}"))?;
+            verify_that!(Instant::now() < deadline, eq(true)).with_failure_message(|| {
+                indoc::formatdoc!(
+                    "
+                    never showed {text:?}:
+                    {screen}"
+                )
+            })?;
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
@@ -194,7 +199,11 @@ impl Terminal {
             .output()
             .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
             .unwrap_or_default();
-        format!("pane (tty pid dead): {pane}\n{listed}")
+        indoc::formatdoc!(
+            "
+            pane (tty pid dead): {pane}
+            {listed}"
+        )
     }
 }
 

@@ -554,6 +554,8 @@ impl RunStore {
             rendered: publish::Rendered { text: full, .. },
         } = run.fold_and_publish(&meta)?;
         let follow_up_queue = run.queue_status()?;
+        // Released before the slow lookups below, which need no lock.
+        // ast-grep-ignore: no-explicit-drop
         drop(run);
         self.resolve_rate_limit_lookups(&meta, &mut state);
 

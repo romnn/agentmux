@@ -56,12 +56,15 @@ impl RunStore {
 fn header(meta: &Meta) -> String {
     use std::fmt::Write as _;
     let mut text = String::new();
-    let _ = write!(
+    let _ = indoc::writedoc!(
         text,
-        "# Consultation {}\n\n\
-         - delegate: {}\n\
-         - working directory: `{}`\n\
-         - started: {}\n",
+        "
+        # Consultation {}
+
+        - delegate: {}
+        - working directory: `{}`
+        - started: {}
+        ",
         meta.run_id,
         describe_delegate(&meta.delegate, meta.rewritten_from.as_ref()),
         meta.cwd.display(),
