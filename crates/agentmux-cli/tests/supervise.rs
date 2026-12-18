@@ -1056,18 +1056,18 @@ fn the_supervisor_runs_the_permissions_the_launch_recorded() -> Result<()> {
         assert_that!(received.get(index), some(eq(&recorded)), "turn {turn}");
         assert_that!(
             recorded,
-            contains(eq("approval_policy=\"never\"")),
+            contains(eq(r#"approval_policy="never""#)),
             "turn {turn}"
         );
         assert_that!(
             recorded,
-            contains(eq("approvals_reviewer=\"user\"")),
+            contains(eq(r#"approvals_reviewer="user""#)),
             "turn {turn}"
         );
         assert_that!(recorded, not(contains(eq("--sandbox"))), "turn {turn}");
         let profile = recorded
             .iter()
-            .find(|arg| arg.starts_with("default_permissions=\"agentmux_ro_"))
+            .find(|arg| arg.starts_with(r#"default_permissions="agentmux_ro_"#))
             .cloned()
             .or_fail()?;
         profiles.push(profile);

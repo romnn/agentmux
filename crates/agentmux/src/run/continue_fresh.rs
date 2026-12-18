@@ -111,7 +111,6 @@ impl RunStore {
                 at: Utc::now(),
             },
         )?;
-        drop(run);
         Ok(status)
     }
 }

@@ -20,7 +20,7 @@ use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{AccountChoice, Billing, ModelId, Permissions, SessionRef, Vendor};
 use agentmux::driver::mailbox::{Mailbox, SteerId, SteerReply};
 use agentmux::stream::{self, Fold};
-use agentmux::transcript::{MessageSource, Outcome, render_turn};
+use agentmux::transcript::{MessageSource, Outcome, UnrecognisedEvents, render_turn};
 use agentmux::vendor::codex::{AppServerSettings, CodexPermissions};
 use codex_app_server_mock::conformance::{self, Side};
 use codex_app_server_mock::fixtures::{self, THREAD_ID, TURN_ID, TokenCounts};
@@ -350,7 +350,7 @@ fn a_steered_turn_records_the_instruction_where_the_server_accepted_it() -> Resu
 
     // The steer named the turn that was running, in the thread the driver opened.
     let steers = client_messages_for_method(&run, "turn/steer");
-    assert_that!(steers.len(), eq(1));
+    assert_that!(steers, len(eq(1)));
     assert_that!(
         steers.first().and_then(|message| message.get("params")),
         some(eq(&json!({
@@ -408,7 +408,7 @@ fn a_steered_turn_records_the_instruction_where_the_server_accepted_it() -> Resu
     };
     assert_that!(usage.input_tokens, some(eq(900)));
     assert_that!(usage.reasoning_output_tokens, some(eq(7)));
-    assert_that!(turn.unrecognised.is_empty(), eq(true));
+    assert_that!(turn.unrecognised, eq(&UnrecognisedEvents::default()));
 
     // Rendered, the steer is a marked user fragment between what came before it and the reply
     // it produced.
@@ -1439,7 +1439,7 @@ fn a_turn_start_left_unanswered_is_followed_from_turn_started() -> Result<()> {
 
     assert_that!(reply, some(eq(&SteerReply::Accepted)));
     assert_that!(run.outcome, eq(&DriverOutcome::TurnEnded));
-    assert_that!(client_messages_for_method(&run, "turn/steer").len(), eq(1));
+    assert_that!(client_messages_for_method(&run, "turn/steer"), len(eq(1)));
     assert_that!(
         kinds(&run.capture),
         elements_are![
@@ -1674,7 +1674,7 @@ fn child_thread_notifications_do_not_contaminate_the_consultation() -> Result<()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|event| event["type"] == "turn.completed")
         .collect();
-    assert_that!(ends.len(), eq(1));
+    assert_that!(ends, len(eq(1)));
     assert_that!(
         ends.first().map(|end| end["usage"]["input_tokens"].clone()),
         some(eq(&json!(300)))

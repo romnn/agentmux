@@ -7,7 +7,8 @@ use agentmux::delegate::Vendor;
 use agentmux::stream::{self, Fold, StreamInput, TurnInput};
 use agentmux::testing::fixtures::{self, Fixture};
 use agentmux::transcript::{
-    FailureKind, Message, MessageSource, Outcome, Role, Usage, UsageWindow, render_turn,
+    FailureKind, Message, MessageSource, Outcome, Role, UnrecognisedEvents, Usage, UsageWindow,
+    render_turn,
 };
 use googletest::prelude::*;
 use indoc::formatdoc;
@@ -86,8 +87,11 @@ fn the_report_is_recoverable_even_though_the_cli_reported_an_empty_result() {
 /// Schema drift must be loud rather than lossy.
 #[gtest]
 fn an_unknown_event_type_is_counted_not_skipped() {
-    let stream = format!(
-        "{}\n{}\n",
+    let stream = indoc::formatdoc!(
+        "
+            {}
+            {}
+        ",
         r#"{"type":"a_shape_nobody_has_seen","payload":{"anything":1}}"#,
         fixtures::CLAUDE_HAPPY.trim_end(),
     );
@@ -120,7 +124,10 @@ fn a_renamed_codex_item_type_is_counted_not_skipped() {
 /// A line that is not JSON at all must not vanish either.
 #[gtest]
 fn a_non_json_line_is_counted() {
-    let stream = "warning: your CLI is out of date\n{\"type\":\"turn.started\"}\n";
+    let stream = indoc::indoc! {r#"
+        warning: your CLI is out of date
+        {"type":"turn.started"}
+    "#};
     let Fold { turn, .. } = stream::fold(Vendor::Codex, 0, "q", stream);
     assert_that!(
         turn.unrecognised.summary(),
@@ -131,9 +138,11 @@ fn a_non_json_line_is_counted() {
 /// A half-written trailing line is normal while a child runs and must not be reported as drift.
 #[gtest]
 fn a_partial_trailing_line_is_not_counted_as_drift() {
-    let stream = "{\"type\":\"turn.started\"}\n{\"type\":\"item.comp";
+    let stream = indoc::indoc! {r#"
+        {"type":"turn.started"}
+        {"type":"item.comp"#};
     let Fold { turn, .. } = stream::fold(Vendor::Codex, 0, "q", stream);
-    assert_that!(turn.unrecognised.is_empty(), eq(true));
+    assert_that!(turn.unrecognised, eq(&UnrecognisedEvents::default()));
 }
 
 /// A failure sits beside the messages, never in place of them.
@@ -482,11 +491,17 @@ fn a_reopening_ends_with_the_cli_turn_it_reopened() -> Result<()> {
     let rendered = render_turn(&turn);
     assert_that!(
         rendered,
-        contains_substring("### assistant (after hook reopen — not the answer)\n\nReconsidered.")
+        contains_substring(indoc::indoc! {"
+            ### assistant (after hook reopen — not the answer)
+
+            Reconsidered."})
     );
     assert_that!(
         rendered,
-        contains_substring("### assistant\n\nThe tests pass.")
+        contains_substring(indoc::indoc! {"
+            ### assistant
+
+            The tests pass."})
     );
     Ok(())
 }
@@ -853,7 +868,12 @@ fn a_codex_question_is_numbered_kept_in_the_report_and_rendered() -> Result<()> 
     let first = turn.messages.get(1).or_fail()?;
     assert_that!(
         first.text,
-        eq("Assume valid names?\n- Yes (Recommended)\n- No\n\nWhich chart?")
+        eq(indoc::indoc! {"
+            Assume valid names?
+            - Yes (Recommended)
+            - No
+
+            Which chart?"})
     );
     assert_that!(first.is_report_content(), eq(true));
     assert_that!(turn.unrecognised.summary(), none());
@@ -1319,7 +1339,13 @@ fn an_agy_answer_is_its_steps_text_once() {
 
     assert_that!(
         report(&turn),
-        elements_are![eq("The exact output is:\n\n```\nPROBE_B\n```\n")]
+        elements_are![eq(indoc::indoc! {"
+            The exact output is:
+
+            ```
+            PROBE_B
+            ```
+        "})]
     );
     assert_that!(
         session.map(|session| session.as_str().to_owned()),
@@ -1361,7 +1387,7 @@ fn an_agy_checkpoint_is_narration() {
     "#};
     let Fold { turn, .. } = stream::fold(Vendor::Agy, 0, "q", events);
 
-    assert_that!(turn.unrecognised.is_empty(), eq(true));
+    assert_that!(turn.unrecognised, eq(&UnrecognisedEvents::default()));
     assert_that!(notes(&turn), is_empty());
     assert_that!(report(&turn), elements_are![eq("All done.")]);
 }
@@ -1409,7 +1435,7 @@ fn an_agy_resume_continues_its_conversation() {
         second.turn.outcome,
         matches_pattern!(Outcome::Completed { .. })
     );
-    assert_that!(report(&second.turn).len(), eq(1));
+    assert_that!(report(&second.turn), len(eq(1)));
 }
 
 /// A call agy denied for want of an approval, after which the model said nothing, is a failed
@@ -1448,7 +1474,7 @@ fn an_agy_rule_denial_is_shown_and_an_answered_turn_completes() {
             starts_with("the delegate's `run_command` call failed: permission check failed"),
         ]
     );
-    assert_that!(report(&turn).len(), eq(1));
+    assert_that!(report(&turn), len(eq(1)));
     assert_that!(turn.outcome, matches_pattern!(Outcome::Completed { .. }));
     // The payload-free `error_message` step the run carries is not drift.
     assert_that!(turn.unrecognised.summary(), none());
@@ -1737,7 +1763,7 @@ fn a_pi_extensions_messages_and_dialogs_are_in_the_turn() {
     };
     assert_that!(asked.title, eq("Guard: Allow `read`?"));
     assert_that!(asked.reply_to, none());
-    assert_that!(turn.unrecognised.is_empty(), eq(true));
+    assert_that!(turn.unrecognised, eq(&UnrecognisedEvents::default()));
 }
 
 /// What a pi turn spent is every usage pi reported, each once: a completed answer's, a

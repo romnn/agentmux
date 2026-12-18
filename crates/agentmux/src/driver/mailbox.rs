@@ -377,7 +377,7 @@ mod tests {
         assert_that!(mailbox.is_claimed(&steer_id), eq(false));
 
         let claims = mailbox.claim_all();
-        assert_that!(claims.len(), eq(1));
+        assert_that!(claims, len(eq(1)));
         let claim = claims.first().or_fail()?;
         assert_that!(claim.request.message(), some(eq("narrow it to auth")));
         assert_that!(mailbox.is_claimed(&steer_id), eq(true));
@@ -406,7 +406,7 @@ mod tests {
 
         // Claimed first: the sender learns it is too late to take it back.
         let claimed = mailbox.submit("second").or_fail()?;
-        assert_that!(mailbox.claim_all().len(), eq(1));
+        assert_that!(mailbox.claim_all(), len(eq(1)));
         assert_that!(mailbox.withdraw(&claimed).or_fail()?, eq(false));
         Ok(())
     }

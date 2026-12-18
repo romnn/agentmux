@@ -111,9 +111,14 @@ fn write_reply(mut stream: TcpStream, reply: Reply) {
             r#"{"type":"error","error":{"type":"invalid_request_error","code":400,"status":"INVALID_ARGUMENT","message":"unexpected request"}}"#.to_owned(),
         ),
     };
-    let response = format!(
-        "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n\
-         connection: close\r\n\r\n{body}",
+    let response = indoc::formatdoc!(
+        "
+        HTTP/1.1 {status}\r
+        content-type: {content_type}\r
+        content-length: {}\r
+        connection: close\r
+        \r
+        {body}",
         body.len()
     );
     let _ = stream.write_all(response.as_bytes());

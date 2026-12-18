@@ -368,6 +368,8 @@ impl RunStore {
                 question,
                 question_id,
             } = setup;
+            // Only Claude's copy of the read end may keep the pipe open.
+            // ast-grep-ignore: no-explicit-drop
             drop(claude_stdin);
             Box::new(ClaudeInput::start(pipe, &question, question_id, turn))
         });

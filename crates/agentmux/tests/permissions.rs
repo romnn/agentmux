@@ -21,6 +21,7 @@ use agentmux::testing::{Script, ScriptedLauncher, fixtures};
 use agentmux::vendor::claude::{ClaudePermissionMode, ClaudePermissions, ClaudeTool};
 use agentmux::vendor::codex::{CodexPermissions, codex_supports_permission_profiles};
 use googletest::prelude::*;
+use strum::VariantArray as _;
 
 /// Where every machine file in these tests claims to live, so a refusal can be checked to name it.
 const MACHINE_FILE: &str = "/home/dev/.config/agentmux/agentmux.toml";
@@ -115,7 +116,7 @@ fn has_pair(args: &[String], flag: &str, value: &str) -> bool {
 /// The name of the permission profile `args` select, when they select one.
 fn profile_of(args: &[String]) -> Option<String> {
     args.iter().find_map(|arg| {
-        arg.strip_prefix("default_permissions=\"")
+        arg.strip_prefix(r#"default_permissions=""#)
             .and_then(|rest| rest.strip_suffix('"'))
             .map(ToOwned::to_owned)
     })
@@ -394,7 +395,7 @@ fn the_two_isolation_spellings_must_agree() -> Result<()> {
     assert_that!(
         conflict.to_string(),
         eq(
-            "Conflicting settings: ignore_user_config=true and inherit_settings=true. Supply only \
+            "conflicting settings: ignore_user_config=true and inherit_settings=true. Supply only \
             one spelling, or matching inverse values."
         )
     );
@@ -592,7 +593,7 @@ fn codex_sandbox_and_network_reach_exec_on_start_and_resume() -> Result<()> {
         let label = if resume.is_some() { "resume" } else { "start" };
         let sandbox_flag = |args: &[String], mode: &str| {
             if resume.is_some() {
-                has_pair(args, "--config", &format!("sandbox_mode=\"{mode}\""))
+                has_pair(args, "--config", &format!(r#"sandbox_mode="{mode}""#))
             } else {
                 has_pair(args, "--sandbox", mode)
             }
@@ -603,11 +604,7 @@ fn codex_sandbox_and_network_reach_exec_on_start_and_resume() -> Result<()> {
             build(&codex(Some(SandboxMode::ReadOnly), None)?, &config, resume).or_fail()?;
         let args = read_only.args();
         assert_that!(sandbox_flag(args, "read-only"), eq(true), "{label}");
-        assert_that!(
-            args.iter().any(|arg| arg.contains("network")),
-            eq(false),
-            "{label}"
-        );
+        assert_that!(*args, each(not(contains_substring("network"))), "{label}");
 
         // Workspace-write with a network choice either way.
         for network in [false, true] {
@@ -645,7 +642,7 @@ fn codex_sandbox_and_network_reach_exec_on_start_and_resume() -> Result<()> {
                 args,
                 "--config",
                 &format!(
-                    "permissions.{profile}={{extends=\":read-only\",network={{enabled=true}}}}"
+                    r#"permissions.{profile}={{extends=":read-only",network={{enabled=true}}}}"#
                 )
             ),
             eq(true),
@@ -655,17 +652,13 @@ fn codex_sandbox_and_network_reach_exec_on_start_and_resume() -> Result<()> {
             has_pair(
                 args,
                 "--config",
-                &format!("default_permissions=\"{profile}\"")
+                &format!(r#"default_permissions="{profile}""#)
             ),
             eq(true),
             "{label}"
         );
         assert_that!(has(args, "--sandbox"), eq(false), "{label}");
-        assert_that!(
-            args.iter().any(|arg| arg.starts_with("sandbox_mode=")),
-            eq(false),
-            "{label}"
-        );
+        assert_that!(*args, each(not(starts_with("sandbox_mode="))), "{label}");
 
         // Read-only without network is the legacy read-only mode, which has none.
         let offline = build(
@@ -735,12 +728,12 @@ fn every_exec_turn_pins_unattended_approval() -> Result<()> {
                 let args = invocation.args();
                 let label = format!("{resume:?} {isolation:?} {network:?}");
                 assert_that!(
-                    has_pair(args, "--config", "approval_policy=\"never\""),
+                    has_pair(args, "--config", r#"approval_policy="never""#),
                     eq(true),
                     "{label}"
                 );
                 assert_that!(
-                    has_pair(args, "--config", "approvals_reviewer=\"user\""),
+                    has_pair(args, "--config", r#"approvals_reviewer="user""#),
                     eq(true),
                     "{label}"
                 );
@@ -826,7 +819,7 @@ fn a_request_beyond_a_limit_is_refused_naming_the_limit_and_the_file() -> Result
     assert_that!(
         refusal(codex(Some(SandboxMode::DangerFullAccess), None)?)?,
         eq(&format!(
-            "Cannot launch codex: sandbox=\"danger_full_access\" exceeds \
+            "cannot launch codex: sandbox=\"danger_full_access\" exceeds \
              codex.limits.max_sandbox=\"workspace_write\" in {MACHINE_FILE}. Request \
              sandbox=\"workspace_write\" or \"read_only\". Only the owner can raise this limit."
         ))
@@ -834,7 +827,7 @@ fn a_request_beyond_a_limit_is_refused_naming_the_limit_and_the_file() -> Result
     assert_that!(
         refusal(codex(None, Some(true))?)?,
         eq(&format!(
-            "Cannot launch codex: network_access=true is forbidden by \
+            "cannot launch codex: network_access=true is forbidden by \
              codex.limits.allow_network=false in {MACHINE_FILE}. Request network_access=false. \
              Only the owner can change this limit."
         ))
@@ -845,7 +838,7 @@ fn a_request_beyond_a_limit_is_refused_naming_the_limit_and_the_file() -> Result
             ..codex(None, None)?
         })?,
         eq(&format!(
-            "Cannot launch codex: ignore_user_config=false is forbidden by \
+            "cannot launch codex: ignore_user_config=false is forbidden by \
              codex.limits.allow_user_config=false in {MACHINE_FILE}. Request \
              ignore_user_config=true."
         ))
@@ -879,7 +872,7 @@ fn the_dangerous_modes_need_the_owner() -> Result<()> {
     assert_that!(
         refused.to_string(),
         contains_substring(
-            "Cannot launch claude: permission_mode=\"bypassPermissions\" is not in \
+            "cannot launch claude: permission_mode=\"bypassPermissions\" is not in \
              claude.limits.allowed_permission_modes"
         )
     );
@@ -998,12 +991,15 @@ fn an_agy_delegate_writes_only_where_the_owner_allows_it() -> Result<()> {
     assert_that!(
         refused.to_string(),
         contains_substring(
-            "Cannot launch agy: sandbox=\"danger_full_access\" exceeds \
+            "cannot launch agy: sandbox=\"danger_full_access\" exceeds \
              agy.limits.max_sandbox=\"workspace_write\""
         )
     );
 
-    let config = machine("[agy.limits]\nmax_sandbox = \"danger_full_access\"\n")?;
+    let config = machine(indoc::indoc! {r#"
+        [agy.limits]
+        max_sandbox = "danger_full_access"
+    "#})?;
     assert_that!(
         build(&agy(SandboxMode::DangerFullAccess)?, &config, None),
         ok(anything())
@@ -1072,16 +1068,15 @@ fn an_agy_builder_runs_headless_where_others_run_over_acp() -> Result<()> {
         _state,
         ..
     } = Machine::new(
-        "[agy.limits]\nmax_sandbox = \"danger_full_access\"\n",
+        indoc::indoc! {r#"
+            [agy.limits]
+            max_sandbox = "danger_full_access"
+        "#},
         launcher,
     )?;
     let store = store.with_driver("/usr/bin/agentmux");
 
-    for sandbox in [
-        SandboxMode::ReadOnly,
-        SandboxMode::WorkspaceWrite,
-        SandboxMode::DangerFullAccess,
-    ] {
+    for &sandbox in SandboxMode::VARIANTS {
         store.start(&StartRequest {
             delegate: agy(sandbox)?,
             question: "q".to_owned(),
@@ -1709,7 +1704,7 @@ fn a_follow_up_override_becomes_the_recorded_choice() -> Result<()> {
     for index in [1, 2] {
         let args = machine.args(index)?;
         assert_that!(
-            has_pair(&args, "--config", "sandbox_mode=\"workspace-write\""),
+            has_pair(&args, "--config", r#"sandbox_mode="workspace-write""#),
             eq(true),
             "{index}"
         );
@@ -1762,7 +1757,7 @@ fn a_tightened_limit_refuses_the_next_turn() -> Result<()> {
         refused.to_string(),
         contains_substring(machine.config_path.display().to_string())
     );
-    assert_that!(machine.launcher.launches().len(), eq(1));
+    assert_that!(machine.launcher.launches(), len(eq(1)));
     assert_that!(machine.store.status(&started.run_id)?.turns, eq(1));
 
     // Asking for what the new limit allows continues the same consultation.
@@ -1776,7 +1771,7 @@ fn a_tightened_limit_refuses_the_next_turn() -> Result<()> {
         None,
     )?;
     assert_that!(
-        has_pair(&machine.args(1)?, "--config", "sandbox_mode=\"read-only\""),
+        has_pair(&machine.args(1)?, "--config", r#"sandbox_mode="read-only""#),
         eq(true)
     );
     Ok(())
@@ -1823,7 +1818,7 @@ fn an_unverified_codex_cannot_run_read_only_with_network_over_exec() -> Result<(
         assert_that!(
             refused.to_string(),
             contains_substring(
-                "Cannot launch codex exec with sandbox=\"read_only\" and network_access=true: \
+                "cannot launch codex exec with sandbox=\"read_only\" and network_access=true: \
                  this Codex installation lacks verified permission-profile support."
             )
         );
@@ -2070,7 +2065,7 @@ fn a_fresh_continuation_keeps_the_permissions_it_ran_with() -> Result<()> {
     let read_only = machine.args(0)?;
 
     machine.rewrite(&OWNER_FILE.replace(
-        "permission_mode = \"plan\"",
+        r#"permission_mode = "plan""#,
         indoc::indoc! {r#"
             permission_mode = "plan"
             tools = ["Read", "Edit"]"#},

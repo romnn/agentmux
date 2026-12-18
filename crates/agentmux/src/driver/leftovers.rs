@@ -320,7 +320,7 @@ mod tests {
             seen(40, DRIVER, "sleep"),
         ]);
         cohort.observe(&[seen(40, DRIVER, "sleep"), seen(50, 40, "worker")]);
-        assert_that!(cohort.is_empty(), eq(false));
+        assert_that!(cohort.members, not(is_empty()));
         assert_that!(cohort.identities(), elements_are![eq(&identity(40))]);
 
         // The last look after the last signal found the orphan still alive.
@@ -350,7 +350,8 @@ mod tests {
             name: "sh".to_owned(),
         };
         cohort.observe(&[reused]);
-        assert_that!(cohort.is_empty(), eq(true));
+        assert_that!(cohort.members, is_empty());
+        assert_that!(cohort.commands, is_empty());
     }
 
     /// A turn that left nothing, or only codex's own processes, has no report.
@@ -358,7 +359,8 @@ mod tests {
     fn nothing_left_is_no_report() {
         let mut cohort = Cohort::new(SERVER, &[seen(20, SERVER, "node")], &[]);
         cohort.observe(&[seen(SERVER, DRIVER, "codex"), seen(20, DRIVER, "node")]);
-        assert_that!(cohort.is_empty(), eq(true));
+        assert_that!(cohort.members, is_empty());
+        assert_that!(cohort.commands, is_empty());
         assert_that!(cohort.report(&[]), none());
     }
 
@@ -492,7 +494,7 @@ mod tests {
                 arguments(32, &["bash", "-c", "make watch"]),
             ],
         );
-        assert_that!(cohort.is_empty(), eq(false));
+        assert_that!(cohort.commands, not(is_empty()));
         assert_that!(
             cohort.identities(),
             elements_are![eq(&identity(20)), eq(&identity(21))]

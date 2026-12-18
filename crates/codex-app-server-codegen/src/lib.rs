@@ -59,7 +59,7 @@ pub enum Error {
     #[error("the schema bundle is unusable: {0}")]
     Bundle(String),
     /// `Cargo.lock` does not say which progeny commit generates.
-    #[error("Cargo.lock pins no git commit of progeny")]
+    #[error("no git commit of progeny is pinned in Cargo.lock")]
     MissingProgenyCommit,
     /// `oracle/Cargo.lock` does not say which codex release the protocol is pinned to.
     #[error("oracle/Cargo.lock pins no `rust-v…` tag of codex")]

@@ -1010,7 +1010,7 @@ mod tests {
         let args = follow_up_permissions(&["--ignore-user-config", "--inherit-settings"])?;
         assert_that!(
             args.options().map_err(|err| err.to_string()),
-            err(contains_substring("Conflicting settings"))
+            err(contains_substring("conflicting settings"))
         );
         Ok(())
     }

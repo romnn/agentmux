@@ -1465,6 +1465,8 @@ pub(super) fn can_create_files_in(store: &Path) -> bool {
             .create_new(true)
             .open(&probe)
             .map(|file| {
+                // Closed first, since Windows cannot remove a file that is still open.
+                // ast-grep-ignore: no-explicit-drop
                 drop(file);
                 std::fs::remove_file(&probe)
                     .inspect_err(|err| {

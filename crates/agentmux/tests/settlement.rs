@@ -379,7 +379,7 @@ fn a_settlement_that_does_not_hold_is_refused() -> Result<()> {
     );
 
     // Not a record at all
-    std::fs::write(&marker, "{\"version\":").or_fail()?;
+    std::fs::write(&marker, r#"{"version":"#).or_fail()?;
     assert_that!(
         harness.store.finalize_turn(&started.run_id, 1),
         err(matches_pattern!(RunError::CorruptRecord { .. }))
@@ -416,7 +416,7 @@ async fn a_deadline_ends_a_wait_and_says_what_is_pending() -> Result<()> {
             .collect::<Vec<_>>(),
         elements_are![eq(&running.run_id)]
     );
-    assert_that!(all.settled.len(), eq(1));
+    assert_that!(all.settled, len(eq(1)));
     assert_that!(tokio::time::Instant::now() >= deadline, eq(true));
 
     let any = harness.store.wait_for(&targets, WaitFor::Any, None).await?;
@@ -713,7 +713,7 @@ async fn damage_elsewhere_does_not_stop_a_wait() -> Result<()> {
     for (run_id, number) in [(&good.run_id, 2), (&bad.run_id, 1)] {
         std::fs::write(
             harness.turn_dir(run_id, number).join("settled.json"),
-            "{\"version\":",
+            r#"{"version":"#,
         )
         .or_fail()?;
     }
@@ -767,7 +767,7 @@ async fn a_held_lock_neither_blocks_a_wait_nor_its_deadline() -> Result<()> {
         .await?;
     assert_that!(held.timed_out, eq(true));
 
-    drop(holder);
+    holder.unlock().or_fail()?;
     let settled = harness.store.wait_for_settlement(&pinned).await?;
     assert_that!(settled.turn_number(), eq(1));
     Ok(())
@@ -958,8 +958,11 @@ async fn a_question_in_an_ended_turn_waits_for_its_settlement() -> Result<()> {
 /// while `status` keeps listing every question.
 #[gtest]
 fn a_steer_or_follow_up_after_a_question_leaves_it_replied() -> Result<()> {
-    let capture = format!(
-        "{STARTED}{}{}\n{}{}\n",
+    let capture = indoc::formatdoc!(
+        "
+            {STARTED}{}{}
+            {}{}
+        ",
         question_line("call_1", &["A?", "B?"]),
         r#"{"type":"agentmux.steer","text":"yes to both"}"#,
         question_line("call_2", &["C?"]),

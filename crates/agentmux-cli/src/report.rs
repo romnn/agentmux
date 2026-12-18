@@ -824,7 +824,7 @@ pub fn accounts(
             (true, true) => {
                 "; withheld when an account is named, and from every delegate on a subscription"
             }
-            (true, false) => "; withheld unless the account sets billing = \"api\"",
+            (true, false) => r#"; withheld unless the account sets billing = "api""#,
             (false, true) => "; withheld when an account is named",
             (false, false) => "",
         };
@@ -964,7 +964,7 @@ fn describe_account(account: &agentmux::config::Account, home: Option<&Path>) ->
     match (account.billing, account.api_only_field()) {
         (Some(agentmux::delegate::Billing::Api), _) => how.push("billing=api".to_owned()),
         (_, Some(field)) => how.push(format!(
-            "REFUSED at launch: sets {field} without billing = \"api\""
+            r#"REFUSED at launch: sets {field} without billing = "api""#
         )),
         (_, None) => {}
     }

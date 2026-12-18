@@ -418,6 +418,8 @@ pub(crate) fn stop_server(
         before_eof.iter().map(|process| process.identity),
     );
     known_descendants.retain(|process| process.pid != server_pid);
+    // Closing the server's input is what asks it to exit.
+    // ast-grep-ignore: no-explicit-drop
     drop(input);
     let deadline = Instant::now() + SERVER_EXIT_GRACE;
     while Instant::now() < deadline {
@@ -566,23 +568,25 @@ impl DescendantMonitor {
 /// alone; an orphan behind an exited server is left for the system, which waits for it once the
 /// driver, which leaves soon after its server, has gone.
 fn reap_exited_orphans(server_pid: u32) {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        use nix::sys::wait::{Id, WaitPidFlag, waitid, waitpid};
+    cfg_select! {
+        any(target_os = "linux", target_os = "android") => {
+            use nix::sys::wait::{Id, WaitPidFlag, waitid, waitpid};
 
-        let Ok(server_pid) = i32::try_from(server_pid).map(nix::unistd::Pid::from_raw) else {
-            return;
-        };
-        let exited = WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT;
-        while let Ok(status) = waitid(Id::All, exited)
-            && let Some(pid) = status.pid()
-            && pid != server_pid
-        {
-            let _ = waitpid(pid, Some(WaitPidFlag::WNOHANG));
+            let Ok(server_pid) = i32::try_from(server_pid).map(nix::unistd::Pid::from_raw) else {
+                return;
+            };
+            let exited = WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT;
+            while let Ok(status) = waitid(Id::All, exited)
+                && let Some(pid) = status.pid()
+                && pid != server_pid
+            {
+                let _ = waitpid(pid, Some(WaitPidFlag::WNOHANG));
+            }
+        }
+        _ => {
+            let _ = server_pid;
         }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let _ = server_pid;
 }
 
 /// On Windows, put the driver into a job object that kills everything still in it when the
@@ -823,14 +827,20 @@ mod tests {
     /// often, and a last line without a newline still arrives.
     #[gtest]
     fn a_secret_is_replaced_in_every_line_of_stderr() {
-        let stderr = "error: key sk-123 rejected\nretrying\nsk-123 and sk-123";
+        let stderr = indoc::indoc! {"
+            error: key sk-123 rejected
+            retrying
+            sk-123 and sk-123"};
         let mut copied = Vec::new();
 
         copy_redacted(stderr.as_bytes(), "sk-123", &mut copied);
 
         assert_that!(
             String::from_utf8_lossy(&copied),
-            eq("error: key [redacted] rejected\nretrying\n[redacted] and [redacted]")
+            eq(indoc::indoc! {"
+                error: key [redacted] rejected
+                retrying
+                [redacted] and [redacted]"})
         );
     }
 

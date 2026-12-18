@@ -262,7 +262,7 @@ fn a_running_consultation_is_not_continued_afresh() -> Result<()> {
             .continue_fresh(&old.run_id, None, PermissionOptions::default()),
         err(matches_pattern!(RunError::StillRunning { .. }))
     );
-    assert_that!(harness.launcher.launches().len(), eq(1));
+    assert_that!(harness.launcher.launches(), len(eq(1)));
     Ok(())
 }
 
@@ -280,7 +280,7 @@ async fn a_delegate_that_survived_its_cancellation_is_not_continued_beside() -> 
             .continue_fresh(&old.run_id, None, PermissionOptions::default()),
         err(matches_pattern!(RunError::StillRunning { .. }))
     );
-    assert_that!(harness.launcher.launches().len(), eq(1));
+    assert_that!(harness.launcher.launches(), len(eq(1)));
     Ok(())
 }
 

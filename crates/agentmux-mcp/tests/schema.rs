@@ -182,7 +182,7 @@ fn no_tool_offers_a_single_answer_field() {
         let name = tool.name.to_string();
         let schema = serde_json::to_string(&*tool.input_schema).unwrap_or_default();
         let description = tool.description.clone().unwrap_or_default().to_string();
-        for forbidden in ["final_message", "\"answer\"", "\"summary\""] {
+        for forbidden in ["final_message", r#""answer""#, r#""summary""#] {
             assert_that!(
                 schema.as_str(),
                 not(contains_substring(forbidden)),

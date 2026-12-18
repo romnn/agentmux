@@ -71,7 +71,7 @@ pub enum RunError {
     /// A delegate that may write its working directory was asked to run in one that holds
     /// agentmux's own policy or state, which it could then change.
     #[error(
-        "Cannot launch {vendor}: it may write {}, which overlaps {}, {what}, so it could change \
+        "cannot launch {vendor}: it may write {}, which overlaps {}, {what}, so it could change \
          it. Choose a working directory apart from it, or ask for a mode that only reads: \
          sandbox=\"read_only\", or permission_mode=\"plan\" for claude; a continuation that \
          is refused can be a new `start` that quotes what it needs of the earlier consultation.",
@@ -91,7 +91,7 @@ pub enum RunError {
     /// An agy delegate that may build was asked for where agy's terminal sandbox cannot start, so
     /// every command it ran would be refused.
     #[error(
-        "Cannot launch agy with sandbox=\"workspace_write\": its terminal sandbox cannot start \
+        "cannot launch agy with sandbox=\"workspace_write\": its terminal sandbox cannot start \
          here, so every command it ran would be refused. agy says: {reason}. Fix that, or ask for \
          sandbox=\"read_only\", or for \"danger_full_access\" where the machine file allows it."
     )]

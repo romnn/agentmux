@@ -22,10 +22,11 @@ use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{AccountChoice, Delegate, Effort, Isolation, ModelId, Permissions};
 use agentmux::launch::ProcessLauncher;
 use agentmux::run::{Retention, RunId, RunStore, StartRequest, TURN_END_NOTICE};
-use agentmux::transcript::Outcome;
+use agentmux::transcript::{Outcome, UnrecognisedEvents};
 use agentmux::vendor::codex::CodexPermissions;
 use codex_app_server_mock::scenario::{CONFIG_FILE, Config, HELPER, Scenario, ServerExitMode};
 use googletest::prelude::*;
+use strum::VariantArray as _;
 
 /// The directory holding the fake `codex`, `codex-app-server-mock`'s binary, built once per test
 /// process with the profile and target the tests run with.
@@ -389,19 +390,22 @@ async fn a_consultation_is_steered_followed_up_and_cancelled_over_the_app_server
     assert_that!(status.steerable, eq(false));
     assert_that!(until_resumable(&harness.store, &id).await?, eq(true));
     // Every message the fake sent decoded into the generated protocol types.
-    assert_that!(status.unrecognised.is_empty(), eq(true));
+    assert_that!(status.unrecognised, eq(&UnrecognisedEvents::default()));
 
     // The instruction is in the transcript as a user fragment, above the reply it produced.
     let steer_at = page
         .text
-        .find("### user (steer)\n\nOnly look at the auth module.")
+        .find(indoc::indoc! {"
+            ### user (steer)
+
+            Only look at the auth module."})
         .or_fail()?;
     let reply_at = page.text.find("STEERED: auth only").or_fail()?;
     assert_that!(steer_at < reply_at, eq(true));
     assert_that!(page.text, not(contains_substring("NEVER-DELIVERED")));
     assert_that!(
-        client_messages_for_method(&harness.client_messages_path, "turn/steer").len(),
-        eq(1)
+        client_messages_for_method(&harness.client_messages_path, "turn/steer"),
+        len(eq(1))
     );
     // The command the finished turn left running went with its server, and is not reported as
     // the turn's: the server ran it directly, as codex runs its command shells and MCP servers,
@@ -470,8 +474,8 @@ async fn a_consultation_is_steered_followed_up_and_cancelled_over_the_app_server
     let cancelled = harness.store.cancel(&id).await?;
     assert_that!(cancelled.outcome, eq(&Outcome::Cancelled));
     assert_that!(
-        client_messages_for_method(&harness.client_messages_path, "turn/interrupt").len(),
-        eq(1)
+        client_messages_for_method(&harness.client_messages_path, "turn/interrupt"),
+        len(eq(1))
     );
     let (_, page) = harness.store.view(&id, 0, 1_000_000)?;
     assert_that!(page.text, contains_substring("_Turn 2 cancelled."));
@@ -858,11 +862,7 @@ async fn wait_for_driver_exit(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_dies_mid_turn_leaves_nothing_running() -> Result<()> {
     let harness = cli_harness()?;
-    for exit_mode in [
-        ServerExitMode::Crash,
-        ServerExitMode::LeaveOutputOpen,
-        ServerExitMode::LeaveWarningWriter,
-    ] {
+    for &exit_mode in ServerExitMode::VARIANTS {
         let dir = harness.state_dir.join(format!("dying-{exit_mode:?}"));
         std::fs::create_dir_all(&dir).or_fail()?;
         let release = dir.join("release");
@@ -1004,7 +1004,7 @@ async fn agentmux_wait_returns_on_a_question_and_exits_12() -> Result<()> {
 
     // `status` lists it too, while the turn still runs.
     let status = harness.store.status(&id)?;
-    assert_that!(status.delegate_questions.len(), eq(1));
+    assert_that!(status.delegate_questions, len(eq(1)));
     assert_that!(status.steerable, eq(true));
 
     // Rearmed past it, the wait holds until its timeout: nothing else was asked.

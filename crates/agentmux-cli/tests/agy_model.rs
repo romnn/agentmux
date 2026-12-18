@@ -291,12 +291,25 @@ async fn consult(
     .or_fail()?;
     // Full access needs the owner's leave, which a machine file of the test's own gives.
     let defaults = launch
-        .map(|launch| format!("[agy.defaults]\nlaunch = \"{launch}\"\n\n"))
+        .map(|launch| {
+            indoc::formatdoc!(
+                r#"
+            [agy.defaults]
+            launch = "{launch}"
+
+        "#
+            )
+        })
         .unwrap_or_default();
     let machine = root.join("agentmux.toml");
     std::fs::write(
         &machine,
-        format!("{defaults}[agy.limits]\nmax_sandbox = \"danger_full_access\"\n"),
+        indoc::formatdoc!(
+            r#"
+            {defaults}[agy.limits]
+            max_sandbox = "danger_full_access"
+        "#
+        ),
     )
     .or_fail()?;
     let path = std::env::join_paths(std::iter::once(wrapper_dir(root, &gemini.address)?).chain(
@@ -610,7 +623,12 @@ fn harness(dir: &Path, launch: &str, gate: Gate) -> Result<(Agentmux, Endpoint<H
     let endpoint = conversing(gate)?;
     let agentmux = Agentmux::new(
         dir,
-        &format!("[agy.defaults]\nlaunch = \"{launch}\"\n"),
+        &indoc::formatdoc!(
+            r#"
+            [agy.defaults]
+            launch = "{launch}"
+        "#
+        ),
         &wrapper_dir(dir, &endpoint.address)?,
         [],
     )?;

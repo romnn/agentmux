@@ -99,6 +99,8 @@ async fn from_end_reads_the_newest_output_and_follows_on_from_the_end() -> Resul
     let id = agentmux::run::RunId::parse(&connected.run_id).or_fail()?;
     let (status, whole) = connected.store.view(&id, 0, usize::MAX).or_fail()?;
     // Long enough that its first 100 bytes and its last are different text.
+    // A page is measured in bytes, which no matcher of a String counts.
+    // ast-grep-ignore: prefer-len-matcher
     assert_that!(whole.text.len(), gt(200));
 
     let answer = tail(

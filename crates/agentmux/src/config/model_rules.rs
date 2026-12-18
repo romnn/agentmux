@@ -43,7 +43,7 @@ pub struct BlockedModel {
 /// of a block shows.
 impl std::fmt::Display for BlockedModel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "use model \"{}\" instead", self.recommended)?;
+        write!(f, r#"use model "{}" instead"#, self.recommended)?;
         match &self.reason {
             Some(reason) => write!(f, " ({reason})"),
             None => Ok(()),
@@ -88,7 +88,7 @@ impl<'de> Deserialize<'de> for BlockedModel {
 
             fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 formatter.write_str(
-                    "the model to use instead, or a table `{ use = \"<model>\", reason = \"<why>\" }`",
+                    r#"the model to use instead, or a table `{ use = "<model>", reason = "<why>" }`"#,
                 )
             }
 

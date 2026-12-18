@@ -112,7 +112,7 @@ fn the_vendor_that_was_not_denied_still_runs() -> Result<()> {
     let started = store.start(&request(codex()?, "review this"))?;
 
     assert_that!(started.turns, eq(1));
-    assert_that!(launcher.launches().len(), eq(1));
+    assert_that!(launcher.launches(), len(eq(1)));
     Ok(())
 }
 
@@ -147,7 +147,7 @@ fn a_follow_up_cannot_reach_a_denied_vendor() -> Result<()> {
             vendor: eq(&Vendor::Codex)
         }))
     );
-    assert_that!(launcher.launches().len(), eq(1));
+    assert_that!(launcher.launches(), len(eq(1)));
     // The consultation is untouched: still one turn, and still resumable from a store that would
     // run it.
     assert_that!(terminal.status(&started.run_id).or_fail()?.turns, eq(1));

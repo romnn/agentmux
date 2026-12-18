@@ -263,7 +263,7 @@ async fn an_account_with_a_key_but_no_opt_in_launches_nothing() -> Result<()> {
 
     assert_that!(
         refused.map(|_| ()),
-        err(displays_as(contains_substring("billing = \"api\"")))
+        err(displays_as(contains_substring(r#"billing = "api""#)))
     );
     assert_that!(test_environment.env_dump_path.exists(), eq(false));
     Ok(())
@@ -293,8 +293,7 @@ async fn no_layer_can_hand_a_subscription_delegate_a_key() -> Result<()> {
             .host_env
             .insert(name.to_owned(), value.to_owned());
     }
-    test_environment.configure(&format!(
-        indoc::indoc! {r#"
+    test_environment.configure(&indoc::formatdoc! {r#"
             [launch]
             env = {{ CODEX_API_KEY = "sk-launch-env", Anthropic_Base_Url = "https://launch.example", CODEX_REVOKE_TOKEN_URL_OVERRIDE = "https://revoke-launch.example" }}
             env_passthrough = ["MY_PROVIDER_API_KEY", "openai_api_key_file", "AWS_REGION", "CODEX_REFRESH_TOKEN_URL_OVERRIDE"]
@@ -302,9 +301,9 @@ async fn no_layer_can_hand_a_subscription_delegate_a_key() -> Result<()> {
             [accounts.claude.personal]
             config_dir = "{profile}"
             env = {{ ANTHROPIC_AUTH_TOKEN = "tok-account-env", CLAUDE_CODE_USE_BEDROCK = "1", AZURE_OPENAI_BASE_URL = "https://azure.example", CODEX_APP_SERVER_LOGIN_ISSUER = "https://issuer-account.example" }}
-        "#},
+        "#,
         profile = profile.display()
-    ))?;
+    })?;
 
     let ConsultationResult {
         status,
@@ -357,15 +356,14 @@ async fn a_follow_up_keeps_the_pricing_its_consultation_started_on() -> Result<(
         agentmux::testing::fixtures::CLAUDE_HAPPY,
         test_environment.root.path(),
     );
-    test_environment.configure(&format!(
-        indoc::indoc! {r#"
+    test_environment.configure(&indoc::formatdoc! {r#"
             [accounts.claude.work]
             config_dir = "{profile}"
             billing = "api"
             env = {{ ANTHROPIC_API_KEY = "sk-work-account" }}
-        "#},
+        "#,
         profile = profile.display()
-    ))?;
+    })?;
     // A checkout whose own file selects that account.
     let project = test_environment.root.path().join("project");
     std::fs::create_dir_all(project.join(".git")).or_fail()?;
@@ -401,7 +399,7 @@ async fn a_follow_up_keeps_the_pricing_its_consultation_started_on() -> Result<(
         .split(LAUNCH_SEPARATOR)
         .filter(|environment| !environment.trim().is_empty())
         .collect();
-    assert_that!(environments.len(), eq(2));
+    assert_that!(environments, len(eq(2)));
     let follow_up_env_dump = environments.get(1).or_fail()?;
     assert_that!(
         *follow_up_env_dump,

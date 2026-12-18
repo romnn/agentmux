@@ -34,6 +34,8 @@ pub(crate) fn create_once(path: &Path, contents: &[u8]) -> std::io::Result<bool>
                 // A partial file left in place would be the decision for good, so a write that
                 // fails takes back the file this call created.
                 file.write_all(contents).inspect_err(|_| {
+                    // Closed first, since Windows cannot remove a file that is still open.
+                    // ast-grep-ignore: no-explicit-drop
                     drop(file);
                     std::fs::remove_file(path)
                         .inspect_err(|err| {

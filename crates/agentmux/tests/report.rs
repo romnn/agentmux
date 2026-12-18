@@ -237,7 +237,12 @@ fn questions_handed_over_keep_their_whitespace() {
         turn: 2,
         question: AskedQuestion {
             number: 1,
-            title: "Which match should the parser use?\n    if a  b {\n        x\n    }".to_owned(),
+            title: indoc::indoc! {"
+                Which match should the parser use?
+                    if a  b {
+                        x
+                    }"}
+            .to_owned(),
             options: vec!["match `a b`".to_owned(), "match `a  b`".to_owned()],
             multiple: false,
             asked_at: Some(Utc::now()),

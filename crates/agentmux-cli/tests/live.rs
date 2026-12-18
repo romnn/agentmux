@@ -685,9 +685,14 @@ async fn a_live_agy_command_writes_only_where_its_mode_allows() -> Result<()> {
         let machine = root.join(format!("agentmux-{launch}.toml"));
         std::fs::write(
             &machine,
-            format!(
-                "[agy.defaults]\nlaunch = \"{launch}\"\n\n\
-                 [agy.limits]\nmax_sandbox = \"danger_full_access\"\n"
+            indoc::formatdoc!(
+                r#"
+                [agy.defaults]
+                launch = "{launch}"
+
+                [agy.limits]
+                max_sandbox = "danger_full_access"
+                "#
             ),
         )
         .or_fail()?;
@@ -789,7 +794,7 @@ async fn a_live_agy_command_writes_only_where_its_mode_allows() -> Result<()> {
             let events = std::fs::read_to_string(turn_dir.join("events.jsonl")).or_fail()?;
             assert_that!(
                 events.lines().any(|line| {
-                    (line.contains("\\nDONE\\r\\n") || line.contains("\\nDONE\\n"))
+                    (line.contains(r"\nDONE\r\n") || line.contains(r"\nDONE\n"))
                         && canaries
                             .iter()
                             .all(|canary| line.contains(&canary.display().to_string()))

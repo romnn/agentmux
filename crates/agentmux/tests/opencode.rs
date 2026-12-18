@@ -227,10 +227,18 @@ impl Server {
             let Some(stream) = self.stream.lock().ok().and_then(|mut stream| stream.take()) else {
                 return;
             };
-            let _ = write!(
+            let _ = indoc::writedoc!(
                 connection,
-                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n\
-                 : heartbeat\n\ndata: {}\n\n",
+                "
+                HTTP/1.1 200 OK\r
+                content-type: text/event-stream\r
+                connection: close\r
+                \r
+                : heartbeat
+
+                data: {}
+
+                ",
                 json!({"type": "server.connected", "data": {}})
             );
             for event in stream {
@@ -254,10 +262,15 @@ impl Server {
         } else {
             body.to_string()
         };
-        let _ = write!(
+        let _ = indoc::writedoc!(
             connection,
-            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
-             connection: close\r\n\r\n{body}",
+            "
+            HTTP/1.1 {status} X\r
+            content-type: application/json\r
+            content-length: {}\r
+            connection: close\r
+            \r
+            {body}",
             body.len()
         );
     }
@@ -853,8 +866,13 @@ fn a_follow_up_into_a_missing_session_fails() -> Result<()> {
 /// longer parses.
 #[gtest]
 fn a_follow_up_the_machine_file_refuses_is_not_offered() -> Result<()> {
-    let (store, _launcher, dir) =
-        store_configured("[launch]\nrequest_env = [\"REVIEW_MODE\"]\n", &[])?;
+    let (store, _launcher, dir) = store_configured(
+        indoc::indoc! {r#"
+            [launch]
+            request_env = ["REVIEW_MODE"]
+        "#},
+        &[],
+    )?;
     let run_id = start_opencode(
         &store,
         dir.path(),
@@ -867,7 +885,13 @@ fn a_follow_up_the_machine_file_refuses_is_not_offered() -> Result<()> {
     assert_that!(offered.resumable, eq(true));
     assert_that!(offered.follow_up_refused, none());
 
-    for config in ["[launch]\nrequest_env = []\n", "[launch\n"] {
+    for config in [
+        indoc::indoc! {"
+        [launch]
+        request_env = []
+    "},
+        "[launch\n",
+    ] {
         agentmux::testing::write_config_file(dir.path().join("agentmux.toml"), config).or_fail()?;
 
         let status = store.status(&run_id).or_fail()?;
@@ -1437,7 +1461,7 @@ fn an_opencode_question_takes_an_addressed_reply() -> Result<()> {
     });
     let driven = run(&plan, script)?;
     assert_that!(driven.outcome, eq(&DriverOutcome::TurnEnded));
-    assert_that!(driven.captured("form.created").len(), eq(1));
+    assert_that!(driven.captured("form.created"), len(eq(1)));
     let native = driven
         .requests
         .iter()

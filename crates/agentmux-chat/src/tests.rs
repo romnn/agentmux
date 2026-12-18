@@ -69,7 +69,7 @@ fn renders_a_saved_consultation_and_keeps_a_refused_steer_as_a_draft() -> Result
         let mut history = view::History::default();
         let snapshot = chat.snapshot.as_ref().or_fail()?;
         view::insert_history(&mut terminal, history.take(snapshot)).or_fail()?;
-        assert_that!(history.take(snapshot).is_empty(), eq(true));
+        assert_that!(history.take(snapshot), is_empty());
         terminal.draw(|frame| view::draw(frame, &chat)).or_fail()?;
 
         let rendered = terminal.backend().to_string();

@@ -731,8 +731,10 @@ impl AgentMux {
                     .answer_question(&id, reply)
                     .await
                     .map_err(|error| run_error(&error))?;
-                Ok(text(format!(
-                    "replied: the delegate accepted the question reply\n{}",
+                Ok(text(indoc::formatdoc!(
+                    "
+                        replied: the delegate accepted the question reply
+                        {}",
                     render::status(&status)
                 )))
             }
@@ -986,16 +988,20 @@ fn run_error(error: &agentmux::run::RunError) -> ErrorData {
         // A configuration file is read on every launch whatever the call names, so no argument
         // works around it; the message names the file and what to change in it.
         RunError::Config(inner) => ErrorData::invalid_params(
-            format!(
-                "{inner}\nThis is the machine's agentmux configuration, which its operator \
-                 fixes; retrying with other arguments meets the same error."
+            indoc::formatdoc!(
+                "
+                {inner}
+                This is the machine's agentmux configuration, which its operator fixes; retrying \
+                with other arguments meets the same error."
             ),
             None,
         ),
         RunError::Launch(inner) => ErrorData::internal_error(
-            format!(
-                "{inner}\nagentmux runs the vendor's own CLI, so that CLI must be installed and \
-                 logged in on this machine."
+            indoc::formatdoc!(
+                "
+                {inner}
+                agentmux runs the vendor's own CLI, so that CLI must be installed and logged in on \
+                this machine."
             ),
             None,
         ),
@@ -1243,98 +1249,99 @@ fn roster(config: &agentmux::config::Config) -> String {
 /// The part of the instructions that is the same on every machine.
 ///
 /// [`instructions`] appends the accounts this one has.
-const INSTRUCTIONS: &str = r#"agentmux runs a question past ANOTHER vendor's coding agent — `codex`, `agy`, `pi` or `opencode` when
-you are Claude Code, `claude`, `agy`, `pi` or `opencode` when you are Codex — and keeps the whole transcript. Your own harness already spawns
-same-vendor subagents natively and more cheaply; agentmux exists to cross the vendor line, which is
-where a disagreement is worth paying for.
+const INSTRUCTIONS: &str = indoc::indoc! {r#"
+    agentmux runs a question past ANOTHER vendor's coding agent — `codex`, `agy`, `pi` or `opencode` when
+    you are Claude Code, `claude`, `agy`, `pi` or `opencode` when you are Codex — and keeps the whole transcript. Your own harness already spawns
+    same-vendor subagents natively and more cheaply; agentmux exists to cross the vendor line, which is
+    where a disagreement is worth paying for.
 
-A consultation is slow and durable. `start` returns a run id immediately and the delegate runs
-detached, surviving a restart of this server; a review at high effort takes five to forty minutes.
-Collect it by waiting for its turn to settle rather than by polling. Settled means final: the
-delegate has exited, or a cancellation froze the turn although the delegate would not stop, and
-the transcript through that turn is published and will never change. Two
-waits return exactly then, never earlier unless asked to return on a delegate's question (below),
-and have no time limit of their own:
+    A consultation is slow and durable. `start` returns a run id immediately and the delegate runs
+    detached, surviving a restart of this server; a review at high effort takes five to forty minutes.
+    Collect it by waiting for its turn to settle rather than by polling. Settled means final: the
+    delegate has exited, or a cancellation froze the turn although the delegate would not stop, and
+    the transcript through that turn is published and will never change. Two
+    waits return exactly then, never earlier unless asked to return on a delegate's question (below),
+    and have no time limit of their own:
 
-- The `wait` tool blocks the call until the turn settles, and sends a progress notification every
-  30 seconds to a caller that asked for progress. Under Claude Code a `wait` the host moved to the
-  background reports its completion when the turn has truly finished.
-- The `agentmux wait <run_id> --turn <n>` command does the same from a shell, then prints the turn
-  and exits 0 if it completed, 10 if it failed, 11 if it was cancelled and 13 if it completed but
-  left work running. Under Claude Code, run
-  it with `run_in_background`, and its exit is the completion notice. Under Codex, which ends a
-  tool call after its `tool_timeout_sec` however much progress the call reports, run it as a shell
-  command and wait for that command to finish. Run it with the `AGENTMUX_STATE_DIR` this server
-  was given, if it was given one.
+    - The `wait` tool blocks the call until the turn settles, and sends a progress notification every
+      30 seconds to a caller that asked for progress. Under Claude Code a `wait` the host moved to the
+      background reports its completion when the turn has truly finished.
+    - The `agentmux wait <run_id> --turn <n>` command does the same from a shell, then prints the turn
+      and exits 0 if it completed, 10 if it failed, 11 if it was cancelled and 13 if it completed but
+      left work running. Under Claude Code, run
+      it with `run_in_background`, and its exit is the completion notice. Under Codex, which ends a
+      tool call after its `tool_timeout_sec` however much progress the call reports, run it as a shell
+      command and wait for that command to finish. Run it with the `AGENTMUX_STATE_DIR` this server
+      was given, if it was given one.
 
-A bounded wait that comes back "still running" — `result` with `wait_seconds`, or `ask` — has
-observed the consultation, not seen it finish. It has lost nothing; wait for the turn instead of
-calling again. Use `status` for a cheap look that carries no transcript text, `tail` when you want
-to see what the delegate is actually doing — with `from_end` for its latest output — `result` to
-page the transcript, and `cancel` to stop one while keeping what it collected. `ask` is `start`
-plus a 45-second wait, for a question you expect answered quickly; a review is not that. `list` recovers an id you did not keep,
-and with `label` and `state` finds the consultations you gave a `label` on `start` or `follow_up`;
-`since` keeps only those started at or after an instant.
-`follow_up` continues the delegate's own session, so ask only the new thing. When that session
-itself cannot go on — a content filter refusing turn after turn however you rephrase —
-`continue_fresh` starts a new consultation that reads the old transcript and working tree. `steer` adds an
-instruction to a turn that is still running, which the delegate sees before its next model call;
-only a turn `status` reports as `steerable: yes` takes one: a running `claude` turn until it has
-reported its result, a running `codex` turn whose consultation inherits its account's
-settings, because only those are launched over Codex's app-server, a running `agy` turn
-over Antigravity ACP, which a `workspace_write` one is not, and a running `pi` or `opencode` turn until it ends. Their steer is confirmed when the delegate takes it between model
-calls, which on a slow model can take longer than `steer` waits: an unconfirmed steer may still be
-taken, so read the transcript before resending it. Agentmux refuses to dispatch a steer
-once it sees the turn end. Antigravity can take an in-flight message as its next native prompt.
-Agentmux keeps that reply within the current consultation turn.
-Pass the numbered `turn` when `status` reports strict steering and the instruction must stay
-within that turn. Use `queue_follow_up` to schedule a separate turn. The queue is visible in
-`status`; use `withdraw_follow_up` to remove a pending question or `resume_follow_up_queue`
-to continue after a hold.
+    A bounded wait that comes back "still running" — `result` with `wait_seconds`, or `ask` — has
+    observed the consultation, not seen it finish. It has lost nothing; wait for the turn instead of
+    calling again. Use `status` for a cheap look that carries no transcript text, `tail` when you want
+    to see what the delegate is actually doing — with `from_end` for its latest output — `result` to
+    page the transcript, and `cancel` to stop one while keeping what it collected. `ask` is `start`
+    plus a 45-second wait, for a question you expect answered quickly; a review is not that. `list` recovers an id you did not keep,
+    and with `label` and `state` finds the consultations you gave a `label` on `start` or `follow_up`;
+    `since` keeps only those started at or after an instant.
+    `follow_up` continues the delegate's own session, so ask only the new thing. When that session
+    itself cannot go on — a content filter refusing turn after turn however you rephrase —
+    `continue_fresh` starts a new consultation that reads the old transcript and working tree. `steer` adds an
+    instruction to a turn that is still running, which the delegate sees before its next model call;
+    only a turn `status` reports as `steerable: yes` takes one: a running `claude` turn until it has
+    reported its result, a running `codex` turn whose consultation inherits its account's
+    settings, because only those are launched over Codex's app-server, a running `agy` turn
+    over Antigravity ACP, which a `workspace_write` one is not, and a running `pi` or `opencode` turn until it ends. Their steer is confirmed when the delegate takes it between model
+    calls, which on a slow model can take longer than `steer` waits: an unconfirmed steer may still be
+    taken, so read the transcript before resending it. Agentmux refuses to dispatch a steer
+    once it sees the turn end. Antigravity can take an in-flight message as its next native prompt.
+    Agentmux keeps that reply within the current consultation turn.
+    Pass the numbered `turn` when `status` reports strict steering and the instruction must stay
+    within that turn. Use `queue_follow_up` to schedule a separate turn. The queue is visible in
+    `status`; use `withdraw_follow_up` to remove a pending question or `resume_follow_up_queue`
+    to continue after a hold.
 
-Delegate questions appear as `### assistant (question)` in the transcript and in `status`.
-Use `or_delegate_question: true` with `wait` to hear a question while the turn is running. Rearm
-the wait with `delegate_questions_seen` set to the last question number it returned.
-Claude and opencode questions with a `reply_to` target take an addressed `steer` reply
-with one answer per prompt. Omit the answers to decline. A request still waiting after two minutes
-is declined. Codex app-server questions take a regular `steer` or `follow_up`. Pi dialogs are
-reported and declined. AGY questions take a `follow_up`. Headless AGY reports them at settlement.
+    Delegate questions appear as `### assistant (question)` in the transcript and in `status`.
+    Use `or_delegate_question: true` with `wait` to hear a question while the turn is running. Rearm
+    the wait with `delegate_questions_seen` set to the last question number it returned.
+    Claude and opencode questions with a `reply_to` target take an addressed `steer` reply
+    with one answer per prompt. Omit the answers to decline. A request still waiting after two minutes
+    is declined. Codex app-server questions take a regular `steer` or `follow_up`. Pi dialogs are
+    reported and declined. AGY questions take a `follow_up`. Headless AGY reports them at settlement.
 
-A turn that fails because the vendor's model is overloaded is resumed by agentmux itself: after a
-short wait it sends "continue" in the same session as the next turn, waiting longer each time the
-model is still overloaded, and gives up after a dozen tries. A turn that fails rate limited is
-resumed the same way a minute after its usage window reopens, when Claude or agy said when that
-is, which can be hours away; a Codex one is not. The failed turn says when, and which turn to wait for next; `cancel`
-stops it.
+    A turn that fails because the vendor's model is overloaded is resumed by agentmux itself: after a
+    short wait it sends "continue" in the same session as the next turn, waiting longer each time the
+    model is still overloaded, and gives up after a dozen tries. A turn that fails rate limited is
+    resumed the same way a minute after its usage window reopens, when Claude or agy said when that
+    is, which can be hours away; a Codex one is not. The failed turn says when, and which turn to wait for next; `cancel`
+    stops it.
 
-The transcript is the deliverable and the last message is not the answer. No tool returns "the
-answer", deliberately: a delegate's report is routinely followed by wrap-up, a warning, or a turn
-that a hook reopened after it had finished, and the findings are above all of that. Read `result`
-from the top, or open the file at `transcript:` with your own file tools — the inline text is
-bounded by your host's result limit, the file never is.
+    The transcript is the deliverable and the last message is not the answer. No tool returns "the
+    answer", deliberately: a delegate's report is routinely followed by wrap-up, a warning, or a turn
+    that a hook reopened after it had finished, and the findings are above all of that. Read `result`
+    from the top, or open the file at `transcript:` with your own file tools — the inline text is
+    bounded by your host's result limit, the file never is.
 
-Choose a delegate by naming `delegate` (`claude`, `codex`, `agy`, Google's Antigravity CLI, `pi`,
-whose model is `provider/id` from pi's own configuration, or `opencode`, whose model is
-`provider/id` of what it finds without configuration, such as a local Ollama, or of a provider the
-machine's agentmux.toml defines), a `model` and an
-`effort`. For the
-model, prefer a family alias this machine defines — they are listed below when it defines any, and
-`quota` lists them too — and otherwise name the vendor's own identifier; `opus` and `sol` show an
-alias's shape, not a list of them. agentmux keeps no built-in model roster; this machine's rewrites
-and blocks apply before launch, and the model and effort that run are forwarded verbatim. When the
-CLI refuses one, its own refusal comes back, usually naming what it accepts: look a current
-identifier up there rather than copying one from an example, which goes stale with the next release.
-A result whose model was rewritten names both. Pin the model every time — inheriting a default is
-how an expensive question reaches a cheap model. Pin the effort too for anything that matters: left
-out, the machine's configured default for that model is used, or the CLI's own when it has none, and
-the result says which effort ran.
+    Choose a delegate by naming `delegate` (`claude`, `codex`, `agy`, Google's Antigravity CLI, `pi`,
+    whose model is `provider/id` from pi's own configuration, or `opencode`, whose model is
+    `provider/id` of what it finds without configuration, such as a local Ollama, or of a provider the
+    machine's agentmux.toml defines), a `model` and an
+    `effort`. For the
+    model, prefer a family alias this machine defines — they are listed below when it defines any, and
+    `quota` lists them too — and otherwise name the vendor's own identifier; `opus` and `sol` show an
+    alias's shape, not a list of them. agentmux keeps no built-in model roster; this machine's rewrites
+    and blocks apply before launch, and the model and effort that run are forwarded verbatim. When the
+    CLI refuses one, its own refusal comes back, usually naming what it accepts: look a current
+    identifier up there rather than copying one from an example, which goes stale with the next release.
+    A result whose model was rewritten names both. Pin the model every time — inheriting a default is
+    how an expensive question reaches a cheap model. Pin the effort too for anything that matters: left
+    out, the machine's configured default for that model is used, or the CLI's own when it has none, and
+    the result says which effort ran.
 
-Write the question for a stranger. The delegate shares no conversation with you. Name the paths
-it should read and the shape of the answer you want. It reads your project
-from `cwd`, is offered no editing tools unless its permissions say otherwise, and never inherits
-your session's identity. Unless this machine's agentmux.toml or your request says otherwise, it
-does load this machine's own CLI settings, hooks and MCP servers; `quota` reports what this machine
-sets."#;
+    Write the question for a stranger. The delegate shares no conversation with you. Name the paths
+    it should read and the shape of the answer you want. It reads your project
+    from `cwd`, is offered no editing tools unless its permissions say otherwise, and never inherits
+    your session's identity. Unless this machine's agentmux.toml or your request says otherwise, it
+    does load this machine's own CLI settings, hooks and MCP servers; `quota` reports what this machine
+    sets."#};
 
 // The generated `list_tools`/`get_tool` are async by the trait's shape and await nothing, which
 // the macro cannot change.
@@ -1565,7 +1572,7 @@ mod tests {
         assert_that!(instructions, not(contains_substring("claude-opus-5-5[1m]")));
         assert_that!(
             instructions,
-            contains_substring("codex `gpt-5.6-sol`: use model \"sol\" instead")
+            contains_substring(r#"codex `gpt-5.6-sol`: use model "sol" instead"#)
         );
 
         let quota = configured.quota_text(None)?;
@@ -1597,7 +1604,7 @@ mod tests {
         assert_that!(
             both,
             contains_substring(
-                "codex `gpt-6-sol`: use model \"sol\" instead (gpt-6.1-sol is much cheaper)"
+                r#"codex `gpt-6-sol`: use model "sol" instead (gpt-6.1-sol is much cheaper)"#
             )
         );
 
@@ -1675,7 +1682,7 @@ mod tests {
             // The store's own tests own the wording; this proves it reaches the caller.
             assert_that!(
                 refusal.message.as_ref(),
-                contains_substring("use model \"sol\"")
+                contains_substring(r#"use model "sol""#)
             );
         }
         assert_that!(configured.launcher.launches(), is_empty());
@@ -1739,7 +1746,7 @@ mod tests {
         .err()
         .or_fail()?;
         assert_that!(refusal.code, eq(ErrorCode::INVALID_PARAMS));
-        assert_that!(launcher.launches().len(), eq(2));
+        assert_that!(launcher.launches(), len(eq(2)));
 
         let list = |arguments: serde_json::Value| -> Result<String> {
             let params = serde_json::from_value(arguments).or_fail()?;

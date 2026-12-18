@@ -102,7 +102,7 @@ fn a_machine_without_configuration_still_reports_its_default_account() {
 
     let reported = probe_vendor(Vendor::Claude, &Config::default(), &host_env(), &probe);
 
-    assert_that!(reported.len(), eq(1));
+    assert_that!(reported, len(eq(1)));
     assert_that!(reported[0].account.is_none(), eq(true));
 }
 
@@ -499,7 +499,7 @@ fn the_cli_login_is_probed_when_no_configured_account_is_the_default() -> Result
 
     // Two entries arrive: the named account, and the unnamed login an omitted `account` would
     // resolve to.
-    assert_that!(reported.len(), eq(2));
+    assert_that!(reported, len(eq(2)));
     assert_that!(
         reported
             .iter()
@@ -530,7 +530,7 @@ fn a_configured_default_leaves_the_cli_login_out() -> Result<()> {
 
     let reported = probe_vendor(Vendor::Claude, &config, &host_env(), &probe);
 
-    assert_that!(reported.len(), eq(1));
+    assert_that!(reported, len(eq(1)));
     assert_that!(
         reported[0].account.as_ref().map(ToString::to_string),
         some(eq("work"))
@@ -785,13 +785,13 @@ fn probe_agy_with_fake_cli(
     std::fs::write(
         &program,
         indoc::formatdoc!(
-            "
+            r#"
                 #!/bin/sh
-                printf '%s' \"$HOME\" > '{}'
+                printf '%s' "$HOME" > '{}'
                 cat '{}'
                 cat '{}' >&2
                 exit {status}
-            ",
+            "#,
             home.display(),
             printed.display(),
             complained.display()

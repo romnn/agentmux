@@ -27,22 +27,24 @@ const SESSION: &str = "2f1c6e0a-7d4b-4e1a-9c3f-5b8a0d2e6f71";
 /// holds no quote.
 /// Written with `printf`, because `echo` in some shells turns the text's escaped newlines into
 /// line breaks.
-const ECHO: &str = r#"echo_input() {
-  id=$(printf '%s\n' "$1" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p')
-  text=$(printf '%s\n' "$1" | sed -n 's/.*"text":"\([^"]*\)".*/\1/p')
-  printf '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"%s"}]},"parent_tool_use_id":null,"uuid":"%s","isReplay":true}\n' "$text" "$id"
-}"#;
+const ECHO: &str = indoc::indoc! {r#"
+    echo_input() {
+      id=$(printf '%s\n' "$1" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p')
+      text=$(printf '%s\n' "$1" | sed -n 's/.*"text":"\([^"]*\)".*/\1/p')
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"%s"}]},"parent_tool_use_id":null,"uuid":"%s","isReplay":true}\n' "$text" "$id"
+    }"#};
 
 /// A watchdog the shell script starts first, which kills it after a minute, so a fake whose test
 /// failed before ending it, or whose input is never closed, leaves on its own.
 /// It looks each second whether the script is still there, and leaves with it.
 /// It kills the script's process group, which the launcher made for the script and which the
 /// watchdog belongs to, so the signal never reaches a process that took a reused pid.
-const WATCHDOG: &str = r#"(
-  i=0
-  while [ "$i" -lt 60 ] && kill -0 $$ 2>/dev/null; do sleep 1; i=$((i + 1)); done
-  [ "$i" -lt 60 ] || kill -KILL 0
-) &"#;
+const WATCHDOG: &str = indoc::indoc! {r#"
+    (
+      i=0
+      while [ "$i" -lt 60 ] && kill -0 $$ 2>/dev/null; do sleep 1; i=$((i + 1)); done
+      [ "$i" -lt 60 ] || kill -KILL 0
+    ) &"#};
 
 /// A machine of its own: a `bin` for the fake `claude`, a home, a project and a store.
 struct Machine {
@@ -221,7 +223,10 @@ async fn a_claude_turn_is_steered_through_its_supervisor() -> Result<()> {
     let first = page.text.find("Looking at it.").or_fail()?;
     let steer = page
         .text
-        .find("### user (steer)\n\nNarrow it to auth.")
+        .find(indoc::indoc! {"
+            ### user (steer)
+
+            Narrow it to auth."})
         .or_fail()?;
     let second = page.text.find("Only auth, then.").or_fail()?;
     assert_that!(first < steer && steer < second, eq(true));

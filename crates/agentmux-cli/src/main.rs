@@ -116,12 +116,16 @@ async fn main() -> Result<()> {
 }
 
 fn init_logging(command: &Command) {
-    #[cfg(not(feature = "chat"))]
-    let _ = command;
-    // The terminal UI owns both output streams while it is open.
-    #[cfg(feature = "chat")]
-    if matches!(command, Command::Chat(_)) {
-        return;
+    cfg_select! {
+        // The terminal UI owns both output streams while it is open.
+        feature = "chat" => {
+            if matches!(command, Command::Chat(_)) {
+                return;
+            }
+        }
+        _ => {
+            let _ = command;
+        }
     }
     // stdout is the JSON-RPC channel under `agentmux mcp`; anything else on it corrupts the
     // protocol.

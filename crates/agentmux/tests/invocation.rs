@@ -343,8 +343,8 @@ fn every_delegate_captures_its_whole_stream() -> Result<()> {
         );
         let effort = delegate.effort.as_ref().or_fail()?;
         assert_that!(
-            args.iter().any(|arg| arg.contains(effort.as_str())),
-            eq(true),
+            *args,
+            contains(contains_substring(effort.as_str())),
             "{label} did not pin its reasoning effort"
         );
     }
@@ -719,7 +719,9 @@ fn an_argv_unsafe_model_identifier_is_rejected() {
         "",
         "--dangerously-skip-permissions",
         "a b",
-        "a\nb",
+        indoc::indoc! {"
+            a
+            b"},
         "a\0b",
         "a;rm -rf /",
     ] {
@@ -1795,7 +1797,7 @@ fn only_an_inheriting_codex_delegate_runs_over_the_app_server() -> Result<()> {
         elements_are![
             eq("app-server"),
             eq("--config"),
-            eq("model_reasoning_effort=\"high\"")
+            eq(r#"model_reasoning_effort="high""#)
         ]
     );
     assert_that!(settings.model.as_str(), eq("gpt-6-astra"));
@@ -1996,21 +1998,22 @@ fn pinned_agy_settings(user_deny: &[String], user_ask: &[String]) -> serde_json:
 }
 
 /// A user's agy settings that would let a delegate do much more than read.
-const PERMISSIVE_AGY_SETTINGS: &str = r#"{
-    "agentMode": "accept-edits",
-    "toolPermission": "always-proceed",
-    "useG1Credits": true,
-    "permissions": {
-        "allow": ["command(echo)", "write_file(*)"],
-        "deny": [
-            "read_file(/work/project/barred.txt)",
-            "write_file(secrets/)",
-            "write_file(../project/keys/)",
-            "write_file(../outside/)"
-        ],
-        "ask": ["read_url(*)", "write_file(./target/)", "read_file(file:///etc/hosts)"]
-    }
-}"#;
+const PERMISSIVE_AGY_SETTINGS: &str = indoc::indoc! {r#"
+    {
+        "agentMode": "accept-edits",
+        "toolPermission": "always-proceed",
+        "useG1Credits": true,
+        "permissions": {
+            "allow": ["command(echo)", "write_file(*)"],
+            "deny": [
+                "read_file(/work/project/barred.txt)",
+                "write_file(secrets/)",
+                "write_file(../project/keys/)",
+                "write_file(../outside/)"
+            ],
+            "ask": ["read_url(*)", "write_file(./target/)", "read_file(file:///etc/hosts)"]
+        }
+    }"#};
 
 /// An agy delegate that loads the user's configuration keeps their deny and ask rules beside
 /// agentmux's, and not their allow rules, their permissive mode or their AI credits.
@@ -2511,7 +2514,10 @@ fn a_pi_consultation_loads_extensions_as_the_machine_allows() -> Result<()> {
             not(contains(eq("--no-mcp")))
         ]
     );
-    let forbidden = "[pi.limits]\nallow_extensions = false\n";
+    let forbidden = indoc::indoc! {"
+        [pi.limits]
+        allow_extensions = false
+    "};
     expect_that!(launched(forbidden, None)?, contains(eq("--no-extensions")));
     expect_that!(
         launched(forbidden, Some(true)),

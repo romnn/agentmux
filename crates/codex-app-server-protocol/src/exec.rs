@@ -204,8 +204,11 @@ pub enum ThreadItemDetails {
     #[serde(deserialize_with = "deserialize_or_default")]
     FileChange(FileChangeItem),
     /// A call to an MCP tool.
+    ///
+    /// Boxed, because its JSON arguments and result make it several times the size of any other
+    /// item.
     #[serde(deserialize_with = "deserialize_or_default")]
-    McpToolCall(McpToolCallItem),
+    McpToolCall(Box<McpToolCallItem>),
     /// A call to a sub-agent tool.
     #[serde(deserialize_with = "deserialize_or_default")]
     CollabToolCall(CollabToolCallItem),

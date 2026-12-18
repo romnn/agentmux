@@ -1,6 +1,6 @@
 [package]
 name = "agentmux-mcp"
-license-file.workspace = true
+license.workspace = true
 readme.workspace = true
 documentation = "https://docs.rs/agentmux-mcp"
 publish = false
@@ -17,7 +17,7 @@ keywords = ["agent", "llm", "mcp", "review"]
 workspace = true
 
 [dependencies]
-agentmux = { path = "../agentmux" }
+agentmux.workspace = true
 
 rmcp.workspace = true
 schemars.workspace = true

@@ -431,7 +431,12 @@ mod tests {
     #[gtest]
     fn a_name_is_escaped_and_bounded() {
         assert_that!(bounded_name("python3"), eq("python3"));
-        assert_that!(bounded_name("a\nb`c"), eq("a\\nb\\u{60}c"));
+        assert_that!(
+            bounded_name(indoc::indoc! {"
+            a
+            b`c"}),
+            eq(r"a\nb\u{60}c")
+        );
         let long = "x".repeat(200);
         let bounded = bounded_name(&long);
         assert_that!(bounded.chars().count(), eq(MAX_NAME_CHARS));
@@ -463,17 +468,22 @@ mod tests {
         record.version = super::VERSION;
         record.processes = (0..70)
             .map(|pid| LeftProcess {
-                name: format!("a\n{}", "y".repeat(100)),
+                name: indoc::formatdoc!(
+                    "
+                    a
+                    {}",
+                    "y".repeat(100)
+                ),
                 ..process(pid, ProcessFate::StillRunning)
             })
             .collect();
         std::fs::write(&path, serde_json::to_string(&record).or_fail()?).or_fail()?;
         let read = LeftRunning::read(&path).or_fail()?.or_fail()?;
-        assert_that!(read.processes.len(), eq(MAX_PROCESSES));
+        assert_that!(read.processes, len(eq(MAX_PROCESSES)));
         assert_that!(read.omitted.still_running, eq(20));
         assert_that!(
             read.processes,
-            each(field!(LeftProcess.name, starts_with("a\\n")))
+            each(field!(LeftProcess.name, starts_with(r"a\n")))
         );
         assert_that!(read.still_running(), eq(70));
         Ok(())
