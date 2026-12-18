@@ -1,7 +1,7 @@
 [package]
 name = "codex-app-server-mock"
 description = "A scriptable stand-in for codex app-server, in-process or as a process, for testing a client of its protocol"
-license-file.workspace = true
+license.workspace = true
 readme.workspace = true
 publish = false
 
@@ -20,7 +20,7 @@ name = "codex"
 path = "src/main.rs"
 
 [dependencies]
-codex-app-server-protocol = { path = "../codex-app-server-protocol" }
+codex-app-server-protocol.workspace = true
 jsonschema.workspace = true
 serde.workspace = true
 serde_json.workspace = true

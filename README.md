@@ -1,7 +1,20 @@
-## agentmux
+<h1 align="center">agentmux</h1>
 
-[![build](https://github.com/romnn/agentmux/actions/workflows/build.yaml/badge.svg)](https://github.com/romnn/agentmux/actions/workflows/build.yaml)
-[![test](https://github.com/romnn/agentmux/actions/workflows/test.yaml/badge.svg)](https://github.com/romnn/agentmux/actions/workflows/test.yaml)
+<p align="center">
+    <a href="https://github.com/romnn/agentmux/actions/workflows/build.yaml"
+        ><img
+            alt="build status"
+            src="https://img.shields.io/github/actions/workflow/status/romnn/agentmux/build.yaml?branch=main&label=build"
+    /></a>
+    <a href="https://github.com/romnn/agentmux/actions/workflows/test.yaml"
+        ><img
+            alt="test status"
+            src="https://img.shields.io/github/actions/workflow/status/romnn/agentmux/test.yaml?branch=main&label=test"
+    /></a>
+    <a href="https://deps.rs/repo/github/romnn/agentmux"
+        ><img alt="dependency status" src="https://deps.rs/repo/github/romnn/agentmux/status.svg"
+    /></a>
+</p>
 
 `agentmux` delegates a question to another vendor's coding agent and captures the whole transcript.
 
@@ -31,14 +44,14 @@ wrong, the delegate CLI's own error â€” which names the values it does accept â€
 
 ### Installation
 
+Pick one:
+
 ```bash
+# With Homebrew
 brew install --cask romnn/tap/agentmux
-```
 
-Or from source:
-
-```bash
-cargo install --git https://github.com/romnn/agentmux agentmux-cli
+# From source, which compiles it and takes a few minutes
+cargo install --locked --git https://github.com/romnn/agentmux agentmux-cli
 ```
 
 There is no crates.io release: the name is taken by an unrelated crate.

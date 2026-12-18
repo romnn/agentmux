@@ -55,12 +55,14 @@ Each crate is under `crates/`; the `agentmux` library's modules are `accounting`
 | `task test`               | nextest across the workspace                                        |
 | `task test:fc`            | nextest across every feature combination                            |
 | `task test:doc`           | doctests (nextest cannot run them)                                  |
-| `task lint`               | clippy, workspace, all features                                     |
-| `task lint:fc`            | clippy across every feature combination × target — what CI gates on |
-| `task lint:fix`           | clippy with `--fix`                                                 |
+| `task lint`               | clippy, workspace, all features, then `lint:ast`                    |
+| `task lint:fc`            | clippy across every feature combination × target, then `lint:ast`   |
+| `task lint:fix`           | clippy with `--fix`, then `lint:ast`                                |
+| `task lint:ast`           | ast-grep with the rule packs in `.ast-grep/shared`                  |
 | `task format`             | `cargo fmt --all`                                                   |
 | `task spellcheck`         | typos                                                               |
 | `task audit`              | advisories against the dependency tree                              |
+| `task cooldown:check`     | fail on a dependency younger than the 14-day cooldown               |
 | `task unused`             | unused dependencies (nightly)                                       |
 | `task lint:actions`       | actionlint over `.github/workflows`                                 |
 | `task codegen:app-server` | regenerate the protocol crate; its other tasks are in the skill     |

@@ -1,7 +1,7 @@
 [package]
 name = "codex-app-server-codegen"
 description = "Generates the codex-app-server-protocol crate from the JSON Schema the codex CLI publishes"
-license-file.workspace = true
+license.workspace = true
 publish = false
 
 version.workspace = true

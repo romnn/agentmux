@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
 	"crates/agentmux",
 	"crates/agentmux-mcp",
@@ -23,7 +23,7 @@ version = "0.8.0"
 edition = "2024"
 authors = ["romnn <contact@romnn.com>"]
 description = "agentmux delegates a question to another vendor's coding agent and captures the whole transcript"
-license-file = "LICENSE"
+license = "MIT"
 readme = "README.md"
 repository = "https://github.com/romnn/agentmux"
 
@@ -80,6 +80,12 @@ codegen-units = 1
 strip = "symbols"
 
 [workspace.dependencies]
+agentmux = { path = "crates/agentmux" }
+agentmux-chat = { path = "crates/agentmux-chat" }
+agentmux-mcp = { path = "crates/agentmux-mcp" }
+codex-app-server-mock = { path = "crates/codex-app-server-mock" }
+codex-app-server-protocol = { path = "crates/codex-app-server-protocol" }
+
 color-eyre = "0"
 thiserror = "2"
 # Every multi-line string literal in this workspace is an `indoc!`, including the

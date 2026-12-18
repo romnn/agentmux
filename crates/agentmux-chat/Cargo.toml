@@ -1,6 +1,6 @@
 [package]
 name = "agentmux-chat"
-license-file.workspace = true
+license.workspace = true
 readme.workspace = true
 publish = false
 
@@ -14,7 +14,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-agentmux = { path = "../agentmux" }
+agentmux.workspace = true
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache", "unstable-rendered-line-info"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt"] }

@@ -1,6 +1,6 @@
 [package]
 name = "agentmux-cli"
-license-file.workspace = true
+license.workspace = true
 readme.workspace = true
 publish = false
 
@@ -21,9 +21,9 @@ workspace = true
 chat = ["dep:agentmux-chat"]
 
 [dependencies]
-agentmux = { path = "../agentmux", features = ["clap"] }
-agentmux-chat = { path = "../agentmux-chat", optional = true }
-agentmux-mcp = { path = "../agentmux-mcp" }
+agentmux = { workspace = true, features = ["clap"] }
+agentmux-chat = { workspace = true, optional = true }
+agentmux-mcp.workspace = true
 
 # The instant `list --since` takes.
 chrono.workspace = true
@@ -41,7 +41,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
-codex-app-server-mock = { path = "../codex-app-server-mock" }
+codex-app-server-mock.workspace = true
 escargot.workspace = true
 googletest.workspace = true
 # What the tests' fake codex left running, read the way the driver itself reads it.
