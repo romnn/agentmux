@@ -1,4 +1,4 @@
-min-age = "14d"
+min-age = "7d"
 
 [global]
 # The oracle's lockfile is seeded from codex's own at the pinned tag and resolves only with those
