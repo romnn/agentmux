@@ -62,7 +62,7 @@ Each crate is under `crates/`; the `agentmux` library's modules are `accounting`
 | `task format`             | `cargo fmt --all`                                                   |
 | `task spellcheck`         | typos                                                               |
 | `task audit`              | advisories against the dependency tree                              |
-| `task cooldown:check`     | fail on a dependency younger than the 14-day cooldown               |
+| `task cooldown:check`     | fail on a dependency younger than the 7-day cooldown                |
 | `task unused`             | unused dependencies (nightly)                                       |
 | `task lint:actions`       | actionlint over `.github/workflows`                                 |
 | `task codegen:app-server` | regenerate the protocol crate; its other tasks are in the skill     |
