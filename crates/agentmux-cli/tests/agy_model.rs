@@ -248,6 +248,7 @@ fn wrapper_dir(root: &Path, endpoint: &str) -> Result<PathBuf> {
             export AGY_CLI_DISABLE_AUTO_UPDATE=true
             if [ -n "{diag}" ]; then
               log="{diag}/$(date +%s)-$$.log"
+              echo "$(date +%s) pid=$$ ppid=$PPID home=$HOME args=$*" >> "{diag}/launches"
               case "$1" in
                 acp) shift; exec {agy} acp --log-file "$log" "$@";;
                 --version) ;;

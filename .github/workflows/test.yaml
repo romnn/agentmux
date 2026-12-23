@@ -65,16 +65,17 @@ jobs:
       - name: Scripted-model tests
         run: |
           export AGY_DIAG="$RUNNER_TEMP/diag"; mkdir -p "$AGY_DIAG"
-          for close in at_once linger at_once linger at_once linger; do
-            unset AGY_LINGER; [ $close = at_once ] || export AGY_LINGER=1
-            end=$((SECONDS + 200)); round=0; failed=0
-            while [ $SECONDS -lt $end ]; do
-              round=$((round + 1)); rm -f "${AGY_DIAG:?}"/*
-              if ! cargo nextest run -p agentmux-cli --features chat --test agy_model --run-ignored only --no-fail-fast -E 'not test(every_agy_sandbox)' > "$RUNNER_TEMP/out" 2>&1; then
-                failed=$((failed + 1))
-                grep -E "DIAG|seen:|Actual" "$RUNNER_TEMP/out" | cut -c1-300 || true
-                grep -hE "attempt [0-9]+ failed" "$AGY_DIAG"/* | cut -c1-400 || true
-              fi
-            done
-            echo "=== close $close: $failed of $round rounds failed"
+          end=$((SECONDS + 1300)); round=0; failed=0
+          while [ $SECONDS -lt $end ] && [ $failed -lt 3 ]; do
+            round=$((round + 1)); rm -f "${AGY_DIAG:?}"/*
+            if ! cargo nextest run -p agentmux-cli --features chat --test agy_model --run-ignored only --no-fail-fast > "$RUNNER_TEMP/out" 2>&1; then
+              failed=$((failed + 1)); mkdir -p "$RUNNER_TEMP/failed/$round"
+              cp "$RUNNER_TEMP/out" "$AGY_DIAG"/* "$RUNNER_TEMP/failed/$round/"
+            fi
           done
+          echo "=== $failed of $round rounds failed"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: agy-diagnostic
+          path: ${{ runner.temp }}/failed
+          retention-days: 3

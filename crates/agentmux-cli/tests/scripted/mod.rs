@@ -76,7 +76,19 @@ impl<S: Clone + Send + 'static> Endpoint<S> {
                 let (log, script, unreadable) =
                     (Arc::clone(&log), Arc::clone(&script), unreadable.clone());
                 std::thread::spawn(move || {
-                    let (step, reply) = match read_request(&stream) {
+                    let peer = stream.peer_addr();
+                    let accepted = std::time::SystemTime::now();
+                    let request = read_request(&stream);
+                    if let Some(request) = &request {
+                        let since = accepted.duration_since(std::time::UNIX_EPOCH);
+                        eprintln!(
+                            "DIAG accepted={since:?} peer={peer:?} {} headers={:?} contents={}",
+                            request.path,
+                            request.headers,
+                            request.body.to_string().len()
+                        );
+                    }
+                    let (step, reply) = match request {
                         Some(request) => script(&request),
                         None => (Some(unreadable), Reply::Refused),
                     };
@@ -121,16 +133,7 @@ fn write_reply(mut stream: TcpStream, reply: Reply) {
         {body}",
         body.len()
     );
-    let wrote = stream.write_all(response.as_bytes());
-    if std::env::var_os("AGY_LINGER").is_some() {
-        // The client closes first, once it has read the whole reply.
-        stream.shutdown(std::net::Shutdown::Write).ok();
-        std::io::copy(&mut stream, &mut std::io::sink()).ok();
-    }
-    drop(stream);
-    if wrote.is_err() {
-        eprintln!("DIAG wrote={wrote:?}");
-    }
+    let _ = stream.write_all(response.as_bytes());
 }
 
 /// The HTTP request on `stream`, which every CLI's client sends with a `content-length`.
