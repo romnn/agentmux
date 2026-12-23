@@ -49,6 +49,9 @@ pub(in crate::vendor::agy) fn fold(index: u32, question: &str, events: &str) -> 
     let mut text = String::new();
     let mut usage = None;
     let mut tool_failure = None;
+    // A warning agy gave before a steer was recorded, while nothing from agy has followed it.
+    // The steer can be the prompt it answers: a warning alone does not show that prompt began.
+    let mut warned = None;
     for line in complete_lines(events) {
         let Ok(event) = serde_json::from_str::<Event>(line) else {
             turn.unrecognised.record(MALFORMED_LINE);
@@ -69,6 +72,7 @@ pub(in crate::vendor::agy) fn fold(index: u32, question: &str, events: &str) -> 
                 }
                 SessionUpdate::ToolCall(_) => {
                     turn.used_tools = true;
+                    warned = None;
                     flush(&mut turn, &mut text);
                 }
                 SessionUpdate::ToolCallUpdate(update)
@@ -97,6 +101,7 @@ pub(in crate::vendor::agy) fn fold(index: u32, question: &str, events: &str) -> 
                 );
             }
             Event::Steer { text: steer } => {
+                warned = terminal_warning(&text).map(str::to_owned);
                 flush(&mut turn, &mut text);
                 turn.record_steer(steer);
             }
@@ -108,10 +113,11 @@ pub(in crate::vendor::agy) fn fold(index: u32, question: &str, events: &str) -> 
                 if let Some(spent) = response.usage.as_ref() {
                     add_usage(&mut usage, &prompt_usage(spent));
                 }
+                let warned = warned.filter(|_| text.trim().is_empty());
                 turn.outcome = outcome(
                     response.stop_reason,
                     usage.as_ref(),
-                    &text,
+                    warned.as_deref().unwrap_or(&text),
                     native_error,
                     tool_failure.filter(|_| !turn.messages.iter().any(Message::is_report_content)),
                 );

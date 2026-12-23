@@ -1623,6 +1623,41 @@ fn an_agy_failure_says_what_fixes_it() {
     }
 }
 
+/// A steered turn whose last word from agy is a terminal warning failed, though the steer is
+/// recorded after it; anything agy says or does after the steer is the turn's own ending again.
+#[gtest]
+fn a_steer_does_not_hide_the_warning_an_agy_turn_ends_in() {
+    let warning = r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\n⚠ Verification Required\n"}}"#;
+    let answer = r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Changed direction"}}"#;
+    let tool =
+        r#"{"sessionUpdate":"tool_call","toolCallId":"t","title":"Read","status":"in_progress"}"#;
+    let ending = |after_steer: &str| {
+        let events = indoc::formatdoc! {r#"
+            {{"agy_acp":"started","session":"s-1","model":"gemini-4-neon"}}
+            {{"agy_acp":"update","update":{{"sessionId":"s-1","update":{warning}}}}}
+            {{"agy_acp":"steer","text":"Change direction."}}
+            {after_steer}
+            {{"agy_acp":"finished","response":{{"stopReason":"end_turn"}}}}
+        "#};
+        agentmux::stream::fold(Vendor::Agy, 0, "q", &events)
+            .turn
+            .outcome
+    };
+    let update = |update: &str| {
+        format!(r#"{{"agy_acp":"update","update":{{"sessionId":"s-1","update":{update}}}}}"#)
+    };
+
+    let spent = r#"{"agy_acp":"spent","usage":{}}"#;
+    expect_that!(ending(spent), matches_pattern!(Outcome::Failed { .. }));
+    for followed_by in [answer, tool] {
+        expect_that!(
+            ending(&update(followed_by)),
+            matches_pattern!(Outcome::Completed { .. }),
+            "{followed_by}"
+        );
+    }
+}
+
 /// An answer that ends on words like agy's verification warning is still an answer.
 #[gtest]
 fn an_agy_answer_about_verification_is_an_answer() {
