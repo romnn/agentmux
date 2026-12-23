@@ -230,7 +230,7 @@ fn each_vendor_reads_its_own_windows() -> Result<()> {
     );
     assert_that!(
         rendered(&reported(Vendor::Codex, "work", 11)?),
-        contains_substring("codex: 11% used over 10080m")
+        contains_substring("codex weekly: 11% used")
     );
     assert_that!(
         rendered(&reported(Vendor::Agy, "work", 25)?),

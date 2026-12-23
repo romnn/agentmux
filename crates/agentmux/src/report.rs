@@ -820,7 +820,7 @@ pub fn quota_report(entry: &AccountQuota) -> Vec<String> {
             lines.push(format!("  {}", describe_origin(origin)));
             let windows = match entry.vendor {
                 Vendor::Claude => claude::quota::windows(payload),
-                Vendor::Codex => codex::quota::windows(payload),
+                Vendor::Codex => codex::quota::windows(payload, Utc::now()),
                 Vendor::Agy => agy::quota::windows(payload),
                 // Neither pi nor opencode ever reports a window.
                 Vendor::Pi | Vendor::Opencode => None,
