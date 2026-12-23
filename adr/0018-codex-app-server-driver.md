@@ -64,10 +64,11 @@ starts anything.
   of the driver (claiming) and the caller (withdrawing) can create. A withdrawn request is never
   sent.
 - Every steer carries `expectedTurnId`, so a late request cannot open another turn. Acceptance is
-  reported only after the acknowledgement names the expected turn and the instruction has been
-  appended to the capture. A sent request is unconfirmed whenever agentmux cannot establish and
-  record its acceptance, including a missing or invalid acknowledgement and a capture failure after
-  acceptance.
+  reported only once the instruction has joined the turn (superseded by
+  [0065](0065-a-codex-steer-is-accepted-when-it-joins-the-turn.md): this record took the
+  acknowledgement for it) and has been appended to the capture. A sent request is unconfirmed
+  whenever agentmux cannot establish and record its acceptance, a capture failure after acceptance
+  included.
 - Once the driver observes the `cancelling` marker, it stops submitting new steers, rejects waiting
   requests, and interrupts a started turn. Requests already in flight are settled separately.
 

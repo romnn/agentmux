@@ -58,6 +58,11 @@ pub struct ClaimedSteer {
 }
 
 impl ClaimedSteer {
+    /// What tells this message from every other in its mailbox, identical ones included.
+    pub(crate) fn key(&self) -> &str {
+        &self.stem
+    }
+
     /// The message's own id.
     #[must_use]
     pub fn uuid(&self) -> Option<Uuid> {

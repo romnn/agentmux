@@ -204,10 +204,13 @@ fn a_steerable_turn_takes_one_steer_and_refuses_the_rest() -> Result<()> {
     )
     .or_fail()?;
     assert_that!(steer_response, ok(anything()));
-    assert_that!(
-        expect_notification_method(&mut fake.client)?,
-        eq("item/completed")
-    );
+    // The steer's own user message, then the reply it gets.
+    for _ in 0..2 {
+        assert_that!(
+            expect_notification_method(&mut fake.client)?,
+            eq("item/completed")
+        );
+    }
     assert_that!(
         expect_notification_method(&mut fake.client)?,
         eq("turn/completed")

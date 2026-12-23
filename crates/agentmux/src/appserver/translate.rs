@@ -74,6 +74,9 @@ pub(super) enum TurnEndStatus {
 pub(super) struct TranslatedNotification {
     /// Events to append to the capture, in order.
     pub(super) events: Vec<CaptureEvent>,
+    /// The client id of the user message that joined the turn, when the notification carried one
+    /// sent with an id.
+    pub(super) joined_message: Option<String>,
     /// Set when the notification closed the turn.
     pub(super) turn_end: Option<TurnEndStatus>,
 }
@@ -90,13 +93,6 @@ pub(super) struct Translator {
     last_error: Option<String>,
     /// How many items agentmux has written of its own, which numbers the next one.
     synthetic_item_count: u32,
-}
-
-/// An instruction the server accepted into the running turn.
-pub(super) fn accepted_steer_event(text: &str) -> CaptureEvent {
-    CaptureEvent::Steer {
-        text: text.to_owned(),
-    }
 }
 
 /// A message codex sent that the generated types could not read, with what it said.
@@ -445,14 +441,19 @@ impl Translator {
     ) {
         let params = completed.raw();
         match completed.decode() {
-            Ok(completed) => match self.translate_item(completed.item, completed.completed_at_ms) {
-                Ok(line) => translated.events.extend(line),
-                Err(unrecognised) => translated.events.push(undecoded_message_event(
-                    methods::ItemCompleted::METHOD,
-                    &unrecognised.to_string(),
-                    params,
-                )),
-            },
+            Ok(completed) => {
+                if let wire::ThreadItemVariant::UserMessage(message) = &completed.item.variant {
+                    translated.joined_message.clone_from(&message.client_id);
+                }
+                match self.translate_item(completed.item, completed.completed_at_ms) {
+                    Ok(line) => translated.events.extend(line),
+                    Err(unrecognised) => translated.events.push(undecoded_message_event(
+                        methods::ItemCompleted::METHOD,
+                        &unrecognised.to_string(),
+                        params,
+                    )),
+                }
+            }
             Err(reason) => {
                 // Said as drift first, with the whole payload; then a reply still readable is
                 // written as one, so the transcript keeps the report.

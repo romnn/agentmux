@@ -228,12 +228,17 @@ pub(super) fn turn_start_params(
 ///
 /// `expectedTurnId` is required, and is what makes a steer that arrives after its turn ended a
 /// refusal rather than the opening of a new turn.
-pub(super) fn turn_steer_params(target: TurnTarget<'_>, text: &str) -> wire::TurnSteerParams {
+/// `client_id` comes back on the user message the instruction becomes once it joins the turn.
+pub(super) fn turn_steer_params(
+    target: TurnTarget<'_>,
+    client_id: &str,
+    text: &str,
+) -> wire::TurnSteerParams {
     wire::TurnSteerParams {
         thread_id: target.thread.as_str().to_owned(),
         expected_turn_id: target.turn.as_str().to_owned(),
         input: text_input(text),
-        client_user_message_id: None,
+        client_user_message_id: Some(client_id.to_owned()),
     }
 }
 
@@ -357,7 +362,7 @@ mod tests {
             thread: &ThreadId::new("th-1"),
             turn: &TurnId::new("tu-2"),
         };
-        let params = turn_steer_params(target, "only auth");
+        let params = turn_steer_params(target, "m-1", "only auth");
         let line = Message::request::<methods::TurnSteer>(RequestId::Integer(7), &params)
             .or_fail()?
             .to_line();
@@ -372,6 +377,7 @@ mod tests {
                 "params": {
                     "threadId": "th-1",
                     "expectedTurnId": "tu-2",
+                    "clientUserMessageId": "m-1",
                     "input": [{"type": "text", "text": "only auth"}],
                 },
             }))

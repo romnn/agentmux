@@ -48,7 +48,9 @@
 //!                                         <-  item/completed, thread/tokenUsage/...
 //!                                             translated to exec events as they arrive
 //!   turn/steer (from the mailbox)         ->  expectedTurnId = the running turn
-//!                                         <-  ok             => {"type":"agentmux.steer",...}
+//!                                         <-  ok, once queued
+//!                                         <-  item/completed (its user message)
+//!                                                            => {"type":"agentmux.steer",...}
 //!   turn/interrupt (when `cancelling`)    ->
 //!                                         <-  turn/completed => turn.completed | turn.failed
 //!   close stdin, wait for exit, stop what it left running
@@ -75,14 +77,12 @@
 //! withdrawn one is never sent.
 //! A claimed message is answered with exactly what the driver knows:
 //!
-//! - accepted, once the server's answer names the turn it was sent into and the capture holds it
-//!   as a [`CaptureEvent::Steer`](crate::vendor::codex::fold::CaptureEvent::Steer), where it arrived
-//!   and before the end of the turn, which the fold stops at;
+//! - accepted, once the user message it becomes has joined the turn and the capture holds it there
+//!   as a [`CaptureEvent::Steer`](crate::vendor::codex::fold::CaptureEvent::Steer);
 //! - rejected, when the server refused it or it was never sent;
-//! - unconfirmed, whenever it was sent and its acceptance cannot be established and recorded —
-//!   the turn or the server ended first, the answer names another turn or does not decode, or the
-//!   capture could not record it — because codex may have taken it, and a caller told "refused"
-//!   would send it again.
+//! - unconfirmed, whenever it was sent and was not seen to join and recorded — the turn or the
+//!   server ended first, or the capture could not record it — because codex may have taken it, and
+//!   a caller told "refused" would send it again.
 //!
 //! Every steer carries `expectedTurnId`, so one that arrives late cannot open another turn.
 //!
@@ -91,7 +91,7 @@
 //! still waiting in the mailbox, interrupts a turn that has started with `turn/interrupt`, waits
 //! for it to close, and exits without writing a terminal event, so the store records the
 //! cancellation as it does for `exec`.
-//! Steers already in flight are settled separately, by their answer or as unconfirmed.
+//! Steers already in flight are settled separately, by what codex says of them or as unconfirmed.
 //! The store waits longer than the driver can take for all of that before it signals, and its
 //! signals remain the fallback for a driver that does not leave.
 //!

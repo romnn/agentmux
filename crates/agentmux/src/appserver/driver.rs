@@ -7,7 +7,6 @@
 //! A server that stops reading therefore never blocks the driver, which keeps watching the cancel
 //! marker and its own deadlines whatever the pipes do.
 
-use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read as _, Write};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -169,7 +168,8 @@ pub fn drive_with(
         next_id: 0,
         translator: Translator::default(),
         mailbox: Mailbox::new(plan.mailbox_dir()),
-        pending: HashMap::new(),
+        sent_steers: Vec::new(),
+        interrupt_request: None,
         pending_turn_end: None,
         cancellation_observed_at: None,
         server_exited,
@@ -263,14 +263,15 @@ enum SetupExit {
     Failed(String),
 }
 
-/// A request of the driver's that the server has not answered yet.
-enum PendingRequest {
-    /// A steer, sent into the turn it names.
-    Steer {
-        claim: ClaimedSteer,
-        expected_turn_id: TurnId,
-    },
-    Interrupt,
+/// A steer sent into the running turn that has not joined it yet, as far as the server has said.
+///
+/// The user message it becomes is what says it joined.
+/// The answer to its request says only that codex queued it, or refused it.
+struct SentSteer {
+    claim: ClaimedSteer,
+    request: RequestId,
+    /// Whether codex has answered its request, after which it can no longer refuse it.
+    answered: bool,
 }
 
 /// A request's answer, decoded as its method's response, or what arrived when it did not decode,
@@ -302,8 +303,8 @@ impl ResponsePayload<String> {
     }
 }
 
-/// The end of the turn, as the server reported it, held until the steers still in flight are
-/// settled, so that an accepted one is recorded before the event the fold stops at.
+/// The end of the turn, as the server reported it, held until codex has answered the steers still
+/// in flight, so that what is recorded meanwhile comes before the event the fold stops at.
 struct PendingTurnEnd {
     status: TurnEndStatus,
     events: Vec<CaptureEvent>,
@@ -317,7 +318,9 @@ struct TurnDriver<'a> {
     next_id: i64,
     translator: Translator,
     mailbox: Mailbox,
-    pending: HashMap<RequestId, PendingRequest>,
+    sent_steers: Vec<SentSteer>,
+    /// The request to interrupt the turn, until codex answers it.
+    interrupt_request: Option<RequestId>,
     pending_turn_end: Option<PendingTurnEnd>,
     /// When the driver first saw the caller's cancellation.
     cancellation_observed_at: Option<Instant>,
@@ -458,16 +461,18 @@ impl TurnDriver<'_> {
         let translated = self
             .translator
             .translate_notification(method, params, cancelling);
-        match translated.turn_end {
-            Some(status) => {
-                self.pending_turn_end = Some(PendingTurnEnd {
-                    status,
-                    events: translated.events,
-                });
-                Ok(())
-            }
-            None => self.record(&translated.events),
+        if let Some(status) = translated.turn_end {
+            self.pending_turn_end = Some(PendingTurnEnd {
+                status,
+                events: translated.events,
+            });
+            return Ok(());
         }
+        self.record(&translated.events)?;
+        if let Some(client_id) = translated.joined_message {
+            self.confirm_steer(&client_id)?;
+        }
+        Ok(())
     }
 
     /// Send a setup request and wait for its answer, recording whatever the server says
@@ -641,7 +646,7 @@ impl TurnDriver<'_> {
         match self.follow(thread_id) {
             Ok(ending) => ending,
             Err(reason) => {
-                self.mark_pending_steers_unconfirmed("the turn ended before codex answered it");
+                self.mark_sent_steers_unconfirmed("the turn ended before codex took it");
                 DriverOutcome::Failed(reason)
             }
         }
@@ -661,9 +666,7 @@ impl TurnDriver<'_> {
                     self.handle_notification(&method, &params, cancelling)?;
                 }
                 Ok(Event::Message(Message::Response { id, outcome })) => {
-                    if let Some(request) = self.pending.remove(&id) {
-                        self.resolve(request, outcome)?;
-                    }
+                    self.resolve(&id, outcome)?;
                 }
                 Ok(Event::Message(Message::Request { id, method, params })) => {
                     self.decline(&id, &method, &params)?;
@@ -702,8 +705,8 @@ impl TurnDriver<'_> {
                     .cancellation_observed_at
                     .is_some_and(|at| at.elapsed() >= self.timeouts.interrupt_completion)
                 {
-                    self.mark_pending_steers_unconfirmed(
-                        "the turn was cancelled before codex answered it",
+                    self.mark_sent_steers_unconfirmed(
+                        "the turn was cancelled before codex took it",
                     );
                     let _ = self.save_closing_message();
                     return Ok(DriverOutcome::Cancelled);
@@ -721,9 +724,9 @@ impl TurnDriver<'_> {
                         );
                     }
                     let interrupt = protocol::turn_interrupt_params(target);
-                    if let Ok(id) = self.enqueue_request::<methods::TurnInterrupt>(&interrupt) {
-                        self.pending.insert(id, PendingRequest::Interrupt);
-                    }
+                    self.interrupt_request = self
+                        .enqueue_request::<methods::TurnInterrupt>(&interrupt)
+                        .ok();
                 }
                 continue;
             }
@@ -737,41 +740,33 @@ impl TurnDriver<'_> {
                     );
                     continue;
                 };
-                let params = protocol::turn_steer_params(target, message);
-                let sent = self.enqueue_request::<methods::TurnSteer>(&params);
-                match sent {
-                    Ok(id) => {
-                        self.pending.insert(
-                            id,
-                            PendingRequest::Steer {
-                                claim,
-                                expected_turn_id: turn_id.clone(),
-                            },
-                        );
-                    }
+                let params = protocol::turn_steer_params(target, claim.key(), message);
+                match self.enqueue_request::<methods::TurnSteer>(&params) {
+                    Ok(request) => self.sent_steers.push(SentSteer {
+                        claim,
+                        request,
+                        answered: false,
+                    }),
                     Err(reason) => self.write_steer_reply(&claim, &SteerReply::Rejected { reason }),
                 }
             }
         }
     }
 
-    /// Settle the steers still in flight, then write the end of the turn.
+    /// Wait for codex to answer the steers still in flight, then write the end of the turn.
+    ///
+    /// Codex can end the turn before it refuses a steer that came too late for it, and the sender
+    /// is told of the refusal rather than left unsure.
     fn close(&mut self, turn_end: &PendingTurnEnd) -> Result<DriverOutcome, String> {
         let deadline = Instant::now() + self.timeouts.steer_settlement;
-        while self
-            .pending
-            .values()
-            .any(|request| matches!(request, PendingRequest::Steer { .. }))
-        {
+        while self.sent_steers.iter().any(|steer| !steer.answered) {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break;
             }
             match self.events.recv_timeout(remaining) {
                 Ok(Event::Message(Message::Response { id, outcome })) => {
-                    if let Some(request) = self.pending.remove(&id) {
-                        self.resolve(request, outcome)?;
-                    }
+                    self.resolve(&id, outcome)?;
                 }
                 Ok(Event::Message(Message::Request { id, method, params })) => {
                     self.decline(&id, &method, &params)?;
@@ -781,7 +776,7 @@ impl TurnDriver<'_> {
                 Ok(Event::OutputClosed(_) | Event::ExitDrainComplete) | Err(_) => break,
             }
         }
-        self.mark_pending_steers_unconfirmed("the turn ended before codex answered it");
+        self.mark_sent_steers_unconfirmed("the turn ended before codex took it");
         self.save_closing_message()?;
         self.record(&turn_end.events)?;
         Ok(match turn_end.status {
@@ -791,74 +786,70 @@ impl TurnDriver<'_> {
     }
 
     /// Act on the server's answer to one of the driver's own requests.
-    fn resolve(
-        &mut self,
-        request: PendingRequest,
-        outcome: Result<Value, RpcError>,
-    ) -> Result<(), String> {
-        match (request, outcome.map_err(|error| refusal(&error))) {
-            (
-                PendingRequest::Steer {
-                    claim,
-                    expected_turn_id,
-                },
-                Ok(result),
-            ) => {
-                // An answer that does not say the steer joined the turn it was sent into does not
-                // confirm it: codex may have taken it, or not, or into another turn.
-                // The sender hears so even when the capture cannot record why.
-                match methods::TurnSteer::decode_response(&result) {
-                    Ok(answer) if answer.turn_id == expected_turn_id.as_str() => {}
-                    Ok(answer) => {
-                        let reason = format!(
-                            "codex answered for turn `{}`, not the turn `{expected_turn_id}` it \
-                             was sent into",
-                            answer.turn_id
-                        );
-                        self.write_steer_reply(&claim, &SteerReply::Unconfirmed { reason });
-                        return Ok(());
-                    }
-                    Err(reason) => {
-                        let reason = reason.to_string();
-                        let recorded = self.record(&[translate::undecoded_message_event(
-                            methods::TurnSteer::METHOD,
-                            &reason,
-                            &result,
-                        )]);
-                        self.write_steer_reply(&claim, &SteerReply::Unconfirmed { reason });
-                        return recorded;
-                    }
+    fn resolve(&mut self, id: &RequestId, outcome: Result<Value, RpcError>) -> Result<(), String> {
+        if self.interrupt_request.as_ref() == Some(id) {
+            self.interrupt_request = None;
+            return match outcome {
+                Ok(_) => Ok(()),
+                Err(error) => {
+                    let note = self.translator.warning_event(&format!(
+                        "codex refused to interrupt the turn: {}",
+                        refusal(&error)
+                    ));
+                    self.record(&[note])
                 }
-                // Recorded before the sender hears of it, so a transcript read after a
-                // successful `steer` always holds the instruction.
-                if let Some(message) = claim.request.message()
-                    && let Err(reason) = self.record(&[translate::accepted_steer_event(message)])
-                {
-                    self.write_steer_reply(
-                        &claim,
-                        &SteerReply::Unconfirmed {
-                            reason: format!(
-                                "codex accepted it, but agentmux could not record it: {reason}"
-                            ),
-                        },
-                    );
-                    return Err(reason);
+            };
+        }
+        // A steer that joined the turn before its request was answered is no longer here.
+        let Some(index) = self
+            .sent_steers
+            .iter()
+            .position(|steer| steer.request == *id)
+        else {
+            return Ok(());
+        };
+        match outcome {
+            Ok(_) => {
+                if let Some(steer) = self.sent_steers.get_mut(index) {
+                    steer.answered = true;
                 }
-                self.write_steer_reply(&claim, &SteerReply::Accepted);
-                Ok(())
             }
-            (PendingRequest::Steer { claim, .. }, Err(reason)) => {
-                self.write_steer_reply(&claim, &SteerReply::Rejected { reason });
-                Ok(())
-            }
-            (PendingRequest::Interrupt, Ok(_)) => Ok(()),
-            (PendingRequest::Interrupt, Err(reason)) => {
-                let note = self
-                    .translator
-                    .warning_event(&format!("codex refused to interrupt the turn: {reason}"));
-                self.record(&[note])
+            Err(error) => {
+                let steer = self.sent_steers.remove(index);
+                let reason = refusal(&error);
+                self.write_steer_reply(&steer.claim, &SteerReply::Rejected { reason });
             }
         }
+        Ok(())
+    }
+
+    /// Record the steer sent as `client_id` where it joined the turn, and tell its sender.
+    fn confirm_steer(&mut self, client_id: &str) -> Result<(), String> {
+        let Some(index) = self
+            .sent_steers
+            .iter()
+            .position(|steer| steer.claim.key() == client_id)
+        else {
+            return Ok(());
+        };
+        let SentSteer { claim, .. } = self.sent_steers.remove(index);
+        // Recorded before the sender hears of it, so a transcript read after a successful `steer`
+        // always holds the instruction.
+        if let Some(message) = claim.request.message()
+            && let Err(reason) = self.record(&[CaptureEvent::Steer {
+                text: message.to_owned(),
+            }])
+        {
+            self.write_steer_reply(
+                &claim,
+                &SteerReply::Unconfirmed {
+                    reason: format!("codex took it, but agentmux could not record it: {reason}"),
+                },
+            );
+            return Err(reason);
+        }
+        self.write_steer_reply(&claim, &SteerReply::Accepted);
+        Ok(())
     }
 
     /// Write the turn's closing message to the file a reply is recovered from.
@@ -892,19 +883,16 @@ impl TurnDriver<'_> {
         Ok(())
     }
 
-    /// Answer every steer sent but never answered: codex may have taken it, so neither delivery
-    /// nor refusal can be claimed.
-    fn mark_pending_steers_unconfirmed(&mut self, why: &str) {
-        let pending = std::mem::take(&mut self.pending);
-        for request in pending.into_values() {
-            if let PendingRequest::Steer { claim, .. } = request {
-                self.write_steer_reply(
-                    &claim,
-                    &SteerReply::Unconfirmed {
-                        reason: why.to_owned(),
-                    },
-                );
-            }
+    /// Answer every steer sent that was not seen to join the turn: codex may have taken it, so
+    /// neither delivery nor refusal can be claimed.
+    fn mark_sent_steers_unconfirmed(&mut self, why: &str) {
+        for SentSteer { claim, .. } in std::mem::take(&mut self.sent_steers) {
+            self.write_steer_reply(
+                &claim,
+                &SteerReply::Unconfirmed {
+                    reason: why.to_owned(),
+                },
+            );
         }
     }
 

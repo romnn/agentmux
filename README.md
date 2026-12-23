@@ -969,10 +969,11 @@ its thread, a steer is refused with a request to send it again shortly.
 Everything else is refused with the reason, and a refused message is never in the transcript: a
 consultation that is not running or is being cancelled, a delegate launched another way, a message
 the server rejected, and one the turn ended before picking up (it is withdrawn unsent). A message
-that was sent but never answered — the turn or the server ended first, or no answer came within
-30 seconds — is reported as unconfirmed rather than refused, because the delegate may have taken it,
-and one Claude has not taken within those 30 seconds may still arrive; read the transcript before
-sending it again.
+that was sent but never confirmed — the turn or the server ended first, or no confirmation came
+within 30 seconds — is reported as unconfirmed rather than refused, because the delegate may have
+taken it, and one Claude or Codex has not taken within those 30 seconds may still arrive; read the
+transcript before sending it again. A Codex steer is confirmed when it joins the conversation, not
+when codex queues it.
 
 **How a Claude turn takes a steer.** The turn's supervisor starts `claude` with the arguments
 `--print` would have, plus `--input-format stream-json --replay-user-messages`, and holds its input:

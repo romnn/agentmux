@@ -51,8 +51,8 @@ use crate::transcript::{Message, Outcome, QuestionPrompt, Role, SpendReport, Tur
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum CaptureEvent {
-    /// An instruction the caller steered into the running turn, recorded the moment the server
-    /// accepted it.
+    /// An instruction the caller steered into the running turn, recorded where it joined the
+    /// conversation.
     #[serde(rename = "agentmux.steer")]
     Steer {
         /// The instruction.

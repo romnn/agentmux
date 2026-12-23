@@ -154,6 +154,8 @@ A new decision gets a record with the next number.
 
 - [0018](0018-codex-app-server-driver.md): A Codex turn that loads the user's configuration is
   driven over `codex app-server`, so it steers.
+- [0065](0065-a-codex-steer-is-accepted-when-it-joins-the-turn.md): A codex steer is accepted when
+  its user message joins the turn, not when codex answers the request.
 - [0019](0019-generated-app-server-protocol.md): The app-server protocol is generated from codex's
   schema.
 - [0021](0021-mock-validates-against-codex-schema.md): The mock app-server validates messages
