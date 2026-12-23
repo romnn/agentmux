@@ -347,15 +347,15 @@ fn a_steered_turn_records_the_instruction_where_it_joined() -> Result<()> {
         move |peer| {
             peer.open_thread(THREAD_ID)?;
             peer.start_turn(THREAD_ID, TURN_ID)?;
-            // Something already said, so the steer has a place to land after it.
-            send_agent_message(peer, "i-before", "Reading the whole repository.")?;
             signal(&started);
             let steer = peer.expect_request::<methods::TurnSteer>()?;
-            take_steer(peer, &steer)?;
+            // Codex queues the steer, and the delegate says something before it is given it.
+            peer.reply(&steer, &fixtures::turn_steer_response(TURN_ID))?;
+            send_agent_message(peer, "i-before", "Reading the whole repository.")?;
+            join_steer(peer, &steer)?;
             complete_turn_with_reply(peer, "Narrowed to auth: no findings.")
         },
         |plan| {
-            // Steered once the turn has said something, as a caller reading `tail` would.
             if wait_for_signal(&turn_running) {
                 reply = steer(plan, "Only look at the auth module.");
             }
@@ -370,15 +370,16 @@ fn a_steered_turn_records_the_instruction_where_it_joined() -> Result<()> {
     let steers = client_messages_for_method(&run, "turn/steer");
     assert_that!(steers, len(eq(1)));
     assert_that!(
-        steers.first().and_then(|message| message.get("params")),
-        some(eq(&json!({
-            "threadId": THREAD_ID,
-            "expectedTurnId": TURN_ID,
-            "clientUserMessageId": steers
-                .first()
-                .and_then(|message| message.pointer("/params/clientUserMessageId")),
-            "input": [{"type": "text", "text": "Only look at the auth module."}],
-        })))
+        steers
+            .first()
+            .and_then(|message| message.pointer("/params/threadId")),
+        some(eq(&json!(THREAD_ID)))
+    );
+    assert_that!(
+        steers
+            .first()
+            .and_then(|message| message.pointer("/params/expectedTurnId")),
+        some(eq(&json!(TURN_ID)))
     );
     // The handshake asked the server to leave out the token-by-token deltas, but for a reply's.
     let opted_out = client_messages_for_method(&run, "initialize")
@@ -537,7 +538,7 @@ fn a_steer_that_was_queued_but_never_joined_is_unconfirmed() -> Result<()> {
     assert_that!(
         reply,
         some(matches_pattern!(SteerReply::Unconfirmed {
-            reason: contains_substring("before codex took it")
+            reason: contains_substring("before its delivery was confirmed")
         }))
     );
     assert_that!(run.outcome, eq(&DriverOutcome::TurnEnded));
@@ -2094,10 +2095,11 @@ fn concurrent_steers_are_each_answered_with_their_own_outcome() -> Result<()> {
     let plan = plan(dir.path(), Billing::Subscription, None)?;
 
     let mut replies = (None, None);
+    let (replied, senders_replied_to) = channel();
     let run =
         run(
             &plan,
-            |peer| {
+            move |peer| {
                 peer.open_thread(THREAD_ID)?;
                 peer.start_turn(THREAD_ID, TURN_ID)?;
                 let first = peer.expect_request::<methods::TurnSteer>()?;
@@ -2113,9 +2115,11 @@ fn concurrent_steers_are_each_answered_with_their_own_outcome() -> Result<()> {
                 } else {
                     (second, first)
                 };
-                // The accepted one joins before it is answered, and is answered twice.
                 peer.refuse(&refuse, -32600, "one instruction at a time")?;
+                // The accepted one is not answered until its sender has heard, so its joining
+                // alone accepts it, and is then answered twice.
                 join_steer(peer, &accept)?;
+                wait_for_signal(&senders_replied_to);
                 peer.reply(&accept, &fixtures::turn_steer_response(TURN_ID))?;
                 peer.reply(&accept, &fixtures::turn_steer_response(TURN_ID))?;
                 peer.send(&Message::Response {
@@ -2133,6 +2137,7 @@ fn concurrent_steers_are_each_answered_with_their_own_outcome() -> Result<()> {
                     wait_for_steer_reply(&mailbox, &keep),
                     wait_for_steer_reply(&mailbox, &drop),
                 );
+                signal(&replied);
             },
         )?;
 

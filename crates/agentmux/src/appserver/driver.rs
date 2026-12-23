@@ -646,7 +646,9 @@ impl TurnDriver<'_> {
         match self.follow(thread_id) {
             Ok(ending) => ending,
             Err(reason) => {
-                self.mark_sent_steers_unconfirmed("the turn ended before codex took it");
+                self.mark_sent_steers_unconfirmed(
+                    "the turn ended before its delivery was confirmed",
+                );
                 DriverOutcome::Failed(reason)
             }
         }
@@ -706,7 +708,7 @@ impl TurnDriver<'_> {
                     .is_some_and(|at| at.elapsed() >= self.timeouts.interrupt_completion)
                 {
                     self.mark_sent_steers_unconfirmed(
-                        "the turn was cancelled before codex took it",
+                        "the turn was cancelled before its delivery was confirmed",
                     );
                     let _ = self.save_closing_message();
                     return Ok(DriverOutcome::Cancelled);
@@ -776,7 +778,7 @@ impl TurnDriver<'_> {
                 Ok(Event::OutputClosed(_) | Event::ExitDrainComplete) | Err(_) => break,
             }
         }
-        self.mark_sent_steers_unconfirmed("the turn ended before codex took it");
+        self.mark_sent_steers_unconfirmed("the turn ended before its delivery was confirmed");
         self.save_closing_message()?;
         self.record(&turn_end.events)?;
         Ok(match turn_end.status {

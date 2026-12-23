@@ -26,9 +26,9 @@ steers are told apart.
 
 **The answer to `turn/steer` can only refuse.**
 A refusal is passed on with codex's reason.
-Any other answer changes nothing, so the driver does not read what it says.
+Any other answer means only that no refusal will follow, so the driver does not read what it says.
 Codex can end the turn before it refuses a steer that came too late, so the driver waits up to
-`DriverTimeouts::steer_settlement` after the end for the answers still due.
+`DriverTimeouts::steer_settlement` after the end for each steer codex has not answered.
 
 **A steer that was not seen to join is unconfirmed,** whether the turn ended, was cancelled, or
 codex left.
