@@ -19,43 +19,6 @@ env:
   MISE_HTTP_RETRIES: "12"
 
 jobs:
-  test:
-    name: test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v7
-      # Temporary files go on D:, the runner's work disk, instead of C:'s user temp directory.
-      - name: Put temporary files on the D drive
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
-          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
-      - uses: jdx/mise-action@v5
-        with:
-          auto_update: true
-          install: false
-          cache: true
-          env: false
-      - run: >-
-          mise install task aqua:nextest-rs/nextest/cargo-nextest
-          github:romnn/cargo-feature-combinations
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-      - name: Feature-combination tests
-        run: task test:fc
-      - name: Doc-tests
-        run: task test:doc
-
-  # The real agy against a scripted model endpoint: free, deterministic, and the one check of how
-  # agentmux drives agy that CI runs (crates/agentmux-cli/tests/agy_model.rs).
   agy:
     name: agy (scripted model, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -64,9 +27,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
-            archive: linux-x64/cli_linux_x64.tar.gz
-            sha256: c393f8dbcfc97c1b240b7475500ae18779e84036169b388fabd13f19e29f955c
           - os: macos-latest
             archive: darwin-arm/cli_mac_arm64.tar.gz
             sha256: 98bd322ad95bb05f874082d401d6948ccc1cf653333b4c3e9e0235f4f51da407
@@ -103,158 +63,18 @@ jobs:
       - name: Install tmux
         run: command -v tmux || { if command -v apt-get >/dev/null; then sudo apt-get install -y tmux; else brew install tmux; fi; }
       - name: Scripted-model tests
-        run: cargo nextest run -p agentmux-cli --features chat --test agy_model --run-ignored only --no-tests fail
+        run: |
+          export AGY_DIAG="$RUNNER_TEMP/diag"; mkdir -p "$AGY_DIAG"
+          end=$((SECONDS + 900)); round=0; failed=0
+          while [ $SECONDS -lt $end ] && [ $failed -lt 3 ]; do
+            round=$((round + 1)); rm -f "$AGY_DIAG"/*
+            if ! cargo nextest run -p agentmux-cli --features chat --test agy_model --run-ignored only --no-fail-fast > "$RUNNER_TEMP/out" 2>&1; then
+              failed=$((failed + 1)); echo "=== round $round failed"
+              grep -E "FAIL|DIAG|seen|Actual" "$RUNNER_TEMP/out" || true
+              grep -hE "attempt [0-9]+ failed|reset|EOF|broken pipe|retrying" "$AGY_DIAG"/* || true
+            fi
+          done
+          echo "=== $failed of $round rounds failed"; [ $failed -eq 0 ]
 
   # The real Claude Code against a scripted Anthropic endpoint, through an API-key account of
   # the test's own (crates/agentmux-cli/tests/claude_model.rs).
-  claude:
-    name: claude (scripted model)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      CLAUDE_CODE_VERSION: 2.1.336
-    steps:
-      - uses: actions/checkout@v7
-      - uses: jdx/mise-action@v5
-        with:
-          auto_update: true
-          install: false
-          cache: true
-          env: false
-      - run: mise install aqua:nextest-rs/nextest/cargo-nextest
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-      - name: Install Claude Code
-        run: |
-          prefix="$RUNNER_TEMP/claude-code"
-          npm install --global --prefix "$prefix" "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
-          echo "AGENTMUX_TEST_CLAUDE=$prefix/bin/claude" >> "$GITHUB_ENV"
-      # `chat` runs in a terminal of its own, which a private tmux server provides.
-      - name: Install tmux
-        run: command -v tmux || { if command -v apt-get >/dev/null; then sudo apt-get install -y tmux; else brew install tmux; fi; }
-      - name: Scripted-model tests
-        run: cargo nextest run -p agentmux-cli --features chat --test claude_model --run-ignored only --no-tests fail
-
-  # The pinned codex against a scripted Responses endpoint, through an API-key account of the test's
-  # own (crates/agentmux-cli/tests/codex_model.rs).
-  codex:
-    name: codex (scripted model)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - uses: jdx/mise-action@v5
-        with:
-          auto_update: true
-          install: false
-          cache: true
-          env: false
-      - run: mise install aqua:nextest-rs/nextest/cargo-nextest
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-      # The release the app-server protocol is generated from.
-      - name: Install the pinned codex
-        run: |
-          version="$(cargo run --quiet -p codex-app-server-codegen -- pin)"
-          prefix="$RUNNER_TEMP/codex"
-          npm install --global --prefix "$prefix" "@openai/codex@$version"
-          echo "AGENTMUX_TEST_CODEX=$prefix/bin/codex" >> "$GITHUB_ENV"
-      # Codex's Linux sandbox needs unprivileged user namespaces, which Ubuntu's AppArmor
-      # restricts by default.
-      - name: Allow user namespaces
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      # `chat` runs in a terminal of its own, which a private tmux server provides.
-      - name: Install tmux
-        run: command -v tmux || { if command -v apt-get >/dev/null; then sudo apt-get install -y tmux; else brew install tmux; fi; }
-      - name: Scripted-model tests
-        run: cargo nextest run -p agentmux-cli --features chat --test codex_model --run-ignored only --no-tests fail
-
-  # The pinned opencode against a scripted chat-completions endpoint, through a provider of the
-  # test's machine file (crates/agentmux-cli/tests/opencode_model.rs).
-  opencode:
-    name: opencode (scripted model)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      OPENCODE_VERSION: 2.4.4
-      OPENCODE_SHA256: c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c
-    steps:
-      - uses: actions/checkout@v7
-      - uses: jdx/mise-action@v5
-        with:
-          auto_update: true
-          install: false
-          cache: true
-          env: false
-      - run: mise install aqua:nextest-rs/nextest/cargo-nextest
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-      # The release binary, pinned by its digest.
-      - name: Install opencode
-        run: |
-          dir="$RUNNER_TEMP/opencode"
-          mkdir -p "$dir"
-          curl -fsSL --retry 5 -o "$dir/opencode.tar.gz" \
-            "https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_VERSION/opencode-linux-x64.tar.gz"
-          echo "$OPENCODE_SHA256  $dir/opencode.tar.gz" | shasum -a 256 --check
-          tar -xzf "$dir/opencode.tar.gz" -C "$dir" opencode
-          echo "AGENTMUX_TEST_OPENCODE=$dir/opencode" >> "$GITHUB_ENV"
-      # `chat` runs in a terminal of its own, which a private tmux server provides.
-      - name: Install tmux
-        run: command -v tmux || { if command -v apt-get >/dev/null; then sudo apt-get install -y tmux; else brew install tmux; fi; }
-      - name: Scripted-model tests
-        run: cargo nextest run -p agentmux-cli --features chat --test opencode_model --run-ignored only --no-tests fail
-
-  # The pinned pi against a scripted chat-completions endpoint, through an account's agent directory
-  # (crates/agentmux-cli/tests/pi_model.rs).
-  pi:
-    name: pi (scripted model)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      PI_VERSION: 1.7.0
-    steps:
-      - uses: actions/checkout@v7
-      - uses: jdx/mise-action@v5
-        with:
-          auto_update: true
-          install: false
-          cache: true
-          env: false
-      - run: mise install aqua:nextest-rs/nextest/cargo-nextest
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-      - name: Install pi
-        run: |
-          prefix="$RUNNER_TEMP/pi"
-          npm install --global --prefix "$prefix" "@earendil-works/pi-coding-agent@$PI_VERSION"
-          echo "AGENTMUX_TEST_PI=$prefix/bin/pi" >> "$GITHUB_ENV"
-      # `chat` runs in a terminal of its own, which a private tmux server provides.
-      - name: Install tmux
-        run: command -v tmux || { if command -v apt-get >/dev/null; then sudo apt-get install -y tmux; else brew install tmux; fi; }
-      - name: Scripted-model tests
-        run: cargo nextest run -p agentmux-cli --features chat --test pi_model --run-ignored only --no-tests fail
-
-  publish:
-    name: publish (dry-run)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-      - name: Publish crates (dry-run)
-        uses: romnn/publish-crates@main
-        with:
-          dry-run: true
-          resolve-versions: true

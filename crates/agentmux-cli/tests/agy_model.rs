@@ -246,6 +246,14 @@ fn wrapper_dir(root: &Path, endpoint: &str) -> Result<PathBuf> {
             #!/bin/sh
             export GEMINI_API_KEY=mock GOOGLE_GEMINI_BASE_URL='{endpoint}'
             export AGY_CLI_DISABLE_AUTO_UPDATE=true
+            if [ -n "$AGY_DIAG" ]; then
+              log="$AGY_DIAG/$(date +%s)-$$.log"
+              case "$1" in
+                acp) shift; exec {agy} acp --log-file "$log" "$@";;
+                --version) ;;
+                *) exec {agy} --log-file "$log" "$@";;
+              esac
+            fi
             exec {agy} "$@"
         "#, agy = shell_quoted(&real_executable("AGENTMUX_TEST_AGY", "agy")?.to_string_lossy())},
     )

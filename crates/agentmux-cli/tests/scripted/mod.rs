@@ -121,7 +121,17 @@ fn write_reply(mut stream: TcpStream, reply: Reply) {
         {body}",
         body.len()
     );
-    let _ = stream.write_all(response.as_bytes());
+    stream.set_nonblocking(true).ok();
+    let mut rest = [0_u8; 64];
+    let unread = stream.peek(&mut rest);
+    stream.set_nonblocking(false).ok();
+    let wrote = stream.write_all(response.as_bytes());
+    let failed = stream.take_error();
+    let at = std::time::SystemTime::now();
+    eprintln!(
+        "DIAG {at:?} peer={:?} unread={unread:?} wrote={wrote:?} error={failed:?}",
+        stream.peer_addr()
+    );
 }
 
 /// The HTTP request on `stream`, which every CLI's client sends with a `content-length`.
