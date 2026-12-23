@@ -5,6 +5,7 @@ use crate::accounting::Scope;
 use crate::delegate::SessionRef;
 use crate::stream::{Fold, MALFORMED_LINE, TurnInput, complete_lines, report_spend};
 use crate::transcript::{FailureKind, Message, Outcome, QuestionPrompt, Role, Turn, Usage};
+use crate::vendor::agy::fold::{VERIFICATION_REQUIRED, classify, with_remedy};
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "agy_acp", rename_all = "snake_case")]
@@ -151,7 +152,7 @@ fn outcome(
     }
     match reason {
         StopReason::EndTurn | StopReason::Refusal if let Some(detail) = terminal_warning(text) => {
-            unclassified(detail.to_owned())
+            unclassified(with_remedy(detail.to_owned()))
         }
         StopReason::EndTurn
             if text.trim().is_empty()
@@ -216,11 +217,11 @@ fn failure(detail: String, open_call: Option<&str>) -> Outcome {
     {
         FailureKind::RateLimited
     } else {
-        crate::vendor::agy::fold::classify(&detail)
+        classify(&detail)
     };
     let detail = match open_call {
         Some(call) => format!("{detail}, with its tool call `{call}` still open"),
-        None => detail,
+        None => with_remedy(detail),
     };
     Outcome::Failed { kind, detail }
 }
@@ -239,10 +240,9 @@ pub(super) fn terminal_warning(text: &str) -> Option<&str> {
         "DEADLINE_EXCEEDED (code 504):",
         "There was a network issue connecting to the server, please try again.",
     ];
-    known
-        .iter()
-        .any(|prefix| warning.starts_with(prefix))
-        .then_some(line)
+    let ended =
+        warning == VERIFICATION_REQUIRED || known.iter().any(|prefix| warning.starts_with(prefix));
+    ended.then_some(line)
 }
 
 fn flush(turn: &mut Turn, text: &mut String) {

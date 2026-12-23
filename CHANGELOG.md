@@ -20,6 +20,12 @@
 - **An agy turn no longer waits forever for a tool agy never reported finished,** over ACP: it fails
   after two hours without progress, naming the tool and keeping everything agy sent.
 
+- **An agy turn that ends because Google wants the account verified is reported failed,** where over
+  ACP it was reported completed, with how to get the link.
+
+- **An agy session whose saved thinking the provider rejects points to `continue_fresh`,** since every
+  follow-up in it fails the same way.
+
 ## v0.8.0
 
 - **Breaking: `wait` exits 13 for a completed turn that left work running,** where it exited 0;

@@ -251,21 +251,41 @@ pub(crate) fn resets_in(error: &str) -> Option<Duration> {
     rest.is_empty().then_some(Duration::from_secs(seconds))
 }
 
-/// agy's error for a run it could not authenticate, `detail`, with what fixes it, or `detail` as it
-/// is for any other.
+/// All that agy says of a turn it could not run because Google wants the account verified.
 ///
-/// Printing without a terminal, agy cannot ask for a sign-in, and says only
-/// `authentication failed or timed out`. An isolated consultation runs on the login of the user's
-/// own home, copied into the home agentmux keeps for it, so one sign-in there fixes both.
-fn with_sign_in(detail: String) -> String {
-    if detail.contains("authentication failed or timed out") {
-        format!(
-            "{detail} — agy is not signed in: run `agy` once in a terminal to sign in; isolated \
-             consultations use that login too"
-        )
+/// It keeps Google's reason and the link out of the error, and prints them on stderr.
+pub(crate) const VERIFICATION_REQUIRED: &str = "Verification Required";
+
+/// agy's error `detail` after what the user has to do about it, where that is known and trying
+/// again does not help, or `detail` as it is for any other.
+///
+/// The remedy comes first, since a front end can cut a long error short.
+pub(crate) fn with_remedy(detail: String) -> String {
+    let error = detail.trim_start_matches(['⚠', ' ']);
+    let remedy = if error.contains("authentication failed or timed out") {
+        // Printing without a terminal, agy cannot ask for a sign-in.
+        // An isolated consultation runs on the login of the user's own home, copied into the home
+        // agentmux keeps for it, so one sign-in there fixes both.
+        "agy is not signed in: run `agy` once in a terminal to sign in; isolated consultations use \
+         that login too"
+    } else if error == VERIFICATION_REQUIRED {
+        "Google wants this account verified: run `agy -p hi` with the same account and settings, \
+         and open the `validation_url` if its `AGY_ERROR` line has one"
+    } else if rejects_saved_thinking(error) {
+        "every follow-up in this session fails the same way: use `continue_fresh` (`agentmux \
+         continue-fresh`), which reads this transcript in a new one"
     } else {
-        detail
-    }
+        return detail;
+    };
+    format!("{remedy} — {detail}")
+}
+
+/// Whether the provider refused a thinking block of the saved conversation for its signature,
+/// which agy sends again with every later prompt.
+fn rejects_saved_thinking(error: &str) -> bool {
+    error.contains("messages.")
+        && (error.contains(".thinking.signature: Field required")
+            || error.contains("Invalid `signature` in `thinking` block"))
 }
 
 /// The text of the `agent_response` step under way, collected until the step is done.
@@ -469,7 +489,7 @@ fn outcome_of(result: &ResultEvent, turn: &mut Turn, failed_calls: &[String]) ->
         let kind = classify(&detail);
         return Outcome::Failed {
             kind,
-            detail: with_sign_in(detail),
+            detail: with_remedy(detail),
         };
     }
     let answered = result
