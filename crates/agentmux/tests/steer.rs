@@ -17,7 +17,7 @@ use agentmux::delegate::{
     AccountChoice, Billing, Delegate, Effort, Isolation, ModelId, Permissions,
 };
 use agentmux::driver::STOP_BUDGET;
-use agentmux::driver::mailbox::{Mailbox, SteerReply};
+use agentmux::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply};
 use agentmux::launch::{Launched, Launcher as _};
 use agentmux::run::{
     NotRunningReason, Retention, RunError, RunId, RunStatus, RunStore, StartRequest, SteerError,
@@ -1036,24 +1036,29 @@ impl ClaudeTurn {
             verify_that!(until_submitted(&dir.join("steer")), eq(true))?;
             let claim = Mailbox::new(dir.join("steer")).claim_next().or_fail()?;
             meanwhile(&dir)?;
-            append(
-                &dir,
-                &format!(
-                    "{}\n",
-                    serde_json::json!({
-                        "type": "user",
-                        "message": {
-                            "role": "user",
-                            "content": [{"type": "text", "text": claim.request.message()}],
-                        },
-                        "parent_tool_use_id": null,
-                        "uuid": claim.uuid().or_fail()?.hyphenated().to_string(),
-                        "isReplay": true,
-                    })
-                ),
-            )
+            echo(&dir, &claim)
         })
     }
+}
+
+/// Append Claude's echo of the steer `claim` to the capture in the turn directory `dir`.
+fn echo(dir: &Path, claim: &ClaimedSteer) -> Result<()> {
+    append(
+        dir,
+        &format!(
+            "{}\n",
+            serde_json::json!({
+                "type": "user",
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "text", "text": claim.request.message()}],
+                },
+                "parent_tool_use_id": null,
+                "uuid": claim.uuid().or_fail()?.hyphenated().to_string(),
+                "isReplay": true,
+            })
+        ),
+    )
 }
 
 /// Append `events` to the capture in the turn directory `dir`, as Claude writes them.
@@ -1195,24 +1200,17 @@ async fn a_steer_claude_echoes_is_accepted_whether_or_not_its_supervisor_is_stil
 #[tokio::test]
 async fn a_steer_claude_echoes_past_a_frozen_capture_is_not_accepted() -> Result<()> {
     let turn = ClaudeTurn::start(Script::running(""), CLAUDE_INIT)?;
-    // Cancelled through the store, which records the cancellation under the run's lock: a record
-    // written without it could land between a fold's reads of the record and of the capture.
-    let claude = turn.take_first_steer({
-        let store = Arc::clone(&turn.harness.store);
-        let run_id = turn.run_id.clone();
-        move |_| {
-            // Its own runtime, since this runs on the scripted Claude's own thread.
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .or_fail()?;
-            runtime.block_on(store.cancel(&run_id))?;
-            Ok(())
-        }
+    // The steer is polled first, so it is submitted before Claude's side runs, and the echo is in
+    // the capture before the steer looks at it again: nothing in Claude's side waits.
+    // It cancels through the store, which records a cancellation under the run's lock.
+    let (steered, claude) = tokio::join!(turn.steer("Narrow it to auth."), async {
+        let claim = Mailbox::new(turn.dir.join("steer"))
+            .claim_next()
+            .or_fail()?;
+        turn.harness.store.cancel(&turn.run_id).await?;
+        echo(&turn.dir, &claim)
     });
-
-    let steered = turn.steer("Narrow it to auth.").await;
-    claude.join().ok().or_fail()??;
+    claude?;
     assert_that!(
         steered,
         err(matches_pattern!(RunError::Steer(matches_pattern!(
