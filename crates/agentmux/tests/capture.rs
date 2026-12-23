@@ -1569,6 +1569,60 @@ fn a_stalled_agy_turn_is_never_classified_by_the_tool_it_names() {
     );
 }
 
+/// An agy failure that trying again does not fix says what does, headless and over ACP alike, and
+/// any other keeps agy's words.
+///
+/// The errors are agy 1.6.3's, for what a scripted endpoint sent it.
+/// Over ACP agy ends such a turn with a warning and an ordinary `end_turn`, which is no answer.
+#[gtest]
+fn an_agy_failure_says_what_fixes_it() {
+    let verification = "Verification Required";
+    let signature = "agent executor error: generating and executing: Error 400, Message: \
+                     messages.3.content.0.thinking.signature: Field required, Status: \
+                     INVALID_ARGUMENT, Details: []";
+    let missing = "agent executor error: generating and executing: Error 404, Message: Requested \
+                   entity was not found., Status: NOT_FOUND, Details: []";
+    for (error, remedy) in [
+        (verification, Some("open the `validation_url`")),
+        (signature, Some("use `continue_fresh`")),
+        (missing, None),
+    ] {
+        let result = serde_json::json!({"event": "result", "result": {
+            "conversation_id": "c-1", "status": "ERROR", "response": "", "error": error,
+        }});
+        let warning = serde_json::json!({"agy_acp": "update", "update": {
+            "sessionId": "s-1",
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": format!("\n⚠ {error}\n")},
+            },
+        }});
+        let headless = format!("{result}\n");
+        let acp = indoc::formatdoc! {r#"
+            {{"agy_acp":"started","session":"s-1","model":"gemini-4-neon"}}
+            {warning}
+            {{"agy_acp":"finished","response":{{"stopReason":"end_turn"}}}}
+        "#};
+        for events in [headless, acp] {
+            let outcome = agentmux::stream::fold(Vendor::Agy, 0, "q", &events)
+                .turn
+                .outcome;
+            let Outcome::Failed { kind, detail } = outcome else {
+                add_failure!("{error} should fail the turn, not leave it {outcome:?}");
+                continue;
+            };
+            expect_that!(kind, eq(FailureKind::Unclassified));
+            match remedy {
+                Some(remedy) => {
+                    expect_that!(detail, contains_substring(format!("{error} — ")));
+                    expect_that!(detail, contains_substring(remedy));
+                }
+                None => expect_that!(detail, ends_with(error)),
+            }
+        }
+    }
+}
+
 /// An exhausted agy usage window is a rate limit, and the failure keeps agy's note of when the
 /// window resets.
 #[gtest]
