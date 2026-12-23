@@ -1,6 +1,7 @@
 use agent_client_protocol::v1::schema::{self as wire, ContentBlock, SessionUpdate, StopReason};
 use serde::{Deserialize, Serialize};
 
+use super::questions::QuestionForm;
 use crate::accounting::Scope;
 use crate::delegate::SessionRef;
 use crate::stream::{Fold, InputTaken, MALFORMED_LINE, TurnInput, complete_lines, report_spend};
@@ -19,9 +20,15 @@ pub(super) enum Event {
     },
     Question {
         question: Box<wire::CreateElicitationRequest>,
+        /// The id a reply names it by, where the driver keeps it waiting for one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_id: Option<String>,
     },
     Steer {
         text: String,
+        /// The `reply_id` of the question it answers, unless it is an ordinary steer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answers: Option<String>,
     },
     Spent {
         usage: Usage,
@@ -55,6 +62,7 @@ pub(in crate::vendor::agy) fn fold(index: u32, question: &str, events: &str) -> 
     let mut text = String::new();
     let mut usage = None;
     let mut tool_failure = None;
+    let mut questions = AskedForms::default();
     for line in complete_lines(events) {
         let Ok(event) = serde_json::from_str::<Event>(line) else {
             turn.unrecognised.record(MALFORMED_LINE);
@@ -67,43 +75,44 @@ pub(in crate::vendor::agy) fn fold(index: u32, question: &str, events: &str) -> 
                 input = TurnInput::Open;
                 turn.token_scope = Some(Scope::Turn);
             }
-            Event::Update { update } => match update.update {
-                SessionUpdate::AgentMessageChunk(chunk) => {
-                    if let ContentBlock::Text(chunk) = chunk.content {
-                        text.push_str(&chunk.text);
+            Event::Update { update } => {
+                questions.close_ended(&mut turn, &update.update);
+                match update.update {
+                    SessionUpdate::AgentMessageChunk(chunk) => {
+                        if let ContentBlock::Text(chunk) = chunk.content {
+                            text.push_str(&chunk.text);
+                        }
                     }
+                    SessionUpdate::ToolCall(_) => {
+                        turn.used_tools = true;
+                        flush(&mut turn, &mut text);
+                    }
+                    SessionUpdate::ToolCallUpdate(update)
+                        if update.fields.status == Some(wire::ToolCallStatus::Failed) =>
+                    {
+                        flush(&mut turn, &mut text);
+                        turn.used_tools = true;
+                        let title = update.fields.title.as_deref();
+                        let title = title.unwrap_or(&update.tool_call_id.0);
+                        let failure = format!("agy reported a failed tool call: {title}");
+                        turn.messages.push(Message::synthetic(failure.clone()));
+                        tool_failure = Some(failure);
+                    }
+                    _ => {}
                 }
-                SessionUpdate::ToolCall(_) => {
-                    turn.used_tools = true;
-                    flush(&mut turn, &mut text);
-                }
-                SessionUpdate::ToolCallUpdate(update)
-                    if update.fields.status == Some(wire::ToolCallStatus::Failed) =>
-                {
-                    flush(&mut turn, &mut text);
-                    turn.used_tools = true;
-                    let title = update.fields.title.as_deref();
-                    let title = title.unwrap_or(&update.tool_call_id.0);
-                    let failure = format!("agy reported a failed tool call: {title}");
-                    turn.messages.push(Message::synthetic(failure.clone()));
-                    tool_failure = Some(failure);
-                }
-                _ => {}
-            },
-            Event::Question { question } => {
-                flush(&mut turn, &mut text);
-                turn.record_questions(
-                    vec![QuestionPrompt {
-                        title: question.message,
-                        options: Vec::new(),
-                        multiple: false,
-                    }],
-                    None,
-                    None,
-                );
             }
-            Event::Steer { text: steer } => {
+            Event::Question { question, reply_id } => {
                 flush(&mut turn, &mut text);
+                questions.open(&mut turn, *question, reply_id);
+            }
+            Event::Steer {
+                text: steer,
+                answers,
+            } => {
+                flush(&mut turn, &mut text);
+                if let Some(id) = answers {
+                    turn.close_question(&id);
+                }
                 turn.record_steer(steer);
             }
             Event::Spent { usage: spent } => add_usage(&mut usage, &spent),
@@ -143,6 +152,50 @@ pub(in crate::vendor::agy) fn fold(index: u32, question: &str, events: &str) -> 
         last_result: None,
         taken: InputTaken::default(),
         unfinished: (!text.trim().is_empty()).then_some(text),
+    }
+}
+
+/// The questions the driver keeps waiting, by the tool call whose end closes them.
+#[derive(Default)]
+struct AskedForms(Vec<(wire::ToolCallId, String)>);
+
+impl AskedForms {
+    /// Show what agy asked: each question of a form a caller can answer, and otherwise only that
+    /// agy asked, as the driver declined it.
+    fn open(
+        &mut self,
+        turn: &mut Turn,
+        question: wire::CreateElicitationRequest,
+        reply_id: Option<String>,
+    ) {
+        if let Some((id, form)) = reply_id.zip(QuestionForm::from_request(&question)) {
+            turn.record_questions(form.prompts(), None, Some(&id));
+            self.0.push((form.tool_call, id));
+            return;
+        }
+        let asked = QuestionPrompt {
+            title: question.message,
+            options: Vec::new(),
+            multiple: false,
+        };
+        turn.record_questions(vec![asked], None, None);
+    }
+
+    /// Close the questions of a tool call `update` says has ended, answered or not.
+    fn close_ended(&mut self, turn: &mut Turn, update: &SessionUpdate) {
+        let SessionUpdate::ToolCallUpdate(update) = update else {
+            return;
+        };
+        if let Some(wire::ToolCallStatus::Completed | wire::ToolCallStatus::Failed) =
+            update.fields.status
+        {
+            for (_, id) in self
+                .0
+                .extract_if(.., |(call, _)| *call == update.tool_call_id)
+            {
+                turn.close_question(&id);
+            }
+        }
     }
 }
 

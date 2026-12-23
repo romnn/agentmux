@@ -1,4 +1,9 @@
-//! The form agy's `ask_question` tool sends the client over ACP.
+//! The questions agy asks the client over ACP while a prompt runs, and the caller's answers.
+//!
+//! A form waits here with the responder that answers it, until the caller answers or declines it
+//! through the mailbox, nobody has for [`QUESTION_REPLY_TIMEOUT`], or the turn is cancelled.
+//! ACP confirms no response, and agy's tool ends the same way for an answer and a skipped question,
+//! so an answer is accepted once it is written and recorded.
 //!
 //! agy 1.6.3 asks its Nth question as the property `qN`, a choice of numbered options, and takes
 //! an answer in the caller's own words as `qN_other`.
@@ -6,19 +11,184 @@
 //! has to go to the property that fits it.
 
 use std::collections::BTreeMap;
+use std::io::Write;
 
+use agent_client_protocol::v1::Responder;
 use agent_client_protocol::v1::schema::{
-    CreateElicitationRequest, ElicitationContentValue, ElicitationMode, ElicitationPropertySchema,
-    ElicitationScope, EnumOption, MultiSelectItems,
+    CreateElicitationRequest, CreateElicitationResponse, ElicitationAcceptAction,
+    ElicitationAction, ElicitationContentValue, ElicitationMode, ElicitationPropertySchema,
+    ElicitationScope, EnumOption, MultiSelectItems, SessionId, ToolCallId,
 };
+use tokio::time::Instant;
 
-use crate::driver::mailbox::QuestionAnswer;
+use super::{capture, record};
+use crate::driver::QUESTION_REPLY_TIMEOUT;
+use crate::driver::mailbox::{ClaimedSteer, Mailbox, QuestionAnswer, SteerReply, SteerRequest};
 use crate::transcript::QuestionPrompt;
+
+/// The questions waiting for the caller.
+pub(super) struct Questions {
+    mailbox: Mailbox,
+    waiting: Vec<Waiting>,
+    /// Whether the turn is being stopped, so that nobody is left to answer.
+    stopping: bool,
+}
+
+struct Waiting {
+    /// The id of agy's request, which a reply names.
+    id: String,
+    form: QuestionForm,
+    responder: Responder<CreateElicitationResponse>,
+    expires: Instant,
+}
+
+impl Questions {
+    pub(super) fn new(mailbox: Mailbox) -> Self {
+        Self {
+            mailbox,
+            waiting: Vec::new(),
+            stopping: false,
+        }
+    }
+
+    /// Record what agy asks, and keep it waiting if a caller can answer it: a form of its
+    /// question tool, in the turn's own `session`.
+    pub(super) fn ask(
+        &mut self,
+        request: Box<CreateElicitationRequest>,
+        responder: Responder<CreateElicitationResponse>,
+        session: &SessionId,
+        capture: &mut impl Write,
+    ) -> agent_client_protocol::Result<()> {
+        let form = QuestionForm::from_request(&request)
+            .filter(|form| !self.stopping && form.session == *session);
+        let id = form.as_ref().map(|_| responder.id().to_string());
+        record(
+            capture,
+            &capture::Event::Question {
+                question: request,
+                reply_id: id.clone(),
+            },
+        )?;
+        match form.zip(id) {
+            Some((form, id)) => self.waiting.push(Waiting {
+                id,
+                form,
+                responder,
+                expires: Instant::now() + QUESTION_REPLY_TIMEOUT,
+            }),
+            None => responder.respond(CreateElicitationResponse::new(if self.stopping {
+                ElicitationAction::Cancel
+            } else {
+                ElicitationAction::Decline
+            }))?,
+        }
+        Ok(())
+    }
+
+    /// Send agy the caller's answer to a waiting question, or its decline, and record an answer
+    /// before saying that agy has it.
+    pub(super) fn answer(
+        &mut self,
+        claim: &ClaimedSteer,
+        capture: &mut impl Write,
+    ) -> agent_client_protocol::Result<()> {
+        let SteerRequest::Answer { reply } = &claim.request else {
+            return Ok(());
+        };
+        let Some(index) = self
+            .waiting
+            .iter()
+            .position(|question| Some(question.id.as_str()) == reply.request_id())
+        else {
+            self.reject(claim, "that question is no longer waiting");
+            return Ok(());
+        };
+        let action = match &reply.answers {
+            None => ElicitationAction::Decline,
+            Some(answers) => {
+                let content = self
+                    .waiting
+                    .get(index)
+                    .and_then(|question| question.form.content(answers));
+                let Some(content) = content else {
+                    self.reject(
+                        claim,
+                        "supply one answer of the requested type per question",
+                    );
+                    return Ok(());
+                };
+                ElicitationAction::Accept(ElicitationAcceptAction::new().content(content))
+            }
+        };
+        let question = self.waiting.remove(index);
+        if let Err(error) = question
+            .responder
+            .respond(CreateElicitationResponse::new(action))
+        {
+            self.reject(claim, "agy closed its connection");
+            return Err(error);
+        }
+        if let Some(answers) = &reply.answers {
+            let words = in_words(&question.form, answers);
+            record(
+                capture,
+                &capture::Event::Steer {
+                    text: format!("Answer to delegate question: {words}"),
+                    answers: Some(question.id),
+                },
+            )?;
+        }
+        self.reply(claim, &SteerReply::Accepted);
+        Ok(())
+    }
+
+    fn reject(&self, claim: &ClaimedSteer, reason: &str) {
+        self.reply(
+            claim,
+            &SteerReply::Rejected {
+                reason: reason.to_owned(),
+            },
+        );
+    }
+
+    fn reply(&self, claim: &ClaimedSteer, reply: &SteerReply) {
+        if let Err(error) = self.mailbox.write_reply(claim, reply) {
+            tracing::warn!(%error, "cannot answer a reply to agy's question");
+        }
+    }
+
+    /// Decline the questions nobody answered in time.
+    pub(super) fn expire(&mut self) -> agent_client_protocol::Result<()> {
+        let now = Instant::now();
+        for question in self
+            .waiting
+            .extract_if(.., |question| now >= question.expires)
+        {
+            question
+                .responder
+                .respond(CreateElicitationResponse::new(ElicitationAction::Decline))?;
+        }
+        Ok(())
+    }
+
+    /// Cancel every question, and each that still comes: the turn is being stopped.
+    pub(super) fn stop(&mut self) -> agent_client_protocol::Result<()> {
+        self.stopping = true;
+        for question in self.waiting.drain(..) {
+            question
+                .responder
+                .respond(CreateElicitationResponse::new(ElicitationAction::Cancel))?;
+        }
+        Ok(())
+    }
+}
 
 /// The questions of one `ask_question` call.
 pub(super) struct QuestionForm {
-    /// The id of the call, which a reply names.
-    pub(super) id: String,
+    session: SessionId,
+    /// The call, whose end closes the questions.
+    pub(super) tool_call: ToolCallId,
     questions: Vec<Question>,
 }
 
@@ -68,7 +238,8 @@ impl QuestionForm {
         // The properties come sorted by name, which puts the tenth question before the second.
         questions.sort_by_key(|question| question.number);
         (!questions.is_empty()).then_some(Self {
-            id: scope.tool_call_id.as_ref()?.0.to_string(),
+            session: scope.session_id.clone(),
+            tool_call: scope.tool_call_id.clone()?,
             questions,
         })
     }
@@ -126,6 +297,22 @@ impl QuestionForm {
     }
 }
 
+/// `answers` as the transcript records them: each under its question's title.
+fn in_words(form: &QuestionForm, answers: &[QuestionAnswer]) -> serde_json::Value {
+    form.questions
+        .iter()
+        .zip(answers)
+        .map(|(question, answer)| {
+            let answer = match answer {
+                QuestionAnswer::Text(text) => text.as_str().into(),
+                QuestionAnswer::Choices(choices) => choices.as_slice().into(),
+            };
+            (question.title.clone(), answer)
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
 /// What ends the name of the property that takes an answer in the caller's own words.
 const OTHER: &str = "_other";
 
@@ -167,7 +354,7 @@ mod tests {
     #[gtest]
     fn each_question_shows_its_own_title_and_options() -> Result<()> {
         let form = form()?;
-        assert_that!(form.id, eq("call-1"));
+        assert_that!(form.tool_call, eq(&ToolCallId::new("call-1")));
         let titles: Vec<String> = form
             .prompts()
             .into_iter()

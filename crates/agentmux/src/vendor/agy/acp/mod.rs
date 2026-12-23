@@ -9,7 +9,7 @@ mod questions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use agent_client_protocol::v1::{ConnectionTo, schema as wire};
+use agent_client_protocol::v1::{ConnectionTo, Responder, schema as wire};
 use agent_client_protocol::{Agent, ByteStreams, Client, schema::ProtocolVersion};
 use blocking::Unblock;
 use serde::{Deserialize, Serialize};
@@ -178,10 +178,9 @@ async fn connect(
         )
         .on_receive_request(
             async move |request: wire::CreateElicitationRequest, responder, _| {
-                let _ = questions.send(Traffic::Question(Box::new(request)));
-                responder.respond(wire::CreateElicitationResponse::new(
-                    wire::ElicitationAction::Decline,
-                ))
+                // One dropped unanswered, as before the prompt or after it, gets an error.
+                let _ = questions.send(Traffic::Question(Box::new(request), responder));
+                Ok(())
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -306,7 +305,10 @@ async fn setup(
 
 enum Traffic {
     Update(Box<wire::SessionNotification>),
-    Question(Box<wire::CreateElicitationRequest>),
+    Question(
+        Box<wire::CreateElicitationRequest>,
+        Responder<wire::CreateElicitationResponse>,
+    ),
     Finished {
         prompt: u64,
         result: prompts::PromptResult,
@@ -361,6 +363,7 @@ async fn cancel_prompt(
     connection: &ConnectionTo<Agent>,
     prompting: &mut Prompting,
 ) -> agent_client_protocol::Result<()> {
+    prompting.questions.stop()?;
     connection.send_notification(wire::CancelNotification::new(prompting.session.clone()))?;
     let drain = async {
         while let Some(message) = prompting.receiver.recv().await {
@@ -378,12 +381,36 @@ async fn cancel_prompt(
 struct Prompting {
     session: wire::SessionId,
     receiver: UnboundedReceiver<Traffic>,
+    mailbox: Mailbox,
     prompts: prompts::Prompts,
+    questions: questions::Questions,
     progress: prompts::Progress,
     capture: std::io::BufWriter<std::io::Stdout>,
 }
 
 impl Prompting {
+    /// Serve the caller's oldest request, and return the prompt a steer calls for.
+    ///
+    /// An answer is served while a steer is in flight, too, since agy may be waiting for it.
+    fn serve_mailbox(&mut self) -> agent_client_protocol::Result<Option<(u64, String)>> {
+        let claim = if self.prompts.steering() {
+            self.mailbox.claim_answer()
+        } else {
+            self.mailbox.claim_next()
+        };
+        let Some(claim) = claim else {
+            return Ok(None);
+        };
+        self.progress.update();
+        match claim.request.message().map(str::to_owned) {
+            Some(text) => Ok(Some((self.prompts.replace(claim), text))),
+            None => {
+                self.questions.answer(&claim, &mut self.capture)?;
+                Ok(None)
+            }
+        }
+    }
+
     /// Apply one ACP message, and return the turn's result once its last prompt has answered.
     fn take(&mut self, message: Traffic) -> agent_client_protocol::Result<Option<prompts::Ended>> {
         match message {
@@ -395,9 +422,10 @@ impl Prompting {
             Traffic::Finished { prompt, result } => {
                 return self.prompts.finish(prompt, result, &mut self.capture);
             }
-            Traffic::Question(question) => {
+            Traffic::Question(question, responder) => {
                 self.progress.update();
-                record(&mut self.capture, &capture::Event::Question { question })?;
+                self.questions
+                    .ask(question, responder, &self.session, &mut self.capture)?;
             }
             Traffic::Update(_) => {}
         }
@@ -433,7 +461,9 @@ async fn run_turn(
     let mut prompting = Prompting {
         session,
         receiver,
+        mailbox: plan.mailbox(),
         prompts: prompts::Prompts::new(plan.mailbox()),
+        questions: questions::Questions::new(plan.mailbox()),
         progress: prompts::Progress::new(),
         capture,
     };
@@ -464,8 +494,8 @@ async fn run_turn(
                     record(&mut prompting.capture, &failed)?;
                     return Ok((DriverOutcome::TurnEnded, prompting.progress.still_running()));
                 }
-                if let Some((prompt, text)) = prompting.prompts.next() {
-                    prompting.progress.update();
+                prompting.questions.expire()?;
+                if let Some((prompt, text)) = prompting.serve_mailbox()? {
                     send_prompt(connection, &prompting.session, text, prompt, &traffic)?;
                 }
             }
