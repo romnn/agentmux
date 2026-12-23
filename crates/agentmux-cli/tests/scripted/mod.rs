@@ -121,17 +121,16 @@ fn write_reply(mut stream: TcpStream, reply: Reply) {
         {body}",
         body.len()
     );
-    stream.set_nonblocking(true).ok();
-    let mut rest = [0_u8; 64];
-    let unread = stream.peek(&mut rest);
-    stream.set_nonblocking(false).ok();
     let wrote = stream.write_all(response.as_bytes());
-    let failed = stream.take_error();
-    let at = std::time::SystemTime::now();
-    eprintln!(
-        "DIAG {at:?} peer={:?} unread={unread:?} wrote={wrote:?} error={failed:?}",
-        stream.peer_addr()
-    );
+    if std::env::var_os("AGY_LINGER").is_some() {
+        // The client closes first, once it has read the whole reply.
+        stream.shutdown(std::net::Shutdown::Write).ok();
+        std::io::copy(&mut stream, &mut std::io::sink()).ok();
+    }
+    drop(stream);
+    if wrote.is_err() {
+        eprintln!("DIAG wrote={wrote:?}");
+    }
 }
 
 /// The HTTP request on `stream`, which every CLI's client sends with a `content-length`.
