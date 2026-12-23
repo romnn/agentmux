@@ -402,13 +402,11 @@ impl Prompting {
             return Ok(None);
         };
         self.progress.update();
-        match claim.request.message().map(str::to_owned) {
-            Some(text) => Ok(Some((self.prompts.replace(claim), text))),
-            None => {
-                self.questions.answer(&claim, &mut self.capture)?;
-                Ok(None)
-            }
+        if let Some(text) = claim.request.message().map(str::to_owned) {
+            return Ok(Some((self.prompts.replace(claim), text)));
         }
+        self.questions.answer(&claim, &mut self.capture)?;
+        Ok(None)
     }
 
     /// Apply one ACP message, and return the turn's result once its last prompt has answered.

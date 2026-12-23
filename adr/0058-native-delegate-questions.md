@@ -19,14 +19,19 @@ one answer per prompt, or declines the whole request.
 `can_use_tool` for `AskUserQuestion` over stdio. Other tool approval requests from Claude are
 denied. OpenCode opens the built-in question tool under the same read-only session rules and
 answers `form.created` through the corresponding form endpoint. Plugin permission requests still
-receive rejection. The Claude supervisor and OpenCode driver decline unanswered requests after
-two minutes. The native tool result or form resolution closes the reply target in the fold.
+receive rejection. The Claude supervisor and the OpenCode and agy ACP drivers decline unanswered
+requests after two minutes. The native tool result or form resolution closes the reply target in the fold.
 Whether Claude took an answer is read from that same fold, as it is for a steer, so an answer is
 never reported accepted while the transcript leaves it out. The tool result names the question and
 not who answered it, so the supervisor sends each question one reply, a caller's answer or its own
 decline, and marks a caller's answer in the mailbox as that reply before writing it
 (`Mailbox::mark_sent`). The caller whose answer carries the mark reads what Claude made of it from
 the fold; the supervisor says nothing more of an answer unless it could not write it.
+agy's ACP driver holds the `elicitation/create` request of agy's `ask_question` tool and answers it
+as ACP's form, with an option's id or, in the field agy gives for it, the caller's own words. Any
+other form is declined at once. ACP confirms no response, and agy ends the tool the same way for an
+answer and for a question it takes as skipped, so an answer counts as accepted once the driver has
+written it to agy and recorded it. The end of the tool call closes a declined question.
 Claude's control channel follows its opted-in session state to idle, with the result as the
 fallback for older CLIs. Ordinary steering still ends at the first result.
 

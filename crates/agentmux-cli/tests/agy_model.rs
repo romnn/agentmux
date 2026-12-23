@@ -25,9 +25,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agentmux::delegate::{AccountChoice, Delegate, Isolation, ModelId, Permissions, SandboxMode};
+use agentmux::driver::mailbox::{QuestionAnswer, QuestionReply};
 use agentmux::launch::ProcessLauncher;
 use agentmux::left_running::{LeftCommand, ProcessFate};
-use agentmux::run::{Retention, RunStore, StartRequest};
+use agentmux::run::{Retention, RunStore, SettledOrAsked, StartRequest, TurnRef};
 use agentmux::transcript::Outcome;
 use googletest::prelude::*;
 use indoc::formatdoc;
@@ -280,6 +281,58 @@ async fn consult(
     call: Value,
     reply: &str,
 ) -> Result<Consulted> {
+    let script = Script {
+        call,
+        reply,
+        answers: None,
+    };
+    consult_scripted(root, launch, sandbox, checkout, question, script).await
+}
+
+/// Wait for the first question of `turn`, and answer it.
+async fn answer_first_question(
+    store: &RunStore,
+    turn: &TurnRef,
+    answers: Option<Vec<QuestionAnswer>>,
+) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + TURN_WAIT;
+    let asked = store
+        .wait_for_settlement_or_delegate_question(turn, 0, Some(deadline))
+        .await?;
+    let Some(SettledOrAsked::Asked(status)) = asked else {
+        store.cancel(turn.run_id()).await?;
+        return Err("agy should have asked before it settled").or_fail();
+    };
+    let asked = status.delegate_questions.first().or_fail()?;
+    let reply_to = asked.question.reply_to.clone().or_fail()?;
+    store
+        .answer_question(turn.run_id(), QuestionReply { reply_to, answers })
+        .await?;
+    Ok(())
+}
+
+/// What the model does in a consultation: the call it makes, and what it says once that is done.
+struct Script<'a> {
+    call: Value,
+    reply: &'a str,
+    /// The caller's answers, where the call asks a question.
+    answers: Option<Vec<QuestionAnswer>>,
+}
+
+/// A [`consult`] that follows `script`.
+async fn consult_scripted(
+    root: &Path,
+    launch: Option<&str>,
+    sandbox: SandboxMode,
+    checkout: &Path,
+    question: &str,
+    script: Script<'_>,
+) -> Result<Consulted> {
+    let Script {
+        call,
+        reply,
+        answers,
+    } = script;
     let gemini = gemini(question, call, reply)?;
     let home = root.join("home");
     let settings = home.join(".gemini/antigravity-cli");
@@ -345,6 +398,9 @@ async fn consult(
     })?;
     let id = started.run_id.clone();
     let turn = store.pin_turn(&id, Some(1))?;
+    if answers.is_some() {
+        answer_first_question(&store, &turn, answers).await?;
+    }
     let settled = tokio::time::timeout(TURN_WAIT, store.wait_for_settlement(&turn)).await;
     if settled.is_err() {
         store.cancel(&id).await?;
@@ -510,6 +566,60 @@ async fn a_command_agy_left_running_as_a_daemon_is_named() -> Result<()> {
     assert_that!(
         consulted.transcript,
         contains_substring("the delegate was still running 1 background command: Slow daemon")
+    );
+    Ok(())
+}
+
+/// agy's questions over ACP are answered while the turn runs: the model reads the option chosen
+/// and the caller's own words, for one choice and for several.
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs agy installed; CI's agy job runs it"]
+async fn a_question_agy_asks_over_acp_is_answered() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let checkout = root.path().join("checkout");
+    std::fs::create_dir_all(checkout.join(".git")).or_fail()?;
+    let call = json!({"functionCall": {"name": "ask_question", "args": {"questions": [
+        {"question": "Which direction?", "options": ["Left", "Right"]},
+        {"question": "Which colors?", "options": ["Red", "Green"], "is_multi_select": true},
+    ]}}});
+    let consulted = consult_scripted(
+        root.path(),
+        None,
+        SandboxMode::ReadOnly,
+        &checkout,
+        "Ask before you choose.",
+        Script {
+            call,
+            reply: "Right it is.",
+            answers: Some(vec![
+                QuestionAnswer::Text("Right".to_owned()),
+                QuestionAnswer::Choices(vec!["Green".to_owned(), "teal".to_owned()]),
+            ]),
+        },
+    )
+    .await?;
+
+    assert_that!(
+        consulted.seen,
+        elements_are![
+            eq(&Seen::Question),
+            matches_pattern!(Seen::ToolResult(all!(
+                contains_substring("Right"),
+                contains_substring("Green, teal")
+            )))
+        ]
+    );
+    assert_that!(
+        consulted.transcript,
+        all!(
+            contains_substring("Which direction?"),
+            contains_substring("Which colors?"),
+            contains_substring(
+                r#"Answer to delegate question: {"Which direction?":"Right","Which colors?":["Green","teal"]}"#
+            ),
+            contains_substring("Right it is.")
+        )
     );
     Ok(())
 }

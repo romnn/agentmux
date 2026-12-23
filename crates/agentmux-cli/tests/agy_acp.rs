@@ -303,8 +303,8 @@ fn answer_agy_got(run: &TestRun) -> Result<serde_json::Value> {
     response.get("result").cloned().or_fail()
 }
 
-fn text(answer: &str) -> Option<Vec<QuestionAnswer>> {
-    Some(vec![QuestionAnswer::Text(answer.to_owned())])
+fn text(answer: &str) -> Vec<QuestionAnswer> {
+    vec![QuestionAnswer::Text(answer.to_owned())]
 }
 
 /// A caller answers agy's question, or declines it, while the turn runs: agy gets the option's id
@@ -315,12 +315,12 @@ fn text(answer: &str) -> Option<Vec<QuestionAnswer>> {
 async fn a_question_is_answered_while_the_turn_runs() -> Result<()> {
     for (answers, sent, shown) in [
         (
-            text("Right"),
+            Some(text("Right")),
             serde_json::json!({"action": "accept", "content": {"q1": "2"}}),
             Some(r#"{"Which direction?":"Right"}"#),
         ),
         (
-            text("Straight on"),
+            Some(text("Straight on")),
             serde_json::json!({"action": "accept", "content": {"q1_other": "Straight on"}}),
             Some(r#"{"Which direction?":"Straight on"}"#),
         ),
@@ -387,7 +387,7 @@ async fn a_question_closes_with_its_answer_or_its_turn() -> Result<()> {
     let (run, reply_to) = start_asking("trial with a question and work after it").await?;
     let reply = QuestionReply {
         reply_to,
-        answers: text("Left"),
+        answers: Some(text("Left")),
     };
     let status = run.store.answer_question(&run.id, reply.clone()).await?;
     assert_that!(

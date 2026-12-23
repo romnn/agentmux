@@ -37,6 +37,9 @@
 - **A late answer to a Claude question is refused at once after Claude's first result, too,** where its
   caller waited 15 seconds to be told that it was not picked up.
 
+- **A question agy asks over ACP can be answered while the turn runs,** with `steer --reply-to` as for
+  Claude and opencode, where it was declined at once; the transcript shows its options.
+
 ## v0.8.0
 
 - **Breaking: `wait` exits 13 for a completed turn that left work running,** where it exited 0;
