@@ -4,6 +4,7 @@ mod capture;
 mod native;
 mod profile;
 mod prompts;
+mod questions;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
