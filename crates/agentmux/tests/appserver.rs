@@ -381,6 +381,14 @@ fn a_steered_turn_records_the_instruction_where_it_joined() -> Result<()> {
             .and_then(|message| message.pointer("/params/expectedTurnId")),
         some(eq(&json!(TURN_ID)))
     );
+    assert_that!(
+        steers
+            .first()
+            .and_then(|message| message.pointer("/params/input")),
+        some(eq(
+            &json!([{"type": "text", "text": "Only look at the auth module."}])
+        ))
+    );
     // The handshake asked the server to leave out the token-by-token deltas, but for a reply's.
     let opted_out = client_messages_for_method(&run, "initialize")
         .first()
@@ -2119,14 +2127,15 @@ fn concurrent_steers_are_each_answered_with_their_own_outcome() -> Result<()> {
                 // The accepted one is not answered until its sender has heard, so its joining
                 // alone accepts it, and is then answered twice.
                 join_steer(peer, &accept)?;
-                wait_for_signal(&senders_replied_to);
+                let accepted_unanswered = wait_for_signal(&senders_replied_to);
                 peer.reply(&accept, &fixtures::turn_steer_response(TURN_ID))?;
                 peer.reply(&accept, &fixtures::turn_steer_response(TURN_ID))?;
                 peer.send(&Message::Response {
                     id: RequestId::Integer(424_242),
                     outcome: Ok(json!({"turnId": TURN_ID})),
                 })?;
-                complete_turn_with_reply(peer, "done")
+                complete_turn_with_reply(peer, "done")?;
+                Ok(accepted_unanswered)
             },
             |plan| {
                 let mailbox = Mailbox::new(plan.mailbox_dir());
@@ -2141,6 +2150,8 @@ fn concurrent_steers_are_each_answered_with_their_own_outcome() -> Result<()> {
             },
         )?;
 
+    // Both senders heard before the accepted steer's request was answered.
+    assert_that!(run.script_result, eq(true));
     let (keep, drop) = replies;
     assert_that!(keep, some(eq(&SteerReply::Accepted)));
     assert_that!(

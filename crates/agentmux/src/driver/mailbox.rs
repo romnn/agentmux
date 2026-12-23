@@ -80,7 +80,7 @@ fn id_of(stem: &str) -> Option<Uuid> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum SteerReply {
-    /// It joined the running turn, and the transcript holds it.
+    /// The server confirmed it.
     Accepted,
     /// The server, or the driver, refused it; it was not delivered.
     Rejected {
