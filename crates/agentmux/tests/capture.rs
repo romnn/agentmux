@@ -1533,15 +1533,15 @@ fn an_unknown_agy_model_is_model_unavailable() {
 
 /// A turn agentmux gave up on is no rate limit, though it names a tool call after one: only what
 /// agy reported failing can schedule an automatic resume.
+///
+/// The name is a field of its own, so an earlier release reads the same failure without it.
 #[gtest]
 fn a_stalled_agy_turn_is_never_classified_by_the_tool_it_names() {
-    let detail = "agy made no progress for 120 minutes with its tool call `Individual quota \
-                  reached. Resets in 1h2m3s.` still open, and never ended the turn";
-    let outcome_of = |event: &str| {
-        let ended = serde_json::json!({"agy_acp": event, "detail": detail});
+    let quota = "Individual quota reached. Resets in 1h2m3s.";
+    let outcome_of = |failed: serde_json::Value| {
         let events = indoc::formatdoc! {r#"
             {{"agy_acp":"started","session":"s-1","model":"gemini-4-neon"}}
-            {ended}
+            {failed}
         "#};
         agentmux::stream::fold(Vendor::Agy, 0, "q", &events)
             .turn
@@ -1549,15 +1549,19 @@ fn a_stalled_agy_turn_is_never_classified_by_the_tool_it_names() {
     };
 
     assert_that!(
-        outcome_of("stalled"),
+        outcome_of(serde_json::json!({
+            "agy_acp": "failed",
+            "detail": "agy made no progress for 120 minutes and never ended the turn",
+            "open_call": quota,
+        })),
         matches_pattern!(Outcome::Failed {
             kind: eq(&FailureKind::Unclassified),
-            detail: eq(detail),
+            detail: ends_with(format!("with its tool call `{quota}` still open")),
         })
     );
     // The same words from agy itself are its quota error.
     assert_that!(
-        outcome_of("failed"),
+        outcome_of(serde_json::json!({"agy_acp": "failed", "detail": quota})),
         matches_pattern!(Outcome::Failed {
             kind: eq(&FailureKind::RateLimited),
             ..

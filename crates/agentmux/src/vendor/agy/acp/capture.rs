@@ -32,10 +32,12 @@ pub(super) enum Event {
     },
     Failed {
         detail: String,
-    },
-    /// agentmux gave up a turn on which agy made no progress.
-    Stalled {
-        detail: String,
+        /// The name of the tool call still open when agentmux gave up on a silent turn.
+        ///
+        /// Apart from `detail`, whose text decides the kind of failure: a call can be named after
+        /// a provider's error.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        open_call: Option<String>,
     },
 }
 
@@ -114,13 +116,8 @@ pub(in crate::vendor::agy) fn fold(index: u32, question: &str, events: &str) -> 
                 );
                 break;
             }
-            Event::Failed { detail } => {
-                turn.outcome = failure(detail);
-                break;
-            }
-            Event::Stalled { detail } => {
-                // Never classified by its text: it can name a tool call after a provider's error.
-                turn.outcome = unclassified(detail);
+            Event::Failed { detail, open_call } => {
+                turn.outcome = failure(detail, open_call.as_deref());
                 break;
             }
         }
@@ -150,7 +147,7 @@ fn outcome(
     if reason != StopReason::Cancelled
         && let Some(detail) = native_error
     {
-        return failure(detail);
+        return failure(detail, None);
     }
     match reason {
         StopReason::EndTurn | StopReason::Refusal if let Some(detail) = terminal_warning(text) => {
@@ -212,7 +209,7 @@ fn unclassified(detail: String) -> Outcome {
     }
 }
 
-fn failure(detail: String) -> Outcome {
+fn failure(detail: String, open_call: Option<&str>) -> Outcome {
     let kind = if detail.contains("RESOURCE_EXHAUSTED (code 429)")
         || detail.contains("reason:QUOTA_EXHAUSTED")
         || (detail.contains("Error 429, Message:") && detail.contains("Status: RESOURCE_EXHAUSTED"))
@@ -220,6 +217,10 @@ fn failure(detail: String) -> Outcome {
         FailureKind::RateLimited
     } else {
         crate::vendor::agy::fold::classify(&detail)
+    };
+    let detail = match open_call {
+        Some(call) => format!("{detail}, with its tool call `{call}` still open"),
+        None => detail,
     };
     Outcome::Failed { kind, detail }
 }

@@ -292,25 +292,21 @@ impl Progress {
         call.label = text("toolSummary").or(call.label.take());
     }
 
-    /// Why agy is taken to have stopped, once it has made no progress for as long as it may.
-    pub(super) fn stalled(&self) -> Option<String> {
+    /// The failure of a turn on which agy has made no progress for as long as it may.
+    pub(super) fn stalled(&self) -> Option<capture::Event> {
         let open = self.tools.first();
         let limit = if open.is_some() {
             TOOL_SILENCE_LIMIT
         } else {
             SILENCE_LIMIT
         };
-        if self.last.elapsed() < limit {
-            return None;
-        }
-        let minutes = limit.as_secs() / 60;
-        let during = open.map_or_else(String::new, |(id, call)| {
-            let tool = bounded_name(call.label.as_deref().unwrap_or(&id.0));
-            format!(" with its tool call `{tool}` still open")
-        });
-        Some(format!(
-            "agy made no progress for {minutes} minutes{during}, and never ended the turn"
-        ))
+        (self.last.elapsed() >= limit).then(|| capture::Event::Failed {
+            detail: format!(
+                "agy made no progress for {} minutes and never ended the turn",
+                limit.as_secs() / 60
+            ),
+            open_call: open.map(|(id, call)| bounded_name(call.label.as_deref().unwrap_or(&id.0))),
+        })
     }
 
     /// The commands agy had started, or was still asking leave to start, when it ended the turn.
@@ -397,6 +393,10 @@ mod tests {
     #[gtest]
     #[tokio::test(start_paused = true)]
     async fn a_silent_prompt_is_given_up_later_with_a_tool_call_open() {
+        let stalled = |progress: &Progress| match progress.stalled()? {
+            capture::Event::Failed { detail, open_call } => Some((detail, open_call)),
+            _ => None,
+        };
         let mut progress = Progress::new();
         let id = ToolCallId::new("shell");
         let update = |fields| {
@@ -408,21 +408,21 @@ mod tests {
                 .raw_input(serde_json::json!({"toolSummary": "Build package"})),
         ));
         tokio::time::advance(Duration::from_mins(119)).await;
-        assert_that!(progress.stalled(), none());
+        assert_that!(stalled(&progress), none());
 
         // Output that comes without a status is progress too.
         progress.observe(&update(
             ToolCallUpdateFields::new().content(vec!["Compiling".into()]),
         ));
         tokio::time::advance(Duration::from_mins(119)).await;
-        assert_that!(progress.stalled(), none());
+        assert_that!(stalled(&progress), none());
         tokio::time::advance(Duration::from_mins(1)).await;
         assert_that!(
-            progress.stalled(),
-            some(eq(
-                "agy made no progress for 120 minutes with its tool call `Build package` still \
-                 open, and never ended the turn"
-            ))
+            stalled(&progress),
+            some(eq(&(
+                "agy made no progress for 120 minutes and never ended the turn".to_owned(),
+                Some("Build package".to_owned())
+            )))
         );
 
         // Once it has finished, the shorter limit holds.
@@ -430,13 +430,14 @@ mod tests {
             ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
         ));
         tokio::time::advance(Duration::from_mins(14)).await;
-        assert_that!(progress.stalled(), none());
+        assert_that!(stalled(&progress), none());
         tokio::time::advance(Duration::from_mins(1)).await;
         assert_that!(
-            progress.stalled(),
-            some(eq(
-                "agy made no progress for 15 minutes, and never ended the turn"
-            ))
+            stalled(&progress),
+            some(eq(&(
+                "agy made no progress for 15 minutes and never ended the turn".to_owned(),
+                None
+            )))
         );
     }
 }
