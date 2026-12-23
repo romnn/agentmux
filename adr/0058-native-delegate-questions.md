@@ -31,7 +31,8 @@ agy's ACP driver holds the `elicitation/create` request of agy's `ask_question` 
 as ACP's form, with an option's id or, in the field agy gives for it, the caller's own words. Any
 other form is declined at once. ACP confirms no response, and agy ends the tool the same way for an
 answer and for a question it takes as skipped, so an answer counts as accepted once the driver has
-written it to agy and recorded it. The end of the tool call closes a declined question.
+written it to agy and recorded it, which closes the question, as a decline does. The end of the
+tool call closes one that nobody answered.
 Claude's control channel follows its opted-in session state to idle, with the result as the
 fallback for older CLIs. Ordinary steering still ends at the first result.
 

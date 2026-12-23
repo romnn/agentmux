@@ -615,9 +615,7 @@ async fn a_question_agy_asks_over_acp_is_answered() -> Result<()> {
         all!(
             contains_substring("Which direction?"),
             contains_substring("Which colors?"),
-            contains_substring(
-                r#"Answer to delegate question: {"Which direction?":"Right","Which colors?":["Green","teal"]}"#
-            ),
+            contains_substring(r#"Answer to delegate question: ["Right",["Green","teal"]]"#),
             contains_substring("Right it is.")
         )
     );

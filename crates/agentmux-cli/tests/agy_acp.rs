@@ -107,9 +107,9 @@ const AGY: &str = indoc! {r#"
         printf '{"jsonrpc":"2.0","id":77,"method":"elicitation/create","params":{%s,"toolCallId":"ask","mode":"form","message":"The agent has a question.","requestedSchema":{"type":"object","properties":{"q1":{"type":"string","title":"Which direction?","oneOf":[{"const":"1","title":"Left"},{"const":"2","title":"Right"}]},"q1_other":{"type":"string","title":"Other"}}}}}\n' "$session"
         IFS= read -r answer
         printf '%s\n' "$answer" > "$HOME/answer"
+        case "$original" in *"whose tool goes on"*) while IFS= read -r line; do case "$line" in *session/cancel*) break;; esac; done;; esac
         tool tool_call_update completed
         update 'Thanks'
-        case "$original" in *"and work after it"*) while IFS= read -r line; do case "$line" in *session/cancel*) break;; esac; done;; esac
         reply "$original" "$result"
         exit 0
         ;;
@@ -317,14 +317,14 @@ async fn a_question_is_answered_while_the_turn_runs() -> Result<()> {
         (
             Some(text("Right")),
             serde_json::json!({"action": "accept", "content": {"q1": "2"}}),
-            Some(r#"{"Which direction?":"Right"}"#),
+            r#"["Right"]"#,
         ),
         (
             Some(text("Straight on")),
             serde_json::json!({"action": "accept", "content": {"q1_other": "Straight on"}}),
-            Some(r#"{"Which direction?":"Straight on"}"#),
+            r#"["Straight on"]"#,
         ),
-        (None, serde_json::json!({"action": "decline"}), None),
+        (None, serde_json::json!({"action": "decline"}), "declined"),
     ] {
         let (run, reply_to) = start_asking("trial with a question").await?;
         let TestRun { store, id, .. } = &run;
@@ -363,47 +363,40 @@ async fn a_question_is_answered_while_the_turn_runs() -> Result<()> {
                 contains_substring("Left")
             )
         );
-        match shown {
-            Some(answer) => assert_that!(
-                transcript,
-                contains_substring(format!("Answer to delegate question: {answer}"))
-            ),
-            None => assert_that!(
-                transcript,
-                not(contains_substring("Answer to delegate question"))
-            ),
-        }
+        assert_that!(
+            transcript,
+            contains_substring(format!("Answer to delegate question: {shown}"))
+        );
         // Answered once, the question takes no more.
         assert_that!(store.answer_question(id, reply).await, err(anything()));
     }
     Ok(())
 }
 
-/// Once answered, a question's target is gone while the turn still runs, and a turn cancelled with
-/// a question open cancels the question, so agy is not left waiting on it.
+/// Once answered or declined, a question's target is gone, though agy's tool call goes on, and a
+/// turn cancelled with a question open cancels the question, so agy is not left waiting on it.
 #[gtest]
 #[tokio::test]
 async fn a_question_closes_with_its_answer_or_its_turn() -> Result<()> {
-    let (run, reply_to) = start_asking("trial with a question and work after it").await?;
-    let reply = QuestionReply {
-        reply_to,
-        answers: Some(text("Left")),
-    };
-    let status = run.store.answer_question(&run.id, reply.clone()).await?;
-    assert_that!(
-        status
-            .delegate_questions
-            .first()
-            .or_fail()?
-            .question
-            .reply_to,
-        none()
-    );
-    assert_that!(
-        run.store.answer_question(&run.id, reply).await,
-        err(displays_as(contains_substring("1:77")))
-    );
-    run.store.cancel(&run.id).await?;
+    for answers in [Some(text("Left")), None] {
+        let (run, reply_to) = start_asking("trial with a question whose tool goes on").await?;
+        let reply = QuestionReply { reply_to, answers };
+        let status = run.store.answer_question(&run.id, reply.clone()).await?;
+        assert_that!(
+            status
+                .delegate_questions
+                .first()
+                .or_fail()?
+                .question
+                .reply_to,
+            none()
+        );
+        assert_that!(
+            run.store.answer_question(&run.id, reply).await,
+            err(displays_as(contains_substring("1:77")))
+        );
+        run.store.cancel(&run.id).await?;
+    }
 
     let (run, _) = start_asking("trial with a question").await?;
     run.store.cancel(&run.id).await?;

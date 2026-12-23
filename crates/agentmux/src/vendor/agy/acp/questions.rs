@@ -86,8 +86,8 @@ impl Questions {
         Ok(())
     }
 
-    /// Send agy the caller's answer to a waiting question, or its decline, and record an answer
-    /// before saying that agy has it.
+    /// Send agy the caller's answer to a waiting question, or its decline, and record it, which
+    /// closes the question, before saying that agy has it.
     pub(super) fn answer(
         &mut self,
         claim: &ClaimedSteer,
@@ -129,16 +129,17 @@ impl Questions {
             self.reject(claim, "agy closed its connection");
             return Err(error);
         }
-        if let Some(answers) = &reply.answers {
-            let words = in_words(&question.form, answers);
-            record(
-                capture,
-                &capture::Event::Steer {
-                    text: format!("Answer to delegate question: {words}"),
-                    answers: Some(question.id),
-                },
-            )?;
-        }
+        let words = match &reply.answers {
+            Some(answers) => serde_json::json!(answers).to_string(),
+            None => "declined".to_owned(),
+        };
+        record(
+            capture,
+            &capture::Event::Steer {
+                text: format!("Answer to delegate question: {words}"),
+                answers: Some(question.id),
+            },
+        )?;
         self.reply(claim, &SteerReply::Accepted);
         Ok(())
     }
@@ -295,22 +296,6 @@ impl QuestionForm {
         }
         Some(content)
     }
-}
-
-/// `answers` as the transcript records them: each under its question's title.
-fn in_words(form: &QuestionForm, answers: &[QuestionAnswer]) -> serde_json::Value {
-    form.questions
-        .iter()
-        .zip(answers)
-        .map(|(question, answer)| {
-            let answer = match answer {
-                QuestionAnswer::Text(text) => text.as_str().into(),
-                QuestionAnswer::Choices(choices) => choices.as_slice().into(),
-            };
-            (question.title.clone(), answer)
-        })
-        .collect::<serde_json::Map<_, _>>()
-        .into()
 }
 
 /// What ends the name of the property that takes an answer in the caller's own words.
