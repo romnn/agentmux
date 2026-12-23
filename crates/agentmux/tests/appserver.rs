@@ -24,7 +24,7 @@ use agentmux::transcript::{MessageSource, Outcome, UnrecognisedEvents, render_tu
 use agentmux::vendor::codex::{AppServerSettings, CodexPermissions};
 use codex_app_server_mock::conformance::{self, Side};
 use codex_app_server_mock::fixtures::{self, THREAD_ID, TURN_ID, TokenCounts};
-use codex_app_server_mock::{Peer, PeerError};
+use codex_app_server_mock::{Peer, PeerError, ReceivedRequest};
 use codex_app_server_protocol::envelope::{METHOD_NOT_FOUND, Message, RequestId};
 use codex_app_server_protocol::methods;
 use codex_app_server_protocol::types::{TurnStatus, UserInput};
@@ -295,6 +295,24 @@ fn complete_turn_with_reply(peer: &mut Peer, text: &str) -> std::result::Result<
     send_turn_completion(peer, TurnStatus::Completed, Vec::new())
 }
 
+/// Put the steer in the turn's conversation, as codex does once the delegate is given it.
+fn join_steer(
+    peer: &mut Peer,
+    steer: &ReceivedRequest<methods::TurnSteer>,
+) -> std::result::Result<(), PeerError> {
+    let message = fixtures::steered_message(&steer.params);
+    peer.notify::<methods::ItemCompleted>(&fixtures::item_completed(THREAD_ID, TURN_ID, message))
+}
+
+/// Queue the steer and put it in the turn's conversation, in the order codex usually does.
+fn take_steer(
+    peer: &mut Peer,
+    steer: &ReceivedRequest<methods::TurnSteer>,
+) -> std::result::Result<(), PeerError> {
+    peer.reply(steer, &fixtures::turn_steer_response(TURN_ID))?;
+    join_steer(peer, steer)
+}
+
 /// The end of the turn, in `status`, with the items the turn records.
 fn send_turn_completion(
     peer: &mut Peer,
@@ -318,7 +336,7 @@ const PLAN: &str = indoc::indoc! {"
 /// shows the instruction as a user turn-fragment between what came before it and the reply it
 /// produced.
 #[gtest]
-fn a_steered_turn_records_the_instruction_where_the_server_accepted_it() -> Result<()> {
+fn a_steered_turn_records_the_instruction_where_it_joined() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
     let plan = plan(dir.path(), Billing::Subscription, None)?;
     let (started, turn_running) = channel();
@@ -329,15 +347,15 @@ fn a_steered_turn_records_the_instruction_where_the_server_accepted_it() -> Resu
         move |peer| {
             peer.open_thread(THREAD_ID)?;
             peer.start_turn(THREAD_ID, TURN_ID)?;
-            // Something already said, so the steer has a place to land after it.
-            send_agent_message(peer, "i-before", "Reading the whole repository.")?;
             signal(&started);
             let steer = peer.expect_request::<methods::TurnSteer>()?;
+            // Codex queues the steer, and the delegate says something before it is given it.
             peer.reply(&steer, &fixtures::turn_steer_response(TURN_ID))?;
+            send_agent_message(peer, "i-before", "Reading the whole repository.")?;
+            join_steer(peer, &steer)?;
             complete_turn_with_reply(peer, "Narrowed to auth: no findings.")
         },
         |plan| {
-            // Steered once the turn has said something, as a caller reading `tail` would.
             if wait_for_signal(&turn_running) {
                 reply = steer(plan, "Only look at the auth module.");
             }
@@ -352,12 +370,24 @@ fn a_steered_turn_records_the_instruction_where_the_server_accepted_it() -> Resu
     let steers = client_messages_for_method(&run, "turn/steer");
     assert_that!(steers, len(eq(1)));
     assert_that!(
-        steers.first().and_then(|message| message.get("params")),
-        some(eq(&json!({
-            "threadId": THREAD_ID,
-            "expectedTurnId": TURN_ID,
-            "input": [{"type": "text", "text": "Only look at the auth module."}],
-        })))
+        steers
+            .first()
+            .and_then(|message| message.pointer("/params/threadId")),
+        some(eq(&json!(THREAD_ID)))
+    );
+    assert_that!(
+        steers
+            .first()
+            .and_then(|message| message.pointer("/params/expectedTurnId")),
+        some(eq(&json!(TURN_ID)))
+    );
+    assert_that!(
+        steers
+            .first()
+            .and_then(|message| message.pointer("/params/input")),
+        some(eq(
+            &json!([{"type": "text", "text": "Only look at the auth module."}])
+        ))
     );
     // The handshake asked the server to leave out the token-by-token deltas, but for a reply's.
     let opted_out = client_messages_for_method(&run, "initialize")
@@ -493,47 +523,34 @@ fn a_steer_the_server_refuses_is_answered_and_not_recorded() -> Result<()> {
     Ok(())
 }
 
-/// A steer whose acceptance does not name the turn it was sent into, or does not decode, is
-/// answered as unconfirmed and never enters the transcript as delivered.
-///
-/// Either answer is a success on the wire, so only the typed response tells it apart from an
-/// acceptance.
+/// A steer codex queued but never put in the conversation is unconfirmed and never enters the
+/// transcript as delivered: the answer to its request says only that it was queued.
 #[gtest]
-fn a_steer_acknowledged_for_another_turn_or_unreadably_is_unconfirmed() -> Result<()> {
-    let answers = [
-        (json!({"turnId": "tu-other"}), "not the turn"),
-        (json!({}), "does not match the schema"),
-    ];
-    for (answer, reason) in answers {
-        let dir = tempfile::tempdir().or_fail()?;
-        let plan = plan(dir.path(), Billing::Subscription, None)?;
+fn a_steer_that_was_queued_but_never_joined_is_unconfirmed() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path(), Billing::Subscription, None)?;
 
-        let mut reply = None;
-        let run = run(
-            &plan,
-            move |peer| {
-                peer.open_thread(THREAD_ID)?;
-                peer.start_turn(THREAD_ID, TURN_ID)?;
-                let steer = peer.expect_request::<methods::TurnSteer>()?;
-                peer.send(&Message::Response {
-                    id: steer.id,
-                    outcome: Ok(answer),
-                })?;
-                complete_turn_with_reply(peer, "done")
-            },
-            |plan| reply = steer(plan, "UNCONFIRMED-SENTINEL"),
-        )?;
+    let mut reply = None;
+    let run = run(
+        &plan,
+        |peer| {
+            peer.open_thread(THREAD_ID)?;
+            peer.start_turn(THREAD_ID, TURN_ID)?;
+            let steer = peer.expect_request::<methods::TurnSteer>()?;
+            peer.reply(&steer, &fixtures::turn_steer_response(TURN_ID))?;
+            complete_turn_with_reply(peer, "done")
+        },
+        |plan| reply = steer(plan, "UNCONFIRMED-SENTINEL"),
+    )?;
 
-        assert_that!(
-            reply,
-            some(matches_pattern!(SteerReply::Unconfirmed {
-                reason: contains_substring(reason)
-            }))
-        );
-        assert_that!(run.outcome, eq(&DriverOutcome::TurnEnded));
-        // Never recorded as an instruction the turn took.
-        assert_that!(count(&run.capture, "agentmux.steer"), eq(0));
-    }
+    assert_that!(
+        reply,
+        some(matches_pattern!(SteerReply::Unconfirmed {
+            reason: contains_substring("before its delivery was confirmed")
+        }))
+    );
+    assert_that!(run.outcome, eq(&DriverOutcome::TurnEnded));
+    assert_that!(run.capture, not(contains_substring("UNCONFIRMED-SENTINEL")));
     Ok(())
 }
 
@@ -899,10 +916,10 @@ fn a_turn_that_ends_before_turn_start_answers_still_ends() -> Result<()> {
     Ok(())
 }
 
-/// A steer the server accepts just as the turn ends is recorded before the end, where the fold
-/// still reads it.
+/// A steer codex refuses because its turn has just ended is reported as refused, with codex's
+/// reason, though the refusal comes after the turn's end.
 #[gtest]
-fn a_steer_accepted_as_the_turn_ends_is_recorded_before_its_end() -> Result<()> {
+fn a_steer_refused_after_the_turn_ended_is_reported_as_refused() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
     let plan = plan(dir.path(), Billing::Subscription, None)?;
 
@@ -913,18 +930,20 @@ fn a_steer_accepted_as_the_turn_ends_is_recorded_before_its_end() -> Result<()> 
             peer.open_thread(THREAD_ID)?;
             peer.start_turn(THREAD_ID, TURN_ID)?;
             let steer = peer.expect_request::<methods::TurnSteer>()?;
-            // The completion overtakes the steer's own answer.
             complete_turn_with_reply(peer, "finished anyway")?;
-            peer.reply(&steer, &fixtures::turn_steer_response(TURN_ID))
+            peer.refuse(&steer, -32600, "no active turn to steer")
         },
         |plan| reply = steer(plan, "last word"),
     )?;
 
-    assert_that!(reply, some(eq(&SteerReply::Accepted)));
-    let order = kinds(&run.capture);
-    let steer_at = order.iter().position(|kind| kind == "agentmux.steer");
-    let end_at = order.iter().position(|kind| kind == "turn.completed");
-    assert_that!(steer_at.zip(end_at).map(|(s, e)| s < e), some(eq(true)));
+    assert_that!(
+        reply,
+        some(matches_pattern!(SteerReply::Rejected {
+            reason: contains_substring("no active turn to steer")
+        }))
+    );
+    assert_that!(run.outcome, eq(&DriverOutcome::TurnEnded));
+    assert_that!(run.capture, not(contains_substring("last word")));
     Ok(())
 }
 
@@ -994,7 +1013,7 @@ fn a_steer_the_capture_cannot_record_is_never_reported_accepted() -> Result<()> 
             peer.open_thread(THREAD_ID)?;
             peer.start_turn(THREAD_ID, TURN_ID)?;
             let steer = peer.expect_request::<methods::TurnSteer>()?;
-            peer.reply(&steer, &fixtures::turn_steer_response(TURN_ID))
+            take_steer(peer, &steer)
         },
         |plan| reply = steer(plan, "unrecordable"),
     )?;
@@ -1003,45 +1022,6 @@ fn a_steer_the_capture_cannot_record_is_never_reported_accepted() -> Result<()> 
         reply,
         some(matches_pattern!(SteerReply::Unconfirmed {
             reason: contains_substring("could not record")
-        }))
-    );
-    assert_that!(
-        driven.outcome,
-        matches_pattern!(DriverOutcome::Failed(contains_substring("capture")))
-    );
-    Ok(())
-}
-
-/// A steer whose acknowledgement does not decode is answered as unconfirmed even when the capture
-/// cannot record the drift, rather than left for its sender to time out on.
-#[gtest]
-fn an_unreadable_steer_answer_is_replied_to_when_its_drift_cannot_be_recorded() -> Result<()> {
-    let dir = tempfile::tempdir().or_fail()?;
-    let plan = plan(dir.path(), Billing::Subscription, None)?;
-
-    let mut reply = None;
-    let driven = run_with(
-        &plan,
-        DriverTestConfig::capturing(RejectingCaptureWriter {
-            marker: "agentmux.undecoded",
-            bytes: Vec::new(),
-        }),
-        |peer| {
-            peer.open_thread(THREAD_ID)?;
-            peer.start_turn(THREAD_ID, TURN_ID)?;
-            let steer = peer.expect_request::<methods::TurnSteer>()?;
-            peer.send(&Message::Response {
-                id: steer.id,
-                outcome: Ok(json!({})),
-            })
-        },
-        |plan| reply = steer(plan, "unreadable"),
-    )?;
-
-    assert_that!(
-        reply,
-        some(matches_pattern!(SteerReply::Unconfirmed {
-            reason: contains_substring("does not match the schema")
         }))
     );
     assert_that!(
@@ -1431,7 +1411,7 @@ fn a_turn_start_left_unanswered_is_followed_from_turn_started() -> Result<()> {
             peer.expect_request::<methods::TurnStart>()?;
             peer.notify::<methods::TurnStarted>(&fixtures::turn_started(THREAD_ID, TURN_ID))?;
             let steer = peer.expect_request::<methods::TurnSteer>()?;
-            peer.reply(&steer, &fixtures::turn_steer_response(TURN_ID))?;
+            take_steer(peer, &steer)?;
             complete_turn_with_reply(peer, "STEERED")
         },
         |plan| reply = steer(plan, "only auth"),
@@ -2115,17 +2095,19 @@ fn an_interrupt_never_answered_ends_the_turn_at_its_grace() -> Result<()> {
 }
 
 /// Two steers in flight at once are each answered with their own outcome, however the server
-/// orders its answers, and an answer twice over, or to nothing asked, changes neither.
+/// orders what it says of them, one joining the turn before its request is answered included, and
+/// an answer twice over, or to nothing asked, changes neither.
 #[gtest]
 fn concurrent_steers_are_each_answered_with_their_own_outcome() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
     let plan = plan(dir.path(), Billing::Subscription, None)?;
 
     let mut replies = (None, None);
+    let (replied, senders_replied_to) = channel();
     let run =
         run(
             &plan,
-            |peer| {
+            move |peer| {
                 peer.open_thread(THREAD_ID)?;
                 peer.start_turn(THREAD_ID, TURN_ID)?;
                 let first = peer.expect_request::<methods::TurnSteer>()?;
@@ -2141,15 +2123,19 @@ fn concurrent_steers_are_each_answered_with_their_own_outcome() -> Result<()> {
                 } else {
                     (second, first)
                 };
-                // Answered in the opposite order to the asking, the accepted one twice.
                 peer.refuse(&refuse, -32600, "one instruction at a time")?;
+                // The accepted one is not answered until its sender has heard, so its joining
+                // alone accepts it, and is then answered twice.
+                join_steer(peer, &accept)?;
+                let accepted_unanswered = wait_for_signal(&senders_replied_to);
                 peer.reply(&accept, &fixtures::turn_steer_response(TURN_ID))?;
                 peer.reply(&accept, &fixtures::turn_steer_response(TURN_ID))?;
                 peer.send(&Message::Response {
                     id: RequestId::Integer(424_242),
                     outcome: Ok(json!({"turnId": TURN_ID})),
                 })?;
-                complete_turn_with_reply(peer, "done")
+                complete_turn_with_reply(peer, "done")?;
+                Ok(accepted_unanswered)
             },
             |plan| {
                 let mailbox = Mailbox::new(plan.mailbox_dir());
@@ -2160,9 +2146,12 @@ fn concurrent_steers_are_each_answered_with_their_own_outcome() -> Result<()> {
                     wait_for_steer_reply(&mailbox, &keep),
                     wait_for_steer_reply(&mailbox, &drop),
                 );
+                signal(&replied);
             },
         )?;
 
+    // Both senders heard before the accepted steer's request was answered.
+    assert_that!(run.script_result, eq(true));
     let (keep, drop) = replies;
     assert_that!(keep, some(eq(&SteerReply::Accepted)));
     assert_that!(
@@ -2176,6 +2165,47 @@ fn concurrent_steers_are_each_answered_with_their_own_outcome() -> Result<()> {
     assert_that!(run.capture, contains_substring("KEEP"));
     assert_that!(run.capture, not(contains_substring("DROP")));
     assert_that!(run.outcome, eq(&DriverOutcome::TurnEnded));
+    Ok(())
+}
+
+/// Of two steers that say the same, the one that joined the turn is accepted and recorded, and the
+/// one that did not is unconfirmed: each is known by its own id, not by its text.
+#[gtest]
+fn identical_steers_are_told_apart() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path(), Billing::Subscription, None)?;
+
+    let mut replies = (None, None);
+    let run = run(
+        &plan,
+        |peer| {
+            peer.open_thread(THREAD_ID)?;
+            peer.start_turn(THREAD_ID, TURN_ID)?;
+            let first = peer.expect_request::<methods::TurnSteer>()?;
+            let second = peer.expect_request::<methods::TurnSteer>()?;
+            peer.reply(&first, &fixtures::turn_steer_response(TURN_ID))?;
+            take_steer(peer, &second)?;
+            complete_turn_with_reply(peer, "done")
+        },
+        |plan| {
+            let mailbox = Mailbox::new(plan.mailbox_dir());
+            let (Ok(first), Ok(second)) = (mailbox.submit("SAME"), mailbox.submit("SAME")) else {
+                return;
+            };
+            replies = (
+                wait_for_steer_reply(&mailbox, &first),
+                wait_for_steer_reply(&mailbox, &second),
+            );
+        },
+    )?;
+
+    let (first, second) = replies;
+    assert_that!(
+        first,
+        some(matches_pattern!(SteerReply::Unconfirmed { .. }))
+    );
+    assert_that!(second, some(eq(&SteerReply::Accepted)));
+    assert_that!(count(&run.capture, "agentmux.steer"), eq(1));
     Ok(())
 }
 
@@ -2213,7 +2243,7 @@ fn a_request_during_setup_is_answered_and_its_id_kept_apart() -> Result<()> {
 }
 
 /// A request that arrives while the turn's end is held for a steer's answer is still answered,
-/// and the steer then still lands before the end.
+/// and what is said of it in the capture still comes before the end.
 #[gtest]
 fn a_request_while_the_turn_settles_is_still_answered() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
@@ -2234,7 +2264,7 @@ fn a_request_while_the_turn_settles_is_still_answered() -> Result<()> {
                 params: json!({}),
             })?;
             let answer = peer.expect_raw_response(&late)?;
-            peer.reply(&steer, &fixtures::turn_steer_response(TURN_ID))?;
+            peer.refuse(&steer, -32600, "no active turn to steer")?;
             Ok(answer)
         },
         |plan| reply = steer(plan, "while it settles"),
@@ -2247,11 +2277,9 @@ fn a_request_while_the_turn_settles_is_still_answered() -> Result<()> {
             eq(&METHOD_NOT_FOUND)
         ))
     );
-    assert_that!(reply, some(eq(&SteerReply::Accepted)));
-    let order = kinds(&run.capture);
-    let steer_at = order.iter().position(|kind| kind == "agentmux.steer");
-    let end_at = order.iter().position(|kind| kind == "turn.completed");
-    assert_that!(steer_at.zip(end_at).map(|(s, e)| s < e), some(eq(true)));
+    assert_that!(reply, some(matches_pattern!(SteerReply::Rejected { .. })));
+    assert_that!(run.capture, contains_substring("item/tool/call"));
+    assert_that!(kinds(&run.capture).last(), some(eq("turn.completed")));
     Ok(())
 }
 
@@ -2270,7 +2298,7 @@ fn a_turn_known_from_its_answer_alone_takes_steers() -> Result<()> {
             let start = peer.expect_request::<methods::TurnStart>()?;
             peer.reply(&start, &fixtures::turn_start_response(TURN_ID))?;
             let steer = peer.expect_request::<methods::TurnSteer>()?;
-            peer.reply(&steer, &fixtures::turn_steer_response(TURN_ID))?;
+            take_steer(peer, &steer)?;
             peer.notify::<methods::TurnStarted>(&fixtures::turn_started(THREAD_ID, TURN_ID))?;
             complete_turn_with_reply(peer, "steered")
         },

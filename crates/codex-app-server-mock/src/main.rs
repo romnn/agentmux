@@ -205,6 +205,12 @@ impl Server<'_> {
                     }
                     self.peer
                         .reply(&steer, &fixtures::turn_steer_response(TURN_ID))?;
+                    self.peer
+                        .notify::<methods::ItemCompleted>(&fixtures::item_completed(
+                            THREAD_ID,
+                            TURN_ID,
+                            fixtures::steered_message(&steer.params),
+                        ))?;
                     let reply = fixtures::agent_message("i1", "STEERED: auth only");
                     self.peer
                         .notify::<methods::ItemCompleted>(&fixtures::item_completed(

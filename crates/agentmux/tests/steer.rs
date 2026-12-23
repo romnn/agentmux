@@ -452,7 +452,7 @@ async fn a_steer_the_driver_could_not_confirm_says_so() -> Result<()> {
     let driver = spawn_steer_responder(
         harness.plan(0)?.mailbox_dir(),
         SteerReply::Unconfirmed {
-            reason: "the turn ended before codex answered it".to_owned(),
+            reason: "the turn ended before its delivery was confirmed".to_owned(),
         },
     );
 
@@ -463,7 +463,7 @@ async fn a_steer_the_driver_could_not_confirm_says_so() -> Result<()> {
         unknown,
         err(matches_pattern!(RunError::Steer(matches_pattern!(
             SteerError::Unconfirmed {
-                why: contains_substring("before codex answered"),
+                why: contains_substring("before its delivery was confirmed"),
                 ..
             }
         ))))

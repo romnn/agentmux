@@ -13,7 +13,8 @@ use codex_app_server_protocol::types::{
     ThreadResumeResponse, ThreadStartResponse, ThreadStatus, ThreadTokenUsage,
     ThreadTokenUsageUpdatedNotification, TokenUsageBreakdown, Turn, TurnCompletedNotification,
     TurnError, TurnInterruptParams, TurnInterruptResponse, TurnStartResponse,
-    TurnStartedNotification, TurnStatus, TurnSteerResponse, WarningNotification,
+    TurnStartedNotification, TurnStatus, TurnSteerParams, TurnSteerResponse, UserMessageThreadItem,
+    WarningNotification,
 };
 
 /// The thread a fake server opens, unless a test names another.
@@ -174,6 +175,18 @@ pub fn turn_steer_response(turn_id: &str) -> TurnSteerResponse {
     TurnSteerResponse {
         turn_id: turn_id.to_owned(),
     }
+}
+
+/// The user message a steer sent as `params` becomes once it joins the turn.
+#[must_use]
+pub fn steered_message(params: &TurnSteerParams) -> ThreadItem {
+    item(ThreadItemVariant::UserMessage(Box::new(
+        UserMessageThreadItem {
+            client_id: params.client_user_message_id.clone(),
+            content: params.input.clone(),
+            id: "i-steer".to_owned(),
+        },
+    )))
 }
 
 /// What `turn/interrupt` answers.

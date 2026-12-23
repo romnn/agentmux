@@ -58,6 +58,11 @@ pub struct ClaimedSteer {
 }
 
 impl ClaimedSteer {
+    /// What tells this message from every other in its mailbox, identical ones included.
+    pub(crate) fn key(&self) -> &str {
+        &self.stem
+    }
+
     /// The message's own id.
     #[must_use]
     pub fn uuid(&self) -> Option<Uuid> {
@@ -75,7 +80,7 @@ fn id_of(stem: &str) -> Option<Uuid> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum SteerReply {
-    /// The server accepted it into the running turn.
+    /// The server confirmed it.
     Accepted,
     /// The server, or the driver, refused it; it was not delivered.
     Rejected {
@@ -83,9 +88,10 @@ pub enum SteerReply {
         reason: String,
     },
     /// It was sent, but whether the server took it is unknown: the turn or the server ended
-    /// before the server answered, or the server took it and the transcript could not record it.
+    /// before the server confirmed it, or the server took it and the transcript could not record
+    /// it.
     Unconfirmed {
-        /// What happened instead of an answer.
+        /// What happened instead of a confirmation.
         reason: String,
     },
 }

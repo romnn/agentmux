@@ -34,8 +34,8 @@ impl RunStore {
     /// A turn an agentmux driver runs takes one, such as a Codex turn over `codex app-server`, and
     /// so does a Claude turn reading stream-json input until it has reported its result.
     /// The message travels through the turn's mailbox: to the Codex turn's driver, which hands it
-    /// to the server as `turn/steer` and records it in the capture once the server has accepted
-    /// it, or to the Claude turn's supervisor, which writes it to Claude's input, where Claude
+    /// to the server as `turn/steer` and records it in the capture once it has joined the
+    /// conversation, or to the Claude turn's supervisor, which writes it to Claude's input, where Claude
     /// echoes it into the capture as it takes it.
     /// Returns once the capture holds the message, so a transcript read after a successful steer
     /// holds it, as a `### user (steer)` section.

@@ -163,6 +163,7 @@ fn steer_params(turn: &str) -> Result<TurnSteerParams> {
     serde_json::from_value(json!({
         "threadId": THREAD_ID,
         "expectedTurnId": turn,
+        "clientUserMessageId": "m-1",
         "input": [{"type": "text", "text": "only auth"}],
     }))
     .or_fail()
@@ -204,6 +205,16 @@ fn a_steerable_turn_takes_one_steer_and_refuses_the_rest() -> Result<()> {
     )
     .or_fail()?;
     assert_that!(steer_response, ok(anything()));
+    // The steer's own user message, by the id it was sent with, then the reply it gets.
+    let Message::Notification { method, params } = fake.client.receive_message().or_fail()? else {
+        return fail!("the steer's user message did not follow its answer");
+    };
+    assert_that!(method, eq("item/completed"));
+    assert_that!(
+        params.pointer("/item/type"),
+        some(eq(&json!("userMessage")))
+    );
+    assert_that!(params.pointer("/item/clientId"), some(eq(&json!("m-1"))));
     assert_that!(
         expect_notification_method(&mut fake.client)?,
         eq("item/completed")
