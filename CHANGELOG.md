@@ -34,6 +34,9 @@
 - **A steered agy turn that ends in agy's own error is reported failed,** where the steer could hide
   the error and the turn was reported completed.
 
+- **A late answer to a Claude question is refused at once after Claude's first result, too,** where its
+  caller waited 15 seconds to be told that it was not picked up.
+
 ## v0.8.0
 
 - **Breaking: `wait` exits 13 for a completed turn that left work running,** where it exited 0;
