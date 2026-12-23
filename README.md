@@ -130,7 +130,7 @@ takes; see [Waiting for a consultation](#waiting-for-a-consultation).
 | `queue_follow_up` | Queue a separate turn after successful settlement                                          |
 | `withdraw_follow_up` | Remove a pending question before it starts                                                |
 | `resume_follow_up_queue` | Resume dispatch after a hold                                                          |
-| `continue_fresh` | Continue in a new session that reads the old transcript, when the old session cannot go on |
+| `continue_fresh` | Continue in a new session that reads the old transcript, with the same or another delegate     |
 | `steer`          | Steer a running consultation, with an optional turn number for strict delivery            |
 | `wait`           | Block until a turn has settled, with no time limit, or on request when the delegate asks   |
 | `cancel`         | Stop a running consultation or a pending automatic resume, keeping what was collected      |
@@ -488,6 +488,20 @@ consultation's newest turn ran with; unlike a follow-up, it may change an agy de
 at the other. A Claude delegate is given `--add-dir` for the old consultation's directory, so it
 can read the transcript; an agy delegate reads the whole disk anyway. Why it works this way is in
 [ADR 0029](adr/0029-continue-in-a-fresh-session.md).
+
+### Handing a consultation to another delegate
+
+`continue_fresh` also takes a `delegate` and `model`, with an optional `effort` and `account`, to have
+another vendor, model or account take a settled consultation up:
+
+```bash
+agentmux continue-fresh <run-id> --delegate claude --model opus 'Check the last finding.'
+```
+
+The new delegate reads the old transcript and working tree as above. It is launched as `start`
+launches one, with this machine's defaults for what you omit: only the working directory, retention
+and label carry over, not the old consultation's effort, permissions or environment. Why is in
+[ADR 0066](adr/0066-continue-fresh-hands-a-consultation-to-a-named-delegate.md).
 
 ### Environment
 

@@ -23,6 +23,8 @@ still a writer in the working tree the successor would share
 one. It holds the old run's lock ([0020](0020-run-state-locking.md)) from that check until the
 successor is linked, so nothing can remove the old run or begin a turn of it in between.
 
+Since [0066](0066-continue-fresh-hands-a-consultation-to-a-named-delegate.md) the caller can name
+another delegate instead, and what follows holds where it does not.
 The new consultation is admitted as `start` admits one, but as `Admission::Continuing`
 (`crates/agentmux/src/run/spawn.rs`): it runs as the old newest turn ran — delegate, account,
 effort, isolation and permissions, a turn recorded before isolation was kept counting as isolated

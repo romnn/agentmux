@@ -134,7 +134,7 @@ pub(crate) use status::first_line;
 use status::{STATUS_STDERR_TAIL, elapsed_since, last_page_of, page_of};
 
 pub use auto_resume::{AutoResume, AutoResumePolicy, CONTINUE as AUTO_RESUME_QUESTION};
-pub use continue_fresh::CONTENT_FLAGGED_STREAK;
+pub use continue_fresh::{CONTENT_FLAGGED_STREAK, Successor};
 pub use error::{NotResumable, NotRunningReason, RunError, SteerError, UnsteerableReason};
 pub use follow_up_queue::{
     FOLLOW_UP_WORKER_SUBCOMMAND, FollowUpQueue, FollowUpQueueError, QueuedFollowUp,

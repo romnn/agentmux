@@ -1,10 +1,12 @@
-//! Continuing a consultation in a new one, for a consultation whose own session cannot go on.
+//! Continuing a consultation in a new one, for a consultation whose own session cannot go on or
+//! that another delegate is to take up.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use chrono::Utc;
 
-use crate::delegate::PermissionOptions;
+use crate::delegate::{Delegate, PermissionOptions};
 use crate::transcript::{FailureKind, Outcome};
 
 use super::RunStore;
@@ -22,20 +24,33 @@ use super::status::RunStatus;
 /// round, and a second in a row suggests the session's own context is what the filter refuses.
 pub const CONTENT_FLAGGED_STREAK: u32 = 2;
 
-impl RunStore {
-    /// Continue a consultation in a new one, run as its newest turn ran, whose first question
-    /// points the delegate at the old transcript and adds `question`.
+/// Who runs the consultation that continues another.
+#[derive(Debug, Clone)]
+pub enum Successor {
+    /// The delegate of the old consultation's newest turn, with its account, effort, isolation
+    /// and permissions, and these changes applied as [`RunStore::follow_up_with`] applies them.
     ///
-    /// The delegate, account, effort, permissions and isolation are the newest turn's, with
-    /// `overrides` applied as [`RunStore::follow_up_with`] applies them, held to the machine
-    /// file's current limits; the working directory, the environment the caller asked for,
-    /// pricing, retention and label carry over.
+    /// The environment the caller asked for and the pricing carry over too.
+    Same(PermissionOptions),
+    /// Another delegate, or the same vendor's under another model or account.
+    ///
+    /// It is launched as [`RunStore::start`] launches one: the machine file's defaults fill in
+    /// what it leaves out, and nothing about how the old consultation ran is taken over.
+    Named(Delegate),
+}
+
+impl RunStore {
+    /// Continue a consultation in a new one, run by `successor`, whose first question points the
+    /// delegate at the old transcript and adds `question`.
+    ///
+    /// The working directory, retention and label carry over, and the delegate is held to the
+    /// machine file's current limits.
     /// For a consultation whose session cannot go on, such as one whose context a content
-    /// filter refuses turn after turn.
+    /// filter refuses turn after turn, and for handing one to another delegate.
     /// The new consultation records which one it continues, and the old one which consultation
     /// continued it, so each `status` names the other.
-    /// The model is the one the old consultation asked for, so this machine's model rules apply
-    /// to it as to any new consultation.
+    /// The model of [`Successor::Same`] is the one the old consultation asked for, so this
+    /// machine's model rules apply to it as to any new consultation.
     ///
     /// # Errors
     ///
@@ -50,7 +65,7 @@ impl RunStore {
         &self,
         run_id: &RunId,
         question: Option<&str>,
-        overrides: PermissionOptions,
+        successor: Successor,
     ) -> Result<RunStatus, RunError> {
         let meta = self.meta(run_id)?;
         // Held until the successor is linked, so nothing can remove the consultation, or begin a
@@ -76,12 +91,6 @@ impl RunStore {
                 run_id: run_id.clone(),
             });
         }
-        let mut delegate = self.current_delegate(&meta, Some(newest.index))?;
-        delegate.isolation = Some(delegate.recorded_isolation());
-        let mut delegate = delegate.with_options(overrides)?;
-        if let Some(asked_for) = &meta.rewritten_from {
-            delegate.model.clone_from(asked_for);
-        }
         // The transcript as it stands now, read under the lock, which the successor keeps a copy of.
         let published = self.transcript_path(run_id);
         let continuation = Continuation {
@@ -90,18 +99,33 @@ impl RunStore {
                 .map_err(RunError::io(format!("reading {}", published.display())))?,
             outcome: state.transcript.outcome(),
             task: question.map(ToOwned::to_owned),
+            by_named_delegate: matches!(successor, Successor::Named(_)),
         };
-        let request = StartRequest {
-            delegate,
+        let mut request = StartRequest {
+            delegate: self.current_delegate(&meta, Some(newest.index))?,
             // The brief, which names the successor's copy, is written once its directory exists.
             question: String::new(),
             cwd: meta.cwd.clone(),
             retention: meta.retention,
-            env: meta.env.clone(),
-            billing: meta.billing,
-            force_codex_exec: meta.force_codex_exec,
+            env: BTreeMap::new(),
+            billing: None,
+            force_codex_exec: false,
             label: self.label_of_turn(run_id, newest.index)?,
         };
+        match successor {
+            Successor::Named(delegate) => request.delegate = delegate,
+            Successor::Same(overrides) => {
+                let isolation = request.delegate.recorded_isolation();
+                request.delegate.isolation = Some(isolation);
+                request.delegate = request.delegate.with_options(overrides)?;
+                if let Some(asked_for) = &meta.rewritten_from {
+                    request.delegate.model.clone_from(asked_for);
+                }
+                request.env.clone_from(&meta.env);
+                request.billing = meta.billing;
+                request.force_codex_exec = meta.force_codex_exec;
+            }
+        }
         let status = self.begin(&request, Admission::Continuing(&continuation))?;
         tracing::info!(%run_id, continued_by = %status.run_id, "continued a consultation afresh");
         write_json(
@@ -127,6 +151,9 @@ pub(super) struct Continuation {
     outcome: Outcome,
     /// What to do now, when the caller said.
     task: Option<String>,
+    /// Whether the caller named the delegate, which then takes the machine file's defaults as a
+    /// started one does, rather than running as the old consultation did.
+    pub(super) by_named_delegate: bool,
 }
 
 impl Continuation {

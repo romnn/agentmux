@@ -46,7 +46,7 @@ fn string_enum_schema<T: VariantArray + Serialize>(description: &str) -> Schema 
     })
 }
 
-fn vendor_schema(_generator: &mut SchemaGenerator) -> Schema {
+pub(crate) fn vendor_schema(_generator: &mut SchemaGenerator) -> Schema {
     string_enum_schema::<Vendor>("Which delegate CLI to run.")
 }
 

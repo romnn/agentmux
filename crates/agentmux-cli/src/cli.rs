@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{Billing, Delegate, Isolation, PermissionOptions, Vendor};
-use agentmux::run::{Retention, RunId, RunLabel};
+use agentmux::run::{Retention, RunId, RunLabel, Successor};
 use agentmux::transcript::TurnState;
 use agentmux::vendor::claude::{ClaudePermissionMode, ClaudeTool};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -716,13 +716,53 @@ pub struct ContinueFreshArgs {
     #[arg(long, short = 'f', conflicts_with = "question")]
     pub file: Option<PathBuf>,
 
+    /// Hand the consultation to this CLI, or to the same one under another model or account.
+    /// It is launched as `start` launches one, with this machine's defaults for what you omit.
+    /// Omitted, the old consultation's delegate carries on.
+    #[arg(long, value_enum, requires = "model")]
+    pub delegate: Option<Vendor>,
+
+    /// The named delegate's model, as `start` takes it.
+    #[arg(long, requires = "delegate")]
+    pub model: Option<String>,
+
+    /// The named delegate's reasoning effort, as `start` takes it.
+    #[arg(long, requires = "delegate")]
+    pub effort: Option<String>,
+
+    /// The account the named delegate authenticates as, as `start` takes it.
+    #[arg(long, requires = "delegate")]
+    pub account: Option<String>,
+
     /// Changes to the isolation or permissions the new consultation runs with; whatever is
-    /// omitted keeps what the old one's newest turn ran with.
+    /// omitted keeps what the old one's newest turn ran with, or takes this machine's default
+    /// for a delegate you name.
     #[command(flatten)]
     pub permissions: PermissionArgs,
 }
 
 impl ContinueFreshArgs {
+    /// Who runs the new consultation: the delegate the caller named, or the old one's.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for what [`DelegateArgs::build`] refuses.
+    pub fn successor(&self) -> Result<Successor> {
+        let permissions = self.permissions.options()?;
+        let (Some(vendor), Some(model)) = (self.delegate, &self.model) else {
+            return Ok(Successor::Same(permissions));
+        };
+        Delegate::from_parts(
+            vendor,
+            model,
+            self.effort.as_deref(),
+            self.account.as_deref(),
+            permissions,
+        )
+        .map(Successor::Named)
+        .wrap_err("invalid delegate arguments")
+    }
+
     /// The question, from wherever it was supplied, or `None` when none was.
     ///
     /// Unlike the other commands this never reads stdin, because the question is optional.

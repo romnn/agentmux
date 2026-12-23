@@ -47,11 +47,8 @@ fn start_request(delegate: &DelegateArgs, question: &QuestionArgs) -> Result<Sta
 }
 
 fn continue_fresh(store: &RunStore, args: &ContinueFreshArgs, json: bool) -> Result<()> {
-    let status = store.continue_fresh(
-        args.run_id.id(),
-        args.text()?.as_deref(),
-        args.permissions.options()?,
-    )?;
+    let status =
+        store.continue_fresh(args.run_id.id(), args.text()?.as_deref(), args.successor()?)?;
     report::status(&status, json)
 }
 

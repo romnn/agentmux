@@ -184,8 +184,8 @@ pub(super) struct Inherited<'a> {
 pub(super) enum Admission<'a> {
     /// By a caller's `start`, which takes the machine file's defaults for whatever it leaves out.
     New,
-    /// By [`RunStore::continue_fresh`], continuing a consultation as its newest turn ran, with a
-    /// first question of its own.
+    /// By [`RunStore::continue_fresh`], continuing a consultation with a first question of its
+    /// own, as its newest turn ran or by a delegate the caller named.
     Continuing(&'a Continuation),
 }
 
@@ -444,9 +444,9 @@ impl RunStore {
     /// The permissions are filled from the machine file's defaults and held to its limits, and
     /// what the limits let run is what is recorded.
     ///
-    /// A consultation [continuing](Admission::Continuing) another runs as that one's newest turn
-    /// did, so neither an effort nor a permission it left to its CLI's own default is filled from
-    /// the file's defaults now; only the model rules and the limits apply to it afresh.
+    /// A consultation [continuing](Admission::Continuing) another as that one's newest turn ran
+    /// has neither an effort nor a permission it left to its CLI's own default filled from the
+    /// file's defaults now; only the model rules and the limits apply to it afresh.
     ///
     /// # Errors
     ///
@@ -457,7 +457,10 @@ impl RunStore {
         config: &crate::config::Config,
         admission: Admission<'_>,
     ) -> Result<Pinned, RunError> {
-        let fill_defaults = matches!(admission, Admission::New);
+        let fill_defaults = match admission {
+            Admission::New => true,
+            Admission::Continuing(continuation) => continuation.by_named_delegate,
+        };
         let isolation = delegate.resolved_isolation(config);
         let mut pinned = delegate.clone();
         if pinned.account == AccountChoice::Default {
