@@ -80,9 +80,27 @@ const AGY: &str = indoc! {r#"
         while IFS= read -r line; do :; done
         exit 0
         ;;
+      *"trial with a warned original"*)
+        update 'Working'
+        IFS= read -r steer
+        update '\n⚠ Verification Required\n'
+        reply "$original" "$result"
+        update 'Changed direction'
+        reply "$steer" "$result"
+        exit 0
+        ;;
+      *"trial with a warned replacement"*)
+        update 'Working'
+        IFS= read -r steer
+        reply "$original" "$result"
+        update '\n⚠ Verification Required\n'
+        reply "$steer" "$result"
+        exit 0
+        ;;
       *"trial with reversed responses"*)
         update 'Working'
         IFS= read -r steer
+        update '\n⚠ Verification Required\n'
         reply "$steer" '{"stopReason":"end_turn","usage":{"inputTokens":7,"outputTokens":1,"totalTokens":8}}'
         reply "$original" '{"stopReason":"cancelled","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}'
         exit 0
@@ -207,6 +225,8 @@ async fn rejected_steer_leaves_the_original_open_and_accepted_steer_keeps_it_ope
     }
 }
 
+/// The replacement's result is the turn's, whichever prompt answers first, and a warning agy gave
+/// while both ran, which can be the first prompt's, does not fail it.
 #[gtest]
 #[tokio::test]
 async fn the_replacement_sets_the_outcome_in_either_response_order() -> Result<()> {
@@ -240,6 +260,51 @@ async fn the_replacement_sets_the_outcome_in_either_response_order() -> Result<(
             Err(error).or_fail()
         }
     }
+}
+
+/// agy's own error, sent as a message, fails a steered turn when it answers the steer, though the
+/// steer is recorded after it, and not when it ended the prompt the steer replaced.
+#[gtest]
+#[tokio::test]
+async fn a_warning_fails_a_steered_turn_only_as_the_steers_answer() -> Result<()> {
+    for (question, failed) in [
+        ("trial with a warned original", false),
+        ("trial with a warned replacement", true),
+    ] {
+        let run = start(question)?;
+        let TestRun { store, id, .. } = &run;
+        let exercise = async {
+            while !store.status(id)?.steerable {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            store.steer(id, "Change direction").await?;
+            store
+                .wait_for_settlement(&store.pin_turn(id, Some(1))?)
+                .await
+        };
+        let settled = match tokio::time::timeout(Duration::from_secs(8), exercise).await {
+            Ok(settled) => settled?,
+            Err(error) => {
+                store.cancel(id).await?;
+                return Err(error).or_fail();
+            }
+        };
+        if failed {
+            expect_that!(
+                settled.outcome(),
+                matches_pattern!(Outcome::Failed {
+                    detail: contains_substring("Verification Required"),
+                    ..
+                })
+            );
+        } else {
+            expect_that!(
+                settled.outcome(),
+                matches_pattern!(Outcome::Completed { .. })
+            );
+        }
+    }
+    Ok(())
 }
 
 /// A turn cancelled with a steer in flight keeps what agy sends while it stops: the replacement's

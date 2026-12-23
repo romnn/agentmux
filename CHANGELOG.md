@@ -31,6 +31,9 @@
   An MCP server still running the previous release reports such answers as unconfirmed until it is
   restarted.
 
+- **A steered agy turn that ends in agy's own error is reported failed,** where the steer could hide
+  the error and the turn was reported completed.
+
 ## v0.8.0
 
 - **Breaking: `wait` exits 13 for a completed turn that left work running,** where it exited 0;

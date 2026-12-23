@@ -12,13 +12,22 @@ use super::{capture, record};
 use crate::driver::RunningCommand;
 use crate::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply};
 use crate::left_running::bounded_name;
+use crate::vendor::agy::fold::VERIFICATION_REQUIRED;
 
 pub(super) type PromptResult = agent_client_protocol::Result<Box<PromptResponse>>;
 
+/// How a prompt ended.
+pub(super) struct Ended {
+    pub(super) result: PromptResult,
+    /// The terminal error that was the last agy said or did for it.
+    pub(super) warning: Option<String>,
+}
+
 enum Overlap {
     BothRunning,
-    OriginalFinished(PromptResult),
-    ReplacementFinished(Box<PromptResponse>),
+    OriginalFinished(Ended),
+    /// Without a warning: while both prompts ran, nothing says which of them agy gave one for.
+    ReplacementFinished(PromptResult),
 }
 
 struct Steer {
@@ -32,6 +41,8 @@ pub(super) struct Prompts {
     active: u64,
     last: u64,
     pending: Option<Steer>,
+    /// What agy has said for the prompt under way since it last began a tool call.
+    said: String,
 }
 
 impl Prompts {
@@ -41,6 +52,7 @@ impl Prompts {
             active: 0,
             last: 0,
             pending: None,
+            said: String::new(),
         }
     }
 
@@ -82,6 +94,15 @@ impl Prompts {
             self.accept(capture, &steer.claim)?;
             self.active = steer.prompt;
         }
+        match update {
+            SessionUpdate::AgentMessageChunk(chunk) => {
+                if let ContentBlock::Text(chunk) = &chunk.content {
+                    self.said.push_str(&chunk.text);
+                }
+            }
+            SessionUpdate::ToolCall(_) => self.said.clear(),
+            _ => {}
+        }
         Ok(())
     }
 
@@ -90,7 +111,7 @@ impl Prompts {
         prompt: u64,
         mut result: PromptResult,
         capture: &mut impl Write,
-    ) -> agent_client_protocol::Result<Option<PromptResult>> {
+    ) -> agent_client_protocol::Result<Option<Ended>> {
         // Recorded as it arrives, so a response's usage never waits on the other prompt's.
         if let Ok(response) = &mut result
             && let Some(usage) = response.usage.take()
@@ -102,15 +123,20 @@ impl Prompts {
                 },
             )?;
         }
+        let warning = terminal_warning(&self.said).map(str::to_owned);
         if prompt == self.active {
             let Some(mut steer) = self.pending.take() else {
-                return Ok(Some(result));
+                return Ok(Some(Ended { result, warning }));
             };
             if let Overlap::ReplacementFinished(replacement) = steer.overlap {
-                return Ok(Some(Ok(replacement)));
+                return Ok(Some(Ended {
+                    result: replacement,
+                    warning: None,
+                }));
             }
-            steer.overlap = Overlap::OriginalFinished(result);
+            steer.overlap = Overlap::OriginalFinished(Ended { result, warning });
             self.pending = Some(steer);
+            self.said.clear();
             return Ok(None);
         }
         let Some(mut steer) = self.pending.take_if(|steer| steer.prompt == prompt) else {
@@ -145,12 +171,11 @@ impl Prompts {
                 _ => None,
             });
         }
-        let response = result?;
         self.accept(capture, &steer.claim)?;
         if let Overlap::OriginalFinished(_) = steer.overlap {
-            return Ok(Some(Ok(response)));
+            return Ok(Some(Ended { result, warning }));
         }
-        steer.overlap = Overlap::ReplacementFinished(response);
+        steer.overlap = Overlap::ReplacementFinished(result);
         self.pending = Some(steer);
         Ok(None)
     }
@@ -183,13 +208,31 @@ fn starts_prompt(update: &SessionUpdate) -> bool {
     match update {
         SessionUpdate::AgentMessageChunk(chunk) => match &chunk.content {
             ContentBlock::Text(chunk) => {
-                !chunk.text.trim().is_empty() && capture::terminal_warning(&chunk.text).is_none()
+                !chunk.text.trim().is_empty() && terminal_warning(&chunk.text).is_none()
             }
             _ => true,
         },
         SessionUpdate::AgentThoughtChunk(_) | SessionUpdate::ToolCall(_) => true,
         _ => false,
     }
+}
+
+/// The terminal error `text` ends in, which agy sends as a message before an ordinary `end_turn`.
+fn terminal_warning(text: &str) -> Option<&str> {
+    let line = text.trim().lines().next_back()?.trim();
+    let warning = line.strip_prefix('⚠')?.trim_start();
+    let known = [
+        "Individual quota reached.",
+        "RESOURCE_EXHAUSTED (code 429):",
+        "agent executor error:",
+        "UNAUTHENTICATED (code 401):",
+        "NOT_FOUND (code 404):",
+        "DEADLINE_EXCEEDED (code 504):",
+        "There was a network issue connecting to the server, please try again.",
+    ];
+    let ended =
+        warning == VERIFICATION_REQUIRED || known.iter().any(|prefix| warning.starts_with(prefix));
+    ended.then_some(line)
 }
 
 /// How long agy may make no progress with no tool call open.
@@ -327,10 +370,117 @@ impl Progress {
 
 #[cfg(test)]
 mod tests {
-    use agent_client_protocol::v1::schema::{ToolCall, ToolCallUpdate, ToolCallUpdateFields};
+    use agent_client_protocol::v1::schema::{
+        ContentChunk, ToolCall, ToolCallUpdate, ToolCallUpdateFields,
+    };
     use googletest::prelude::*;
 
     use super::*;
+
+    const WARNING: &str = "\n⚠ Verification Required\n";
+
+    fn says(text: &str) -> SessionUpdate {
+        SessionUpdate::AgentMessageChunk(ContentChunk::new(text.into()))
+    }
+
+    fn calls_a_tool() -> SessionUpdate {
+        SessionUpdate::ToolCall(ToolCall::new("call", "Read"))
+    }
+
+    fn a_tool_failed() -> SessionUpdate {
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            "call",
+            ToolCallUpdateFields::new().status(ToolCallStatus::Failed),
+        ))
+    }
+
+    fn stops(reason: StopReason) -> Box<PromptResponse> {
+        Box::new(PromptResponse::new(reason))
+    }
+
+    /// The warning a steered turn ends with, where agy did `original` before its first prompt
+    /// ended and `replacement` before the steer's, which stopped for `reason`.
+    fn warning_of_a_steered_turn(
+        original: &[SessionUpdate],
+        replacement: &[SessionUpdate],
+        reason: StopReason,
+    ) -> Result<Option<String>> {
+        let dir = tempfile::tempdir().or_fail()?;
+        let mailbox = Mailbox::new(dir.path());
+        mailbox.submit("Change direction.").or_fail()?;
+        let mut prompts = Prompts::new(mailbox);
+        let (steer, _) = prompts.next().or_fail()?;
+        let mut capture = Vec::new();
+        for update in original {
+            prompts.observe(update, &mut capture).or_fail()?;
+        }
+        let first = prompts.finish(0, Ok(stops(StopReason::EndTurn)), &mut capture);
+        verify_that!(first.or_fail()?.is_none(), eq(true))?;
+        for update in replacement {
+            prompts.observe(update, &mut capture).or_fail()?;
+        }
+        // Work the replacement took up makes it the active prompt, which ends the turn.
+        let ended = prompts.finish(steer, Ok(stops(reason)), &mut capture);
+        Ok(ended.or_fail()?.or_fail()?.warning)
+    }
+
+    /// A warning fails the prompt agy gave it for, and no other: what a steered turn ends with is
+    /// the last word of the prompt whose result it takes.
+    #[gtest]
+    fn a_warning_belongs_to_the_prompt_agy_gave_it_for() -> Result<()> {
+        let end = StopReason::EndTurn;
+
+        // The replacement's own, also with a tool of the first prompt failing late
+        expect_that!(
+            warning_of_a_steered_turn(&[], &[says(WARNING)], end)?,
+            some(eq("⚠ Verification Required"))
+        );
+        expect_that!(
+            warning_of_a_steered_turn(&[], &[says(WARNING), a_tool_failed()], end)?,
+            some(eq("⚠ Verification Required"))
+        );
+        // The first prompt's, which a replacement that worked, or said nothing, does not inherit
+        for replacement in [vec![], vec![says("Done.")], vec![calls_a_tool()]] {
+            expect_that!(
+                warning_of_a_steered_turn(&[says(WARNING)], &replacement, end)?,
+                none()
+            );
+        }
+        // One agy went on from
+        expect_that!(
+            warning_of_a_steered_turn(&[], &[says(WARNING), calls_a_tool()], end)?,
+            none()
+        );
+        // The first prompt's again, once agy refused the replacement
+        expect_that!(
+            warning_of_a_steered_turn(&[says(WARNING)], &[], StopReason::Refusal)?,
+            some(eq("⚠ Verification Required"))
+        );
+        Ok(())
+    }
+
+    /// Only agy's own errors are terminal warnings, and the verification one only whole: an
+    /// answer that ends on words like it is still an answer.
+    #[gtest]
+    fn an_answer_that_ends_like_a_warning_is_none() {
+        expect_that!(
+            terminal_warning(indoc::indoc! {"
+                Working
+
+                ⚠ agent executor error: broken
+            "}),
+            some(eq("⚠ agent executor error: broken"))
+        );
+        expect_that!(
+            terminal_warning(indoc::indoc! {"
+                The banner reads:
+
+                ⚠ Verification Required for new accounts
+            "}),
+            none()
+        );
+        expect_that!(terminal_warning("⚠ Mind the gap"), none());
+    }
 
     /// A command agy started stays running until an update says otherwise, as agy's updates
     /// merge into it; one only asked for is not started, and a finished one or a call that is no

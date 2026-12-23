@@ -1588,18 +1588,15 @@ fn an_agy_failure_says_what_fixes_it() {
         let result = serde_json::json!({"event": "result", "result": {
             "conversation_id": "c-1", "status": "ERROR", "response": "", "error": error,
         }});
-        let warning = serde_json::json!({"agy_acp": "update", "update": {
-            "sessionId": "s-1",
-            "update": {
-                "sessionUpdate": "agent_message_chunk",
-                "content": {"type": "text", "text": format!("\n⚠ {error}\n")},
-            },
-        }});
+        let finished = serde_json::json!({
+            "agy_acp": "finished",
+            "response": {"stopReason": "end_turn"},
+            "warning": format!("⚠ {error}"),
+        });
         let headless = format!("{result}\n");
         let acp = indoc::formatdoc! {r#"
             {{"agy_acp":"started","session":"s-1","model":"gemini-4-neon"}}
-            {warning}
-            {{"agy_acp":"finished","response":{{"stopReason":"end_turn"}}}}
+            {finished}
         "#};
         for events in [headless, acp] {
             let outcome = agentmux::stream::fold(Vendor::Agy, 0, "q", &events)
@@ -1621,23 +1618,6 @@ fn an_agy_failure_says_what_fixes_it() {
             }
         }
     }
-}
-
-/// An answer that ends on words like agy's verification warning is still an answer.
-#[gtest]
-fn an_agy_answer_about_verification_is_an_answer() {
-    let events = indoc::indoc! {r#"
-        {"agy_acp":"started","session":"s-1","model":"gemini-4-neon"}
-        {"agy_acp":"update","update":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"The banner reads:\n\n⚠ Verification Required for new accounts"}}}}
-        {"agy_acp":"finished","response":{"stopReason":"end_turn"}}
-    "#};
-
-    assert_that!(
-        agentmux::stream::fold(Vendor::Agy, 0, "q", events)
-            .turn
-            .outcome,
-        matches_pattern!(Outcome::Completed { .. })
-    );
 }
 
 /// An exhausted agy usage window is a rate limit, and the failure keeps agy's note of when the

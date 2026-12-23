@@ -384,10 +384,7 @@ struct Prompting {
 
 impl Prompting {
     /// Apply one ACP message, and return the turn's result once its last prompt has answered.
-    fn take(
-        &mut self,
-        message: Traffic,
-    ) -> agent_client_protocol::Result<Option<prompts::PromptResult>> {
+    fn take(&mut self, message: Traffic) -> agent_client_protocol::Result<Option<prompts::Ended>> {
         match message {
             Traffic::Update(update) if update.session_id == self.session => {
                 self.progress.observe(&update.update);
@@ -439,7 +436,7 @@ async fn run_turn(
         progress: prompts::Progress::new(),
         capture,
     };
-    let outcome = loop {
+    let ended = loop {
         tokio::select! {
             biased;
             message = prompting.receiver.recv() => {
@@ -478,10 +475,11 @@ async fn run_turn(
     let still_running = prompting.progress.still_running();
     let mut capture = prompting.capture;
     let native_error = native.as_ref().and_then(native::Transcript::terminal_error);
-    let terminal = match outcome {
+    let terminal = match ended.result {
         Ok(response) => capture::Event::Finished {
             response,
             native_error,
+            warning: ended.warning,
         },
         Err(error) => {
             let detail = native_error.unwrap_or_else(|| error.to_string());
