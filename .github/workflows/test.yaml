@@ -20,12 +20,13 @@ env:
 
 jobs:
   agy:
-    name: agy (scripted model, ${{ matrix.os }})
+    name: agy (scripted model, ${{ matrix.os }}, ${{ matrix.copy }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
+        copy: [1, 2, 3, 4, 5]
         include:
           - os: macos-latest
             archive: darwin-arm/cli_mac_arm64.tar.gz
@@ -64,18 +65,11 @@ jobs:
         run: command -v tmux || { if command -v apt-get >/dev/null; then sudo apt-get install -y tmux; else brew install tmux; fi; }
       - name: Scripted-model tests
         run: |
-          export AGY_DIAG="$RUNNER_TEMP/diag"; mkdir -p "$AGY_DIAG"
-          end=$((SECONDS + 1300)); round=0; failed=0
-          while [ $SECONDS -lt $end ] && [ $failed -lt 3 ]; do
-            round=$((round + 1)); rm -f "${AGY_DIAG:?}"/*
-            if ! cargo nextest run -p agentmux-cli --features chat --test agy_model --run-ignored only --no-fail-fast > "$RUNNER_TEMP/out" 2>&1; then
-              failed=$((failed + 1)); mkdir -p "$RUNNER_TEMP/failed/$round"
-              cp "$RUNNER_TEMP/out" "$AGY_DIAG"/* "$RUNNER_TEMP/failed/$round/"
-            fi
-          done
-          echo "=== $failed of $round rounds failed"
+          set -o pipefail; export AGY_DIAG="$RUNNER_TEMP/diag"; mkdir -p "$AGY_DIAG"
+          cargo nextest run -p agentmux-cli --features chat --test agy_model --run-ignored only --no-tests fail 2>&1 | tee "$AGY_DIAG/out"
       - uses: actions/upload-artifact@v7
+        if: failure()
         with:
-          name: agy-diagnostic
-          path: ${{ runner.temp }}/failed
+          name: agy-diagnostic-${{ matrix.copy }}
+          path: ${{ runner.temp }}/diag
           retention-days: 3
