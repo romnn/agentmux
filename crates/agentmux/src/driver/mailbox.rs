@@ -7,6 +7,8 @@
 //! <stem>.request.json   written by the caller, whole, by renaming a temporary file into place
 //! <stem>.decision.json  claimed by the driver, which then sends `turn/steer`, or withdrawn by a
 //!                       caller that stopped waiting; created exactly once
+//! <stem>.sent           created by a Claude turn's supervisor for the one answer it writes to
+//!                       Claude for a question, before it writes it
 //! <stem>.reply.json     written by the driver, whole, once the server has answered
 //! ```
 //!
@@ -16,6 +18,10 @@
 //! Stems sort by the time they were submitted, so the driver sends them in that order.
 //! Each stem ends in the message's own id, a UUID, which a Claude turn's supervisor sends it to
 //! Claude under.
+//! Claude echoes that id where it takes a steer, but an answer to its question goes under the
+//! question's id, which says nothing of who answered.
+//! The supervisor sends one reply per question, and marks a caller's answer as that reply before
+//! writing it, so the question's tool result in the capture is the result of the marked answer.
 //!
 //! The decision is created with `atomic_file::create_once`, which says why a rename could not
 //! arbitrate it.
@@ -27,6 +33,7 @@ use uuid::Uuid;
 
 const REQUEST: &str = "request.json";
 const DECISION: &str = "decision.json";
+const SENT: &str = "sent";
 const REPLY: &str = "reply.json";
 
 /// A turn's mailbox directory.
@@ -81,9 +88,6 @@ fn id_of(stem: &str) -> Option<Uuid> {
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum SteerReply {
     /// The server confirmed it.
-    ///
-    /// For an answer to Claude, only that it was written to Claude's input: whether Claude took it
-    /// is what the turn's capture says.
     Accepted,
     /// The server, or the driver, refused it; it was not delivered.
     Rejected {
@@ -223,6 +227,21 @@ impl Mailbox {
     fn decide(&self, stem: &str, decision: Decision) -> std::io::Result<bool> {
         let body = serde_json::to_string(&decision).map_err(std::io::Error::other)?;
         crate::atomic_file::create_once(&self.path(stem, DECISION), body.as_bytes())
+    }
+
+    /// Mark a claimed answer as the one reply Claude is sent for its question.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the mark cannot be created.
+    pub fn mark_sent(&self, claim: &ClaimedSteer) -> std::io::Result<()> {
+        std::fs::File::create(self.path(&claim.stem, SENT)).map(|_| ())
+    }
+
+    /// Whether this answer is the one reply Claude was sent for its question.
+    #[must_use]
+    pub fn is_sent(&self, steer_id: &SteerId) -> bool {
+        self.path(&steer_id.stem, SENT).exists()
     }
 
     /// The driver's reply to a steer, once there is one.

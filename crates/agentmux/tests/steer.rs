@@ -1139,12 +1139,24 @@ impl ClaudeTurn {
         Mailbox::new(self.dir.join("steer"))
     }
 
-    /// Play the supervisor for the submitted answer: claim it, and say it was written to Claude.
-    fn deliver_answer(&self) -> Result<()> {
+    /// Play the supervisor for the submitted answer: claim it, and mark it as the reply Claude is
+    /// sent for its question, which is all the supervisor says of an answer it writes.
+    fn send_answer(&self) -> Result<ClaimedSteer> {
         let claim = self.mailbox().claim_next().or_fail()?;
-        self.mailbox()
-            .write_reply(&claim, &SteerReply::Accepted)
-            .or_fail()
+        self.mailbox().mark_sent(&claim).or_fail()?;
+        Ok(claim)
+    }
+
+    /// Answer the question [`CLAUDE_ASKS`] asks with `answer`, or decline it.
+    async fn answer(&self, answer: Option<&str>) -> std::result::Result<RunStatus, RunError> {
+        let reply = QuestionReply {
+            reply_to: "1:ask".to_owned(),
+            answers: answer.map(|text| vec![QuestionAnswer::Text(text.to_owned())]),
+        };
+        self.harness
+            .store
+            .answer_question(&self.run_id, reply)
+            .await
     }
 
     async fn steer(&self, message: &str) -> std::result::Result<RunStatus, RunError> {
@@ -1365,49 +1377,45 @@ const CLAUDE_FAILS_THE_QUESTION: &str = indoc::indoc! {r#"
     {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-ask","content":"no","is_error":true}]}}
 "#};
 
+/// What the transcript shows of an answer once Claude has taken it.
+const LEFT_IN_THE_TRANSCRIPT: &str = r#"Answer to delegate question: {"Which direction?":"Left"}"#;
+
 /// What `answer_question` says of an answer and what the transcript shows are one fact, both read
 /// from the capture as far as the turn goes.
+/// The supervisor only marks the answer as the one it sends, so its caller is told as soon as the
+/// capture shows what Claude made of it, whether or not the supervisor knows the write is through.
 ///
 /// The test's half runs between two looks of the waiting caller, so whatever it writes is there
 /// for the next one.
 #[gtest]
 #[tokio::test]
 async fn an_answer_is_reported_as_the_capture_shows_it() -> Result<()> {
-    let left = || Some(vec![QuestionAnswer::Text("Left".to_owned())]);
-    let reply = |answers| QuestionReply {
-        reply_to: "1:ask".to_owned(),
-        answers,
-    };
-
-    // Taken, and declined, which fails Claude's question tool as asked.
-    for (answers, written) in [
-        (left(), CLAUDE_TAKES_LEFT),
+    // Taken, and declined, which fails Claude's question tool as asked
+    for (answer, written) in [
+        (Some("Left"), CLAUDE_TAKES_LEFT),
         (None, CLAUDE_FAILS_THE_QUESTION),
     ] {
         let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
-        let store = &turn.harness.store;
-        let (answered, claude) =
-            tokio::join!(store.answer_question(&turn.run_id, reply(answers)), async {
-                turn.deliver_answer()?;
-                append(&turn.dir, written)
-            });
+        let (answered, claude) = tokio::join!(turn.answer(answer), async {
+            turn.send_answer()?;
+            append(&turn.dir, written)
+        });
         claude?;
         assert_that!(answered, ok(anything()));
-        let transcript = turn.harness.transcript(&turn.run_id)?;
         assert_that!(
-            transcript.contains(r#"Answer to delegate question: {"Which direction?":"Left"}"#),
-            eq(written == CLAUDE_TAKES_LEFT)
+            turn.harness
+                .transcript(&turn.run_id)?
+                .contains(LEFT_IN_THE_TRANSCRIPT),
+            eq(answer.is_some())
         );
     }
 
     // An answer the tool fails on
     let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
-    let store = &turn.harness.store;
-    let (answered, claude) =
-        tokio::join!(store.answer_question(&turn.run_id, reply(left())), async {
-            turn.deliver_answer()?;
-            append(&turn.dir, CLAUDE_FAILS_THE_QUESTION)
-        });
+    let (answered, claude) = tokio::join!(turn.answer(Some("Left")), async {
+        turn.send_answer()?;
+        append(&turn.dir, CLAUDE_FAILS_THE_QUESTION)
+    });
     claude?;
     assert_that!(
         answered,
@@ -1419,64 +1427,147 @@ async fn an_answer_is_reported_as_the_capture_shows_it() -> Result<()> {
         ))))
     );
 
-    // Taken only past the capture a cancellation froze
+    // An answer that could not be written, which the supervisor says after marking it
     let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
-    let store = &turn.harness.store;
-    let (answered, claude) =
-        tokio::join!(store.answer_question(&turn.run_id, reply(left())), async {
-            turn.deliver_answer()?;
-            store.cancel(&turn.run_id).await?;
-            append(&turn.dir, CLAUDE_TAKES_LEFT)
-        });
-    claude?;
-    assert_that!(
-        answered,
-        err(matches_pattern!(RunError::Steer(matches_pattern!(
-            SteerError::Unconfirmed {
-                why: contains_substring("ended before Claude took it"),
-                ..
-            }
-        ))))
-    );
-    assert_that!(
-        turn.harness.transcript(&turn.run_id)?,
-        not(contains_substring("Answer to delegate question"))
-    );
-    Ok(())
-}
-
-/// Of two answers to one question, the one Claude did not get is refused, though the capture shows
-/// the question answered.
-#[gtest]
-#[tokio::test]
-async fn an_answer_another_caller_beat_is_refused() -> Result<()> {
-    let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
-    let reply = QuestionReply {
-        reply_to: "1:ask".to_owned(),
-        answers: Some(vec![QuestionAnswer::Text("Right".to_owned())]),
-    };
-    let store = &turn.harness.store;
-    let (answered, supervisor) = tokio::join!(store.answer_question(&turn.run_id, reply), async {
-        // The other caller's answer went first, and the caller looks at the capture again between
-        // the supervisor claiming this one and refusing it.
-        append(&turn.dir, CLAUDE_TAKES_LEFT)?;
-        let claim = turn.mailbox().claim_next().or_fail()?;
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        let refused = SteerReply::Rejected {
-            reason: "that question is no longer waiting".to_owned(),
+    let (answered, supervisor) = tokio::join!(turn.answer(Some("Left")), async {
+        let claim = turn.send_answer()?;
+        let failed = SteerReply::Rejected {
+            reason: "writing to Claude's input failed: broken pipe".to_owned(),
         };
-        turn.mailbox().write_reply(&claim, &refused).or_fail()
+        turn.mailbox().write_reply(&claim, &failed).or_fail()
     });
     supervisor?;
     assert_that!(
         answered,
         err(matches_pattern!(RunError::Steer(matches_pattern!(
             SteerError::Rejected {
-                detail: contains_substring("no longer waiting"),
+                detail: contains_substring("broken pipe"),
                 ..
             }
         ))))
     );
+    Ok(())
+}
+
+/// An answer Claude takes only past the capture a cancellation froze is not accepted, and is in no
+/// reader's view of the turn.
+/// Nor is it when the supervisor of the previous release, which read the capture as it grew, says
+/// that Claude took it.
+#[gtest]
+#[tokio::test]
+async fn an_answer_claude_takes_past_a_frozen_capture_is_not_accepted() -> Result<()> {
+    for earlier_supervisor in [false, true] {
+        let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
+        let (answered, claude) = tokio::join!(turn.answer(Some("Left")), async {
+            let claim = if earlier_supervisor {
+                turn.mailbox().claim_next().or_fail()?
+            } else {
+                turn.send_answer()?
+            };
+            turn.harness.store.cancel(&turn.run_id).await?;
+            append(&turn.dir, CLAUDE_TAKES_LEFT)?;
+            if earlier_supervisor {
+                turn.mailbox()
+                    .write_reply(&claim, &SteerReply::Accepted)
+                    .or_fail()?;
+            }
+            Result::<()>::Ok(())
+        });
+        claude?;
+        assert_that!(
+            answered,
+            err(matches_pattern!(RunError::Steer(matches_pattern!(
+                SteerError::Unconfirmed {
+                    why: contains_substring("ended before Claude took it"),
+                    ..
+                }
+            )))),
+            "an earlier supervisor: {earlier_supervisor}"
+        );
+        assert_that!(
+            turn.harness.transcript(&turn.run_id)?,
+            not(contains_substring(LEFT_IN_THE_TRANSCRIPT))
+        );
+    }
+    Ok(())
+}
+
+/// An answer Claude takes just before it leaves is accepted, though the turn has ended and its
+/// supervisor, gone right after writing the answer, never said another word of it: the transcript
+/// shows the answer, and the mark says whose it was.
+#[gtest]
+#[tokio::test]
+async fn an_answer_claude_takes_as_the_turn_ends_is_accepted() -> Result<()> {
+    let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
+    let (answered, claude) = tokio::join!(turn.answer(Some("Left")), async {
+        turn.send_answer()?;
+        append(&turn.dir, CLAUDE_TAKES_LEFT)?;
+        turn.harness.launcher.mark_process_gone(turn.supervisor());
+        turn.harness.launcher.mark_process_gone(turn.claude());
+        Result::<()>::Ok(())
+    });
+    claude?;
+    // The turn has ended, which did not hide the answer from its caller.
+    assert_that!(answered?.outcome.is_terminal(), eq(true));
+    assert_that!(
+        turn.harness.transcript(&turn.run_id)?,
+        contains_substring(LEFT_IN_THE_TRANSCRIPT)
+    );
+    Ok(())
+}
+
+/// A caller whose answer never went to Claude is told nothing of what ended the question: another
+/// caller's answer, or the supervisor's own decline of a question nobody answered in time, which
+/// fails Claude's question tool as this caller's decline would have.
+/// The caller looks at the capture between the supervisor claiming its answer and refusing it, and
+/// is told of the refusal, or that nothing is known when the turn ends without one.
+#[gtest]
+#[tokio::test]
+async fn an_answer_that_never_went_to_claude_is_told_nothing_of_what_ended_its_question()
+-> Result<()> {
+    for (answer, written) in [
+        (Some("Right"), CLAUDE_TAKES_LEFT),
+        (None, CLAUDE_FAILS_THE_QUESTION),
+    ] {
+        // Refused, once the caller has seen the question end
+        let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
+        let (answered, supervisor) = tokio::join!(turn.answer(answer), async {
+            append(&turn.dir, written)?;
+            let claim = turn.mailbox().claim_next().or_fail()?;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let refused = SteerReply::Rejected {
+                reason: "that question is no longer waiting".to_owned(),
+            };
+            turn.mailbox().write_reply(&claim, &refused).or_fail()
+        });
+        supervisor?;
+        assert_that!(
+            answered,
+            err(matches_pattern!(RunError::Steer(matches_pattern!(
+                SteerError::Rejected {
+                    detail: contains_substring("no longer waiting"),
+                    ..
+                }
+            ))))
+        );
+
+        // Never answered, because the supervisor went and the turn ended
+        let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
+        let (answered, supervisor) = tokio::join!(turn.answer(answer), async {
+            append(&turn.dir, written)?;
+            turn.mailbox().claim_next().or_fail()?;
+            turn.harness.launcher.mark_process_gone(turn.supervisor());
+            turn.harness.launcher.mark_process_gone(turn.claude());
+            Result::<()>::Ok(())
+        });
+        supervisor?;
+        assert_that!(
+            answered,
+            err(matches_pattern!(RunError::Steer(matches_pattern!(
+                SteerError::Unconfirmed { .. }
+            ))))
+        );
+    }
     Ok(())
 }
 

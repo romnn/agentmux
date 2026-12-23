@@ -28,6 +28,8 @@
 
 - **An answer to a Claude delegate's question is reported accepted only if the transcript shows it,**
   where one Claude took after a cancellation had closed the transcript was reported accepted too.
+  An MCP server still running the previous release reports such answers as unconfirmed until it is
+  restarted.
 
 ## v0.8.0
 

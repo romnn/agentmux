@@ -116,34 +116,36 @@ impl RunStore {
         let submitted = tokio::time::Instant::now();
         let mut claimed_at: Option<tokio::time::Instant> = None;
         loop {
-            // Asked before the reply is read: once the server has gone, or a Claude turn has
-            // settled, no reply is still to come, so the read that follows finds any there is.
+            // Asked before the reply is read: a server that has gone has written every reply it
+            // will, so the read that follows finds it.
             let gone = self.child_has_gone(server);
+            // A Claude turn is folded before the reply is read for the same reason: its
+            // supervisor rejects what still waits before it settles the turn.
             let progress = if claude {
-                Some(self.claude_progress(run_id, turn_index, &steer_id, request)?)
+                self.claude_progress(run_id, turn_index, &mailbox, &steer_id, request)?
             } else {
-                None
+                ClaudeProgress::Waiting
             };
-            let reply = mailbox
+            match mailbox
                 .reply(&steer_id)
-                .map_err(RunError::io("reading the reply to a steered message"))?;
-            let delivered = matches!(reply, Some(SteerReply::Accepted));
-            match reply {
+                .map_err(RunError::io("reading the reply to a steered message"))?
+            {
+                // A Claude turn's supervisor answers only a message it could not write: whether
+                // Claude took one is what the turn's capture says.
+                // The supervisor of the previous release accepted an answer from the live
+                // capture, which the transcript may not show, so its word is not taken.
                 Some(SteerReply::Accepted) if !claude => return self.status(run_id),
                 Some(SteerReply::Rejected { reason }) => return Err(rejected(reason)),
                 Some(SteerReply::Unconfirmed { reason }) => return Err(unconfirmed(reason)),
                 Some(SteerReply::Accepted) | None => {}
             }
-            // Whether Claude took a message is what the turn's capture says.
-            // It names a steer by its id, but an answer only by its question, which another
-            // caller may have answered: the supervisor says which answer it gave Claude.
-            let own = delivered || request.message().is_some();
             let ended = match progress {
-                Some(ClaudeProgress::Took) if own => return self.status(run_id),
-                Some(ClaudeProgress::Refused) if own => {
+                ClaudeProgress::Took => return self.status(run_id),
+                ClaudeProgress::Refused => {
                     return Err(rejected("Claude could not use that answer".to_owned()));
                 }
-                progress => matches!(progress, Some(ClaudeProgress::TurnEnded)),
+                ClaudeProgress::Waiting => false,
+                ClaudeProgress::TurnEnded => true,
             };
             if claimed_at.is_none() && mailbox.is_claimed(&steer_id) {
                 claimed_at = Some(tokio::time::Instant::now());
@@ -203,10 +205,13 @@ impl RunStore {
     /// capture.
     ///
     /// What the transcript shows and what `steer` reports are then the same fact.
+    /// The fold names a steer by its id, but an answer only by its question, so the answer is
+    /// this caller's when the supervisor marked it as the one reply it sent for that question.
     fn claude_progress(
         &self,
         run_id: &RunId,
         turn_index: u32,
+        mailbox: &Mailbox,
         id: &SteerId,
         request: &SteerRequest,
     ) -> Result<ClaudeProgress, RunError> {
@@ -230,6 +235,9 @@ impl RunStore {
                 .questions
                 .iter()
                 .find(|question| Some(question.request_id.as_str()) == reply.request_id())
+                // The mark is made before the answer is written, so it is read after the
+                // capture that shows what the answer did.
+                .filter(|_| mailbox.is_sent(id))
                 // Declining a question fails its tool too, which is what the caller asked for.
                 .map(|question| match (question.failed, &reply.answers) {
                     (true, Some(_)) => ClaudeProgress::Refused,
@@ -421,7 +429,7 @@ pub(super) enum Refusal {
 
 /// How far a steer or an answer into a Claude turn has got, as the turn's capture says.
 enum ClaudeProgress {
-    /// Claude echoed the steer where it took it, or stopped waiting on the question.
+    /// Claude echoed the steer where it took it, or ended its question's tool on the answer.
     Took,
     /// Claude's question tool failed on the answer.
     Refused,

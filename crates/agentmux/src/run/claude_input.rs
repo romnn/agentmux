@@ -17,6 +17,12 @@
 //! Nothing here decides whether Claude took a steer or an answer.
 //! What Claude writes about it in the capture does, which `steer` reads from the turn's fold, so
 //! either is reported taken exactly when the transcript shows it.
+//! Claude echoes a steer under the steer's own id, but ends a question's tool under the question's,
+//! whoever answered.
+//! So each question is sent one reply, a caller's answer or the decline of a question nobody
+//! answered in time, and a caller's answer is marked in the mailbox as that reply before it is
+//! written: the tool result the fold shows is then the result of the marked answer, and of no
+//! other caller's.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read as _, Seek as _, Write as _};
@@ -69,7 +75,8 @@ enum Writing {
     Question,
     Steer(ClaimedSteer),
     Control {
-        /// The caller's answer it carries, unless agentmux replied on its own.
+        /// The caller's answer it carries, to reject if it cannot be written, unless agentmux
+        /// replied on its own.
         answer: Option<ClaimedSteer>,
         deadline: Instant,
     },
@@ -204,6 +211,11 @@ impl ClaudeInput {
         } else {
             decline(id, "The caller declined to answer.")
         };
+        // Marked before it is written, so no reader can see Claude take it and not know whose
+        // it was, even if Claude or this supervisor goes right after the write.
+        if let Err(err) = self.mailbox.mark_sent(&claim) {
+            return self.reject(&claim, &format!("it could not be marked as sent: {err}"));
+        }
         self.questions.remove(id);
         self.send_control(&response, Some(claim));
     }
@@ -246,14 +258,6 @@ impl ClaudeInput {
     fn collect_written(&mut self) {
         while let Ok(written) = self.written.try_recv() {
             match (self.writing.take(), written) {
-                // Says which answer Claude was given, of those sent for the same question.
-                (
-                    Some(Writing::Control {
-                        answer: Some(claim),
-                        ..
-                    }),
-                    Ok(()),
-                ) => self.write_reply(&claim, &SteerReply::Accepted),
                 (_, Ok(())) | (None, Err(_)) => {}
                 (Some(Writing::Steer(claim)), Err(err)) => {
                     self.reject(
@@ -347,17 +351,11 @@ impl ClaudeInput {
 
     /// Answer a claimed request as never delivered, because of `why`.
     fn reject(&self, claim: &ClaimedSteer, why: &str) {
-        self.write_reply(
-            claim,
-            &SteerReply::Rejected {
-                reason: why.to_owned(),
-            },
-        );
-    }
-
-    fn write_reply(&self, claim: &ClaimedSteer, reply: &SteerReply) {
+        let rejected = SteerReply::Rejected {
+            reason: why.to_owned(),
+        };
         self.mailbox
-            .write_reply(claim, reply)
+            .write_reply(claim, &rejected)
             .inspect_err(|err| tracing::warn!(?err, "cannot write a steer reply"))
             .ok();
     }
@@ -395,7 +393,9 @@ mod tests {
     use googletest::prelude::*;
 
     use super::{ClaudeInput, EXITED, Writing, input_line};
-    use crate::driver::mailbox::SteerReply;
+    use crate::driver::mailbox::{
+        QuestionAnswer, QuestionReply, SteerId, SteerReply, SteerRequest,
+    };
     use crate::run::layout::TurnDir;
     use crate::run::{RunId, RunStore};
     use crate::testing::ScriptedLauncher;
@@ -465,55 +465,179 @@ mod tests {
         Ok(())
     }
 
+    /// The question Claude asks in [`Asking`], under the request id `waiting`.
+    const QUESTION: &str = indoc::indoc! {r#"
+        {"type":"control_request","request_id":"waiting","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"tool","input":{"questions":[{"question":"Which direction?","options":[]}]}}}
+    "#};
+
+    /// An input whose Claude has asked [`QUESTION`], and whose writer the test plays.
+    struct Asking {
+        _dir: tempfile::TempDir,
+        store: RunStore,
+        run_id: RunId,
+        input: ClaudeInput,
+        /// Each line the input hands its writer.
+        lines: mpsc::Receiver<Vec<u8>>,
+        /// Tells the input what became of the line the writer has.
+        written: mpsc::Sender<std::io::Result<()>>,
+    }
+
+    impl Asking {
+        fn new() -> Result<Self> {
+            let dir = tempfile::tempdir().or_fail()?;
+            let store = RunStore::open(
+                dir.path(),
+                Arc::new(ScriptedLauncher::default()),
+                BTreeMap::new(),
+            )
+            .or_fail()?;
+            let run_id = RunId::generate();
+            let turn = store.turn_dir(&run_id, 0);
+            let (to_writer, lines) = mpsc::channel();
+            let (written, from_writer) = mpsc::channel();
+            let mut input = ClaudeInput {
+                mailbox: turn.mailbox(),
+                capture: turn.events(),
+                read_to: 0,
+                lines: Some(to_writer),
+                written: from_writer,
+                writing: None,
+                controls: VecDeque::new(),
+                questions: BTreeMap::new(),
+                lifetime: ControlLifetime::default(),
+                control_failed: false,
+            };
+            input.handle_capture(&serde_json::from_str(QUESTION).or_fail()?);
+            Ok(Self {
+                _dir: dir,
+                store,
+                run_id,
+                input,
+                lines,
+                written,
+            })
+        }
+
+        /// Submit an answer to the question, or a decline of it.
+        fn answer(&self, answer: Option<&str>) -> Result<SteerId> {
+            let reply = QuestionReply {
+                reply_to: "1:waiting".to_owned(),
+                answers: answer.map(|text| vec![QuestionAnswer::Text(text.to_owned())]),
+            };
+            self.input
+                .mailbox
+                .submit_request(&SteerRequest::Answer { reply })
+                .or_fail()
+        }
+
+        /// One step of the input, and the reply to the question it handed its writer, if any.
+        fn step(&mut self) -> Result<Option<serde_json::Value>> {
+            self.input.step(&self.store, &self.run_id).or_fail()?;
+            match self.lines.try_recv() {
+                Ok(line) => serde_json::from_slice(&line).map(Some).or_fail(),
+                Err(_) => Ok(None),
+            }
+        }
+    }
+
     #[gtest]
     fn an_unanswered_question_is_declined_when_its_deadline_passes() -> Result<()> {
-        let dir = tempfile::tempdir().or_fail()?;
-        let store = RunStore::open(
-            dir.path(),
-            Arc::new(ScriptedLauncher::default()),
-            BTreeMap::new(),
-        )
-        .or_fail()?;
-        let run_id = RunId::generate();
-        let turn = store.turn_dir(&run_id, 0);
-        let (lines, receive) = mpsc::channel();
-        let (_report, written) = mpsc::channel();
-        let mut input = ClaudeInput {
-            mailbox: turn.mailbox(),
-            capture: turn.events(),
-            read_to: 0,
-            lines: Some(lines),
-            written,
-            writing: None,
-            controls: VecDeque::new(),
-            questions: BTreeMap::new(),
-            lifetime: ControlLifetime::default(),
-            control_failed: false,
-        };
-        input.handle_capture(&serde_json::json!({
-            "type": "control_request", "request_id": "waiting", "request": {
-                "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "tool_use_id": "tool",
-                "input": {"questions": [{"question": "Which direction?", "options": []}]},
-            },
-        }));
-        input.questions.get_mut("waiting").or_fail()?.1 = Instant::now();
+        let mut asking = Asking::new()?;
+        asking.input.questions.get_mut("waiting").or_fail()?.1 = Instant::now();
 
-        input.step(&store, &run_id).or_fail()?;
-        let line = receive.recv_timeout(Duration::from_secs(1)).or_fail()?;
-        let reply: serde_json::Value = serde_json::from_slice(&line).or_fail()?;
+        let reply = asking.step()?.or_fail()?;
         assert_that!(reply.pointer("/response/request_id"), some(eq(&"waiting")));
         assert_that!(
             reply.pointer("/response/response/behavior"),
             some(eq(&"deny"))
         );
-        assert_that!(input.questions, is_empty());
-        let Some(Writing::Control { deadline, .. }) = &mut input.writing else {
+        assert_that!(asking.input.questions, is_empty());
+        let Some(Writing::Control { deadline, .. }) = &mut asking.input.writing else {
             return fail!("the decline should be in flight");
         };
         *deadline = Instant::now();
         assert_that!(
-            input.step(&store, &run_id),
+            asking.input.step(&asking.store, &asking.run_id),
             err(eq("Claude stopped reading replies to its questions"))
+        );
+        Ok(())
+    }
+
+    /// An answer that arrives as the decline of its question goes out is refused, and never
+    /// marked as the reply Claude was sent, so its caller is not told of what the decline did.
+    #[gtest]
+    fn an_answer_that_arrives_as_its_question_is_declined_is_refused() -> Result<()> {
+        let mut asking = Asking::new()?;
+        asking.input.questions.get_mut("waiting").or_fail()?.1 = Instant::now();
+        asking.step()?.or_fail()?;
+
+        let late = asking.answer(None)?;
+        asking.written.send(Ok(())).or_fail()?;
+        assert_that!(asking.step()?, none());
+        assert_that!(asking.input.mailbox.is_sent(&late), eq(false));
+        assert_that!(
+            asking.input.mailbox.reply(&late).or_fail()?,
+            some(matches_pattern!(SteerReply::Rejected {
+                reason: contains_substring("no longer waiting"),
+            }))
+        );
+        Ok(())
+    }
+
+    /// Of two answers to one question, the first is marked as the reply Claude is sent before
+    /// the writer has it through, and nothing more is said of it: its caller reads what Claude
+    /// made of it from the capture.
+    /// The second is refused without a mark, so its caller is told nothing of the first.
+    #[gtest]
+    fn one_answer_per_question_is_marked_as_sent_before_it_is_written() -> Result<()> {
+        let mut asking = Asking::new()?;
+        let first = asking.answer(Some("Left"))?;
+        let second = asking.answer(Some("Right"))?;
+
+        // The first answer is with the writer, which has not said that it wrote it.
+        let reply = asking.step()?.or_fail()?;
+        assert_that!(
+            reply.pointer("/response/response/updatedInput/answers/Which direction?"),
+            some(eq(&"Left"))
+        );
+        let mailbox = asking.input.mailbox.clone();
+        assert_that!(mailbox.is_sent(&first), eq(true));
+        assert_that!(mailbox.is_claimed(&second), eq(false));
+
+        // Written, and the second answer finds its question answered.
+        asking.written.send(Ok(())).or_fail()?;
+        assert_that!(asking.step()?, none());
+        assert_that!(mailbox.reply(&first).or_fail()?, none());
+        assert_that!(mailbox.is_sent(&second), eq(false));
+        assert_that!(
+            mailbox.reply(&second).or_fail()?,
+            some(matches_pattern!(SteerReply::Rejected {
+                reason: contains_substring("no longer waiting"),
+            }))
+        );
+        Ok(())
+    }
+
+    /// An answer that could not be written is rejected for that, though it was marked as sent.
+    #[gtest]
+    fn an_answer_that_cannot_be_written_is_rejected_with_the_reason() -> Result<()> {
+        let mut asking = Asking::new()?;
+        let answer = asking.answer(None)?;
+        asking.step()?.or_fail()?;
+
+        asking
+            .written
+            .send(Err(std::io::ErrorKind::BrokenPipe.into()))
+            .or_fail()?;
+        assert_that!(
+            asking.input.step(&asking.store, &asking.run_id),
+            err(eq("Claude's question response could not be written"))
+        );
+        assert_that!(
+            asking.input.mailbox.reply(&answer).or_fail()?,
+            some(matches_pattern!(SteerReply::Rejected {
+                reason: contains_substring("writing to Claude's input failed"),
+            }))
         );
         Ok(())
     }
