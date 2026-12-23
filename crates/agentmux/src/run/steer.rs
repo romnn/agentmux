@@ -109,6 +109,9 @@ impl RunStore {
         let submitted = tokio::time::Instant::now();
         let mut claimed_at: Option<tokio::time::Instant> = None;
         loop {
+            // Asked before the reply is read: a server that has gone has written every reply it
+            // will, so the read that follows finds it.
+            let gone = self.child_has_gone(server);
             if let Some(reply) = mailbox
                 .reply(&steer_id)
                 .map_err(RunError::io("reading the reply to a steered message"))?
@@ -140,7 +143,6 @@ impl RunStore {
             if claimed_at.is_none() && mailbox.is_claimed(&steer_id) {
                 claimed_at = Some(tokio::time::Instant::now());
             }
-            let gone = self.child_has_gone(server);
             let waited = Self::STEER_CONFIRM_TIMEOUT.as_secs();
             match claimed_at {
                 // Written to Claude, which the turn's frozen capture shows never took it.

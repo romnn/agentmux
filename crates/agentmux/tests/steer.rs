@@ -14,11 +14,11 @@ use std::time::{Duration, Instant};
 use agentmux::appserver::DriverPlan;
 use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{
-    AccountChoice, Billing, Delegate, Effort, Isolation, ModelId, Permissions,
+    AccountChoice, Billing, Delegate, Effort, Invocation, Isolation, ModelId, Permissions,
 };
 use agentmux::driver::STOP_BUDGET;
 use agentmux::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply};
-use agentmux::launch::{Launched, Launcher as _};
+use agentmux::launch::{ExitStatus, LaunchError, LaunchSpec, Launched, Launcher, Liveness};
 use agentmux::run::{
     NotRunningReason, Retention, RunError, RunId, RunStatus, RunStore, StartRequest, SteerError,
     UnsteerableReason,
@@ -464,6 +464,91 @@ async fn a_steer_the_driver_could_not_confirm_says_so() -> Result<()> {
         err(matches_pattern!(RunError::Steer(matches_pattern!(
             SteerError::Unconfirmed {
                 why: contains_substring("before its delivery was confirmed"),
+                ..
+            }
+        ))))
+    );
+    Ok(())
+}
+
+/// A launcher whose driver answers a steer and leaves in the moment between two looks at it: the
+/// first look after the message arrives finds it claimed, and the next finds the driver gone.
+struct AnswersAsItLeaves {
+    inner: ScriptedLauncher,
+    claimed: std::sync::Mutex<Option<(Mailbox, ClaimedSteer)>>,
+}
+
+impl AnswersAsItLeaves {
+    fn mailbox(&self) -> Option<Mailbox> {
+        let launch = self.inner.launches().into_iter().next()?;
+        let plan = DriverPlan::read(Path::new(launch.args.get(1)?)).ok()?;
+        Some(Mailbox::new(plan.mailbox_dir()))
+    }
+}
+
+impl Launcher for AnswersAsItLeaves {
+    fn liveness(&self, launched: Launched) -> Liveness {
+        if let Ok(mut claimed) = self.claimed.lock() {
+            if let Some((mailbox, claim)) = claimed.take() {
+                let refused = SteerReply::Rejected {
+                    reason: "no active turn to steer".to_owned(),
+                };
+                mailbox.write_reply(&claim, &refused).ok();
+                self.inner.mark_process_gone(launched);
+            } else if let Some(mailbox) = self.mailbox() {
+                *claimed = mailbox.claim_next().map(|claim| (mailbox, claim));
+            }
+        }
+        self.inner.liveness(launched)
+    }
+
+    fn launch(&self, spec: &LaunchSpec<'_>) -> std::result::Result<Launched, LaunchError> {
+        self.inner.launch(spec)
+    }
+
+    fn terminate(&self, launched: Launched) {
+        self.inner.terminate(launched);
+    }
+
+    fn kill(&self, launched: Launched) {
+        self.inner.kill(launched);
+    }
+
+    fn reap(&self, launched: Launched) -> Option<ExitStatus> {
+        self.inner.reap(launched)
+    }
+
+    fn version(&self, invocation: &Invocation, cwd: &Path) -> Option<String> {
+        self.inner.version(invocation, cwd)
+    }
+
+    fn agy_sandbox_unavailable(&self, invocation: &Invocation) -> Option<String> {
+        self.inner.agy_sandbox_unavailable(invocation)
+    }
+}
+
+/// A reply the driver wrote before it left reaches the caller, however close together the two
+/// were.
+#[gtest]
+#[tokio::test]
+async fn a_reply_written_as_the_driver_leaves_is_reported() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let launcher = Arc::new(AnswersAsItLeaves {
+        inner: ScriptedLauncher::new([Script::running(RUNNING_CAPTURE)]),
+        claimed: std::sync::Mutex::default(),
+    });
+    let store = RunStore::open(dir.path(), launcher, env(dir.path()))
+        .or_fail()?
+        .with_driver(DRIVER_PATH);
+    let started = store.start(&Harness::request(codex(Isolation::Inherit)?))?;
+
+    let steered = store.steer(&started.run_id, "too late").await;
+
+    assert_that!(
+        steered,
+        err(matches_pattern!(RunError::Steer(matches_pattern!(
+            SteerError::Rejected {
+                detail: contains_substring("no active turn to steer"),
                 ..
             }
         ))))

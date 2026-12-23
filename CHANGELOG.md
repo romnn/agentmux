@@ -14,6 +14,9 @@
 - **A Claude that npm installed on Windows can be steered,** and `cancel` stops it: agentmux runs
   the `claude.exe` behind npm's `claude.cmd` rather than the shim.
 
+- **A steer refused just as its turn ends is reported refused, with the reason,** where the
+  delegate's exit could hide the refusal and leave the steer unconfirmed.
+
 ## v0.8.0
 
 - **Breaking: `wait` exits 13 for a completed turn that left work running,** where it exited 0;
