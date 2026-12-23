@@ -658,7 +658,7 @@ mod identity {
 cfg_select! {
     windows => {
         /// What npm writes as `claude.cmd`, whose last line runs [`NPM_CLAUDE`].
-        pub(crate) const NPM_CLAUDE_SHIM: &str = indoc::indoc! {r#"
+        const NPM_CLAUDE_SHIM: &str = indoc::indoc! {r#"
             @ECHO off
             GOTO start
             :find_dp0
@@ -673,20 +673,19 @@ cfg_select! {
         /// Where npm keeps Claude's executable, from the directory of its shim.
         const NPM_CLAUDE: &str = r"node_modules\@anthropic-ai\claude-code\bin\claude.exe";
 
-        /// Name the executable behind npm's shim as `invocation`'s program, where that shim is what
-        /// the launcher would run.
+        /// Name the executable behind npm's shim as the program of `invocation`, a Claude's, where
+        /// that shim is what the launcher would run.
         ///
         /// Only the shim exactly as npm writes it is seen through: running Claude directly would
         /// skip what a version manager's or an edited one does before it starts Claude.
-        pub(crate) fn resolve_program(invocation: &mut Invocation) {
+        pub(crate) fn resolve_npm_claude(invocation: &mut Invocation) {
             if starts_natively(invocation) {
                 return;
             }
-            let shim = format!("{}.cmd", invocation.program());
             let executable = search_path(invocation)
-                .find(|dir| dir.join(&shim).is_file())
+                .find(|dir| dir.join("claude.cmd").is_file())
                 .filter(|dir| {
-                    std::fs::read_to_string(dir.join(&shim))
+                    std::fs::read_to_string(dir.join("claude.cmd"))
                         .is_ok_and(|text| text.lines().eq(NPM_CLAUDE_SHIM.lines()))
                 })
                 .map(|dir| dir.join(NPM_CLAUDE))
@@ -735,7 +734,7 @@ cfg_select! {
         }
 
         /// npm writes no `.cmd` shim off Windows.
-        pub(crate) fn resolve_program(_invocation: &mut Invocation) {}
+        pub(crate) fn resolve_npm_claude(_invocation: &mut Invocation) {}
     }
 }
 

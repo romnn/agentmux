@@ -920,18 +920,13 @@ fn a_claude_turn_reads_stream_json_only_from_its_supervisor() -> Result<()> {
 #[cfg(windows)]
 #[gtest]
 fn a_supervised_claude_runs_as_itself_only_behind_npms_own_shim() -> Result<()> {
-    let npm_shim = agentmux::testing::NPM_CLAUDE_SHIM;
+    let npm_shim = fixtures::NPM_CLAUDE_SHIM;
     // Runs the same Claude, but under a login of its own.
     let edited_shim = npm_shim.replace("SETLOCAL", r"SETLOCAL & SET CLAUDE_CONFIG_DIR=C:\work");
-    // npm ends its lines as Windows does.
-    let (npm_shim, edited_shim) = (
-        npm_shim.replace('\n', "\r\n"),
-        edited_shim.replace('\n', "\r\n"),
-    );
     let cases = [
-        (Some(&npm_shim), true, "claude_stream_input"),
-        (Some(&npm_shim), false, "exec"),
-        (Some(&edited_shim), true, "exec"),
+        (Some(npm_shim), true, "claude_stream_input"),
+        (Some(npm_shim), false, "exec"),
+        (Some(edited_shim.as_str()), true, "exec"),
         (None, true, "exec"),
     ];
     for (shim, installed, mode) in cases {

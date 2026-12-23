@@ -16,10 +16,6 @@ use crate::launch::{
 };
 use strum::VariantArray as _;
 
-/// What npm writes as `claude.cmd`, for a test that installs Claude as npm does.
-#[cfg(windows)]
-pub const NPM_CLAUDE_SHIM: &str = crate::launch::NPM_CLAUDE_SHIM;
-
 /// What one scripted child does when it is launched.
 #[derive(Debug, Clone, Default)]
 pub struct Script {
@@ -567,6 +563,9 @@ pub fn keep_std_handles_from_children() {
 pub mod fixtures {
     /// A short Claude consultation that answered and finished cleanly.
     pub const CLAUDE_HAPPY: &str = include_str!("../fixtures/claude/happy.jsonl");
+
+    /// The `claude.cmd` that npm's `cmd-shim` 9.0.2 generates for Claude Code 2.1.356.
+    pub const NPM_CLAUDE_SHIM: &str = include_str!("../fixtures/claude/npm-shim.cmd");
 
     /// A Claude consultation resumed with `--resume`.
     ///

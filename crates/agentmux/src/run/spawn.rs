@@ -1180,7 +1180,9 @@ impl RunStore {
         // as its ancestor, and the platform default can differ between the two environments.
         invocation.set_state_dir_env(Self::STATE_DIR_ENV, &self.root);
         // Before anything runs or asks about the program, so all of it is about the same one.
-        crate::launch::resolve_program(&mut invocation);
+        if admitted.vendor() == Vendor::Claude {
+            crate::launch::resolve_npm_claude(&mut invocation);
+        }
         // Asked of the environment the child gets, before anything is spawned.
         let config_dir =
             agy_dir.or_else(|| child_config_dir(admitted.vendor(), invocation.env(), &meta.cwd));

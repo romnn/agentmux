@@ -947,11 +947,7 @@ fn install_behind_npms_shim(machine: &Machine) -> Result<()> {
     for file in ["claude.exe", "fake-delegate.json"] {
         std::fs::rename(machine.bin.join(file), package.join(file)).or_fail()?;
     }
-    std::fs::write(
-        machine.bin.join("claude.cmd"),
-        agentmux::testing::NPM_CLAUDE_SHIM,
-    )
-    .or_fail()
+    std::fs::write(machine.bin.join("claude.cmd"), fixtures::NPM_CLAUDE_SHIM).or_fail()
 }
 
 /// A Claude found on `PATH` is given its input as written, takes a steer, and is the process a
@@ -990,27 +986,47 @@ fn replaying_machine() -> Result<Machine> {
 }
 
 fn steer_and_cancel(machine: &Machine) -> Result<()> {
-    /// What a command interpreter would expand, split or run.
+    // Both hold what a command interpreter would expand, split or run.
+    const QUESTION: &str = r#"Is "100% & done" | %PATH% ^ < in.txt right?"#;
     const STEER: &str = r#"Say "50% & more" | not %PATH% ^ > out.txt"#;
-    let run_id = machine.start()?;
+    let mut start = START.to_vec();
+    start.pop();
+    start.push(QUESTION);
+    let run_id = started_run(&run_in_background(machine.agentmux(&start))?.finish(COMMAND_LIMIT)?)?;
     let turn = machine.run_dir(&run_id).join("turns/0001");
+    // The user messages Claude replayed, as it was given them.
+    let replayed = || -> Vec<String> {
+        std::fs::read_to_string(turn.join("events.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|event| {
+                let text = event.pointer("/message/content/0/text")?.as_str()?;
+                Some(text.to_owned())
+            })
+            .collect()
+    };
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !std::fs::read_to_string(turn.join("events.jsonl"))
-        .is_ok_and(|text| text.contains("init"))
-        && Instant::now() < deadline
-    {
+    while replayed().is_empty() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
 
     let steered =
         run_in_background(machine.agentmux(&["steer", &run_id, STEER]))?.finish(COMMAND_LIMIT)?;
     assert_that!(steered.status.success(), eq(true), "{}", steered.stderr);
-    let result =
-        run_in_background(machine.agentmux(&["result", &run_id]))?.finish(COMMAND_LIMIT)?;
-    assert_that!(result.stdout, contains_substring(STEER));
+    assert_that!(replayed(), elements_are![eq(QUESTION), eq(STEER)]);
 
+    // The process recorded, and so stopped, is Claude's own.
     let claude = recorded_pid(&turn.join("launch.json"))?;
-    assert_that!(is_running(claude), eq(true));
+    let mut system = sysinfo::System::new().or_fail()?;
+    let pid = sysinfo::Pid::from_u32(claude);
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+    assert_that!(
+        system
+            .process(pid)
+            .map(|process| process.name().to_string_lossy().into_owned()),
+        some(eq(&format!("claude{}", std::env::consts::EXE_SUFFIX)))
+    );
     let cancelled =
         run_in_background(machine.agentmux(&["cancel", &run_id]))?.finish(COMMAND_LIMIT)?;
     assert_that!(cancelled.status.success(), eq(true), "{}", cancelled.stderr);
