@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`quota` says when each Codex window resets,** as it does for claude and agy, with the time left,
+  and names the window `weekly` or `5h` rather than by its minutes. Times of a day or longer now
+  read `4d16h` everywhere, not `112h4m`.
+
 ## v0.8.0
 
 - **Breaking: `wait` exits 13 for a completed turn that left work running,** where it exited 0;

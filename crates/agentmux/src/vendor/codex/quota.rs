@@ -4,12 +4,14 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, SecondsFormat, Utc};
 use codex_app_server_protocol::rollout::{
     EventMsg, RateLimitSnapshot, RateLimitWindow, RolloutItem,
 };
 
 use crate::delegate::Vendor;
 use crate::quota::{Observation, Origin, PROBE_TIMEOUT, ProbeRequest, ProbeTarget, probe_command};
+use crate::report::duration;
 use crate::transcript::UsageWindow;
 
 /// The window a Codex identity's environment, `env`, lets a probe read.
@@ -229,9 +231,7 @@ pub(crate) fn rollout_usage_window(codex_home: &Path, thread_id: &str) -> Option
 /// picks it, or `None` when no window in it names a reopening time.
 pub(crate) fn usage_window(snapshot: &RateLimitSnapshot) -> Option<UsageWindow> {
     let selected = select_rate_limit_window(snapshot)?;
-    let resets_at = selected
-        .resets_at
-        .and_then(chrono::DateTime::from_timestamp_secs)?;
+    let resets_at = selected.resets_at.and_then(DateTime::from_timestamp_secs)?;
     Some(UsageWindow {
         resets_at,
         exhausted: selected.exhausted(),
@@ -268,33 +268,60 @@ fn select_rate_limit_window(snapshot: &RateLimitSnapshot) -> Option<&RateLimitWi
         })
 }
 
-/// Codex reports a map of named buckets, each with a primary and optional secondary window.
+/// Codex reports a map of named buckets, each with a primary and optional secondary window, and
+/// each window is a line of its own.
 pub(crate) fn windows(payload: &serde_json::Value) -> Option<Vec<String>> {
     let buckets = payload.get("rateLimitsByLimitId")?.as_object()?;
     Some(
         buckets
             .iter()
-            .map(|(id, bucket)| {
+            .flat_map(|(id, bucket)| {
                 let name = bucket
                     .get("limitName")
                     .and_then(|n| n.as_str())
                     .map_or_else(String::new, |n| format!(" ({n})"));
-                let windows = ["primary", "secondary"]
+                ["primary", "secondary"]
                     .into_iter()
-                    .filter_map(|which| {
+                    .filter_map(move |which| {
                         let window = bucket.get(which)?;
                         let percent = window.get("usedPercent")?.as_i64()?;
-                        let minutes = window
+                        let length = window
                             .get("windowDurationMins")
                             .and_then(serde_json::Value::as_i64)
-                            .map_or_else(String::new, |m| format!(" over {m}m"));
-                        Some(format!("{percent}% used{minutes}"))
+                            .map_or_else(String::new, |minutes| {
+                                format!(" {}", window_length(minutes))
+                            });
+                        let resets = window
+                            .get("resetsAt")
+                            .and_then(serde_json::Value::as_i64)
+                            .and_then(DateTime::from_timestamp_secs)
+                            .map_or_else(String::new, resets);
+                        Some(format!("{id}{name}{length}: {percent}% used{resets}"))
                     })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("{id}{name}: {windows}")
             })
             .collect(),
+    )
+}
+
+/// A window's length as a reader names it: `weekly`, `5h`, or the minutes when they are no whole
+/// number of hours.
+fn window_length(minutes: i64) -> String {
+    match minutes {
+        10_080 => "weekly".to_owned(),
+        _ if minutes % 60 == 0 => format!("{}h", minutes / 60),
+        _ => format!("{minutes}m"),
+    }
+}
+
+/// When a window resets, and how long that leaves unless it has passed already.
+fn resets(at: DateTime<Utc>) -> String {
+    let remaining = (at - Utc::now()).to_std().map_or_else(
+        |_| String::new(),
+        |left| format!(" (in {})", duration(left)),
+    );
+    format!(
+        ", resets {}{remaining}",
+        at.to_rfc3339_opts(SecondsFormat::Secs, true)
     )
 }
 
@@ -306,7 +333,7 @@ mod tests {
 
     use codex_app_server_protocol::rollout::{RateLimitSnapshot, RateLimitWindow};
 
-    use super::{exchange_rate_limits, select_rate_limit_window};
+    use super::{exchange_rate_limits, select_rate_limit_window, windows};
 
     /// The probe sends the handshake and the read through the protocol's bindings, skips what the
     /// server says in between, and hands back the answer exactly as it arrived.
@@ -354,6 +381,42 @@ mod tests {
         assert_that!(
             exchange_rate_limits(&mut Vec::new(), server.as_bytes()),
             err(eq("codex app-server refused the handshake: not logged in"))
+        );
+    }
+
+    /// Each window is a line of its own with its length and its reset time, and with the time left
+    /// until then unless it has passed.
+    #[gtest]
+    fn each_window_says_when_it_resets() {
+        // Half an hour past the whole hour, so the time left reads the same however long the
+        // test takes.
+        let in_four_days = chrono::Utc::now().timestamp() + 4 * 86_400 + 16 * 3_600 + 1_800;
+        let lines = windows(&json!({"rateLimitsByLimitId": {
+            "codex": {
+                "primary": {"usedPercent": 5, "windowDurationMins": 300, "resetsAt": 1_788_720_000},
+                "secondary": {
+                    "usedPercent": 70,
+                    "windowDurationMins": 10_080,
+                    "resetsAt": in_four_days,
+                },
+            },
+            "other": {
+                "limitName": "Other models",
+                "primary": {"usedPercent": 1, "windowDurationMins": 90, "resetsAt": null},
+                "secondary": null,
+            },
+        }}));
+
+        assert_that!(
+            lines,
+            some(elements_are![
+                eq("codex 5h: 5% used, resets 2026-09-06T18:40:00Z"),
+                all![
+                    starts_with("codex weekly: 70% used, resets 20"),
+                    ends_with("Z (in 4d16h)")
+                ],
+                eq("other (Other models) 90m: 1% used"),
+            ])
         );
     }
 

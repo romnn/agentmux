@@ -27,13 +27,13 @@ fn a_window_with_room_left_does_not_read_as_closed() {
         used_percent: Some(28.0),
         ..codex_window(157)
     });
-    assert_that!(line, starts_with("codex window 28% used, resets in 15"));
+    assert_that!(line, starts_with("codex window 28% used, resets in 6d12h"));
     assert_that!(line, not(contains_substring("reopen")));
     assert_that!(line, not(contains_substring("exhausted")));
 
     // A vendor that reports no figure is still not called closed.
     let line = usage_window_line(&codex_window(157));
-    assert_that!(line, starts_with("codex window resets in 15"));
+    assert_that!(line, starts_with("codex window resets in 6d12h"));
 }
 
 /// Only an exhausted window is said to reopen, and once it has, the line says so.

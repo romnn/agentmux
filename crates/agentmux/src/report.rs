@@ -442,14 +442,15 @@ pub fn delegate_line(status: &RunStatus) -> String {
     }
 }
 
-/// An elapsed time, as both front ends print it.
+/// A length of time, elapsed or remaining, as both front ends print it.
 #[must_use]
 pub fn duration(duration: std::time::Duration) -> String {
     let seconds = duration.as_secs();
     match seconds {
         0..60 => format!("{seconds}s"),
         60..3600 => format!("{}m{}s", seconds / 60, seconds % 60),
-        _ => format!("{}h{}m", seconds / 3600, (seconds % 3600) / 60),
+        3600..86_400 => format!("{}h{}m", seconds / 3600, (seconds % 3600) / 60),
+        _ => format!("{}d{}h", seconds / 86_400, (seconds % 86_400) / 3600),
     }
 }
 
