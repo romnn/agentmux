@@ -408,14 +408,14 @@ mod tests {
                 .raw_input(serde_json::json!({"toolSummary": "Build package"})),
         ));
         tokio::time::advance(Duration::from_mins(119)).await;
-        assert_that!(stalled(&progress), none());
+        assert_that!(progress.stalled().is_none(), eq(true));
 
         // Output that comes without a status is progress too.
         progress.observe(&update(
             ToolCallUpdateFields::new().content(vec!["Compiling".into()]),
         ));
         tokio::time::advance(Duration::from_mins(119)).await;
-        assert_that!(stalled(&progress), none());
+        assert_that!(progress.stalled().is_none(), eq(true));
         tokio::time::advance(Duration::from_mins(1)).await;
         assert_that!(
             stalled(&progress),
@@ -430,7 +430,7 @@ mod tests {
             ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
         ));
         tokio::time::advance(Duration::from_mins(14)).await;
-        assert_that!(stalled(&progress), none());
+        assert_that!(progress.stalled().is_none(), eq(true));
         tokio::time::advance(Duration::from_mins(1)).await;
         assert_that!(
             stalled(&progress),
