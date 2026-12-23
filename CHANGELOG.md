@@ -17,6 +17,9 @@
 - **A steer refused just as its turn ends is reported refused, with the reason,** where the
   delegate's exit could hide the refusal and leave the steer unconfirmed.
 
+- **An agy turn no longer waits forever for a tool agy never reported finished,** over ACP: it fails
+  after two hours without a word from agy, naming the tool and keeping everything agy sent.
+
 ## v0.8.0
 
 - **Breaking: `wait` exits 13 for a completed turn that left work running,** where it exited 0;

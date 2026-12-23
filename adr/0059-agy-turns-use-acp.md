@@ -18,7 +18,10 @@ The driver keeps the logical turn open through the incoming prompt's result when
 A rejected replacement leaves any active prompt running.
 ACP has no atomic steer-only request, so AGY can take an instruction as its next native prompt if the previous prompt ends in transit.
 Agentmux keeps that response within the current consultation turn and sums the usage each request reports.
-A silent prompt times out after 15 minutes without model or tool progress, with the timer paused while a reported tool is active.
+A prompt on which agy sends nothing for 15 minutes fails, or for 2 hours while agy reports a tool as running.
+agy can finish its answer and never answer the prompt, or finish a tool and never say so ([antigravity-cli#1916](https://github.com/google-antigravity/antigravity-cli/issues/1916)), so no silence waits forever.
+The turn keeps everything agy sent.
+It is not turned into a success from agy's native transcript, because no step there is tied to a prompt or says it ended: with agy 1.6.2 a finished model step without tool calls, which is also how an answer ends, was written while agy waited for a command it had just started.
 
 The headless interface stays available with `[agy.defaults] launch = "headless"`.
 That ACP drives every turn is superseded, for `workspace_write` turns, by
@@ -34,6 +37,7 @@ With private scratch, a read-only live turn could no longer write into a checkou
 
 ## Consequences
 
+- A tool that runs for more than 2 hours without agy sending anything ends its turn.
 - Antigravity responds to `steer` without cancelling the session.
 - ACP usage covers individual turns, while headless usage reports a session total.
 - Some provider failures arrive over ACP as a warning followed by `end_turn`.

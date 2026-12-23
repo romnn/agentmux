@@ -455,9 +455,9 @@ async fn run_turn(
                     cancel_prompt(connection, &mut prompting).await?;
                     return Ok((DriverOutcome::Cancelled, Vec::new()));
                 }
-                if prompting.progress.stalled() {
+                if let Some(silence) = prompting.progress.stalled() {
                     let detail = native.as_ref().and_then(native::Transcript::terminal_error)
-                        .unwrap_or_else(|| "agy ACP sent no progress for 15 minutes".into());
+                        .unwrap_or(silence);
                     if let Err(error) = cancel_prompt(connection, &mut prompting).await {
                         tracing::warn!(%error, "cannot cancel the stalled agy prompt");
                     }
