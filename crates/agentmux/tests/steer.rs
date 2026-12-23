@@ -1496,13 +1496,14 @@ async fn an_answer_claude_takes_past_a_frozen_capture_is_not_accepted() -> Resul
 /// supervisor, gone right after writing the answer, never said another word of it: the transcript
 /// shows the answer, and the mark says whose it was.
 #[gtest]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_answer_claude_takes_as_the_turn_ends_is_accepted() -> Result<()> {
     let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
     let (answered, claude) = tokio::join!(turn.answer(Some("Left")), async {
         turn.send_answer()?;
         turn.harness.launcher.mark_process_gone(turn.supervisor());
-        // The caller looks at the turn while its supervisor has gone and Claude has yet to answer.
+        // The caller looks at the turn while its supervisor has gone and Claude has yet to answer:
+        // on the paused clock its shorter wait always ends first.
         tokio::time::sleep(Duration::from_millis(250)).await;
         append(&turn.dir, CLAUDE_TAKES_LEFT)?;
         turn.harness.launcher.mark_process_gone(turn.claude());
