@@ -1501,8 +1501,10 @@ async fn an_answer_claude_takes_as_the_turn_ends_is_accepted() -> Result<()> {
     let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
     let (answered, claude) = tokio::join!(turn.answer(Some("Left")), async {
         turn.send_answer()?;
-        append(&turn.dir, CLAUDE_TAKES_LEFT)?;
         turn.harness.launcher.mark_process_gone(turn.supervisor());
+        // The caller looks at the turn while its supervisor has gone and Claude has yet to answer.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        append(&turn.dir, CLAUDE_TAKES_LEFT)?;
         turn.harness.launcher.mark_process_gone(turn.claude());
         Result::<()>::Ok(())
     });

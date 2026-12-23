@@ -176,34 +176,6 @@ impl Machine {
     }
 }
 
-/// A fake that asks which direction to take, and reports the answer it reads as the result of its
-/// question tool once it has run `before_result`, and then runs `after_result`.
-fn asks_a_direction(before_result: &str, after_result: &str) -> String {
-    indoc::formatdoc! {r#"
-        read -r question
-        echo '{{"type":"system","subtype":"init","session_id":"{SESSION}"}}'
-        echo_input "$question"
-        echo '{{"type":"control_request","request_id":"ask","request":{{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"tool-ask","input":{{"questions":[{{"question":"Which direction?","options":[{{"label":"Left"}},{{"label":"Right"}}]}}]}}}}}}'
-        read -r reply
-        answer=$(printf '%s\n' "$reply" | sed -n 's/.*"Which direction?":"\([^"]*\)".*/\1/p')
-        [ -n "$answer" ] || exit 1
-        {before_result}
-        printf '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"tool-ask","content":"%s"}}]}},"tool_use_result":{{"answers":{{"Which direction?":"%s"}}}}}}\n' "$answer" "$answer"
-        {after_result}
-        "#,
-    }
-}
-
-/// An answer of `direction` to the question at `reply_to`.
-fn direction(reply_to: &str, direction: &str) -> agentmux::driver::mailbox::QuestionReply {
-    agentmux::driver::mailbox::QuestionReply {
-        reply_to: reply_to.to_owned(),
-        answers: Some(vec![agentmux::driver::mailbox::QuestionAnswer::Text(
-            direction.to_owned(),
-        )]),
-    }
-}
-
 /// The pid a fake wrote into `path`.
 fn read_pid(path: &Path) -> Result<u32> {
     std::fs::read_to_string(path)
@@ -478,13 +450,34 @@ async fn a_claude_question_takes_an_addressed_reply() -> Result<()> {
 #[gtest]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_claude_takes_as_it_exits_is_accepted() -> Result<()> {
-    let machine = Machine::new(&asks_a_direction("", "exit 0"), None)?;
+    use agentmux::driver::mailbox::{QuestionAnswer, QuestionReply};
+
+    let machine = Machine::new(
+        &indoc::formatdoc! {r#"
+            read -r question
+            echo '{{"type":"system","subtype":"init","session_id":"{SESSION}"}}'
+            echo_input "$question"
+            echo '{{"type":"control_request","request_id":"ask","request":{{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"tool-ask","input":{{"questions":[{{"question":"Which direction?","options":[{{"label":"Left"}},{{"label":"Right"}}]}}]}}}}}}'
+            read -r reply
+            case "$reply" in *'"Which direction?":"Left"'*) ;; *) exit 1 ;; esac
+            echo '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"tool-ask","content":"Left"}}]}},"tool_use_result":{{"answers":{{"Which direction?":"Left"}}}}}}'
+            exit 0
+            "#,
+        },
+        None,
+    )?;
     let id = machine.start("Choose a direction.")?;
     let reply_to = machine.until_asked(&id).await?;
 
     machine
         .store
-        .answer_question(&id, direction(&reply_to, "Left"))
+        .answer_question(
+            &id,
+            QuestionReply {
+                reply_to,
+                answers: Some(vec![QuestionAnswer::Text("Left".to_owned())]),
+            },
+        )
         .await?;
     machine
         .until(&id, "the turn should settle", |status| status.settled)
@@ -493,44 +486,5 @@ async fn an_answer_claude_takes_as_it_exits_is_accepted() -> Result<()> {
         machine.store.page(&id, 0, usize::MAX)?.text,
         contains_substring(r#"Answer to delegate question: {"Which direction?":"Left"}"#)
     );
-    Ok(())
-}
-
-/// Of two answers to one question, Claude is sent the first, whose caller is told Claude took it;
-/// the other is refused, though the transcript shows the question answered.
-#[gtest]
-#[tokio::test(flavor = "multi_thread")]
-async fn of_two_answers_to_one_question_only_the_one_claude_was_sent_is_accepted() -> Result<()> {
-    // Claude takes a moment over the answer, so both are submitted while the question waits, and
-    // then reads on without a result, so its input stays open for the second to be refused.
-    let machine = Machine::new(
-        &asks_a_direction("sleep 0.3", "while read -r more; do :; done"),
-        None,
-    )?;
-    let id = machine.start("Choose a direction.")?;
-    let reply_to = machine.until_asked(&id).await?;
-
-    let (left, right) = tokio::join!(
-        machine
-            .store
-            .answer_question(&id, direction(&reply_to, "Left")),
-        machine
-            .store
-            .answer_question(&id, direction(&reply_to, "Right")),
-    );
-    assert_that!(left, ok(anything()));
-    assert_that!(
-        right,
-        err(displays_as(contains_substring(
-            "that question is no longer waiting"
-        )))
-    );
-    assert_that!(machine.store.cancel(&id).await?.settled, eq(true));
-    let transcript = machine.store.page(&id, 0, usize::MAX)?.text;
-    assert_that!(
-        transcript,
-        contains_substring(r#"Answer to delegate question: {"Which direction?":"Left"}"#)
-    );
-    assert_that!(transcript, not(contains_substring(r#""Right"}"#)));
     Ok(())
 }

@@ -636,7 +636,7 @@ mod tests {
         assert_that!(
             asking.input.mailbox.reply(&answer).or_fail()?,
             some(matches_pattern!(SteerReply::Rejected {
-                reason: contains_substring("writing to Claude's input failed"),
+                reason: contains_substring("writing to Claude's input failed: broken pipe"),
             }))
         );
         Ok(())
