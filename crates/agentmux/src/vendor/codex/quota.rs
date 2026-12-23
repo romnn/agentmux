@@ -270,7 +270,9 @@ fn select_rate_limit_window(snapshot: &RateLimitSnapshot) -> Option<&RateLimitWi
 
 /// Codex reports a map of named buckets, each with a primary and optional secondary window, and
 /// each window is a line of its own.
-pub(crate) fn windows(payload: &serde_json::Value) -> Option<Vec<String>> {
+///
+/// The time left until a window resets is counted from `now`.
+pub(crate) fn windows(payload: &serde_json::Value, now: DateTime<Utc>) -> Option<Vec<String>> {
     let buckets = payload.get("rateLimitsByLimitId")?.as_object()?;
     Some(
         buckets
@@ -295,7 +297,7 @@ pub(crate) fn windows(payload: &serde_json::Value) -> Option<Vec<String>> {
                             .get("resetsAt")
                             .and_then(serde_json::Value::as_i64)
                             .and_then(DateTime::from_timestamp_secs)
-                            .map_or_else(String::new, resets);
+                            .map_or_else(String::new, |at| resets(at, now));
                         Some(format!("{id}{name}{length}: {percent}% used{resets}"))
                     })
             })
@@ -313,14 +315,16 @@ fn window_length(minutes: i64) -> String {
     }
 }
 
-/// When a window resets, and how long that leaves unless it has passed already.
-fn resets(at: DateTime<Utc>) -> String {
-    let remaining = (at - Utc::now()).to_std().map_or_else(
-        |_| String::new(),
-        |left| format!(" (in {})", duration(left)),
-    );
+/// When a window resets, and how long that leaves from `now` unless it has passed already.
+fn resets(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let left = at - now;
+    let left = match (left.num_days(), left.to_std()) {
+        (_, Err(_)) => String::new(),
+        (0, Ok(left)) => format!(" (in {})", duration(left)),
+        (days, Ok(_)) => format!(" (in {days}d{}h)", left.num_hours() % 24),
+    };
     format!(
-        ", resets {}{remaining}",
+        ", resets {}{left}",
         at.to_rfc3339_opts(SecondsFormat::Secs, true)
     )
 }
@@ -387,37 +391,34 @@ mod tests {
     /// Each window is a line of its own with its length and its reset time, and with the time left
     /// until then unless it has passed.
     #[gtest]
-    fn each_window_says_when_it_resets() {
-        // Half an hour past the whole hour, so the time left reads the same however long the
-        // test takes.
-        let in_four_days = chrono::Utc::now().timestamp() + 4 * 86_400 + 16 * 3_600 + 1_800;
-        let lines = windows(&json!({"rateLimitsByLimitId": {
+    fn each_window_says_when_it_resets() -> Result<()> {
+        let now = chrono::DateTime::from_timestamp_secs(1_788_720_000).or_fail()?;
+        let payload = json!({"rateLimitsByLimitId": {
             "codex": {
-                "primary": {"usedPercent": 5, "windowDurationMins": 300, "resetsAt": 1_788_720_000},
+                "primary": {"usedPercent": 5, "windowDurationMins": 300, "resetsAt": 1_788_727_800},
                 "secondary": {
                     "usedPercent": 70,
                     "windowDurationMins": 10_080,
-                    "resetsAt": in_four_days,
+                    "resetsAt": 1_789_123_200,
                 },
             },
             "other": {
                 "limitName": "Other models",
                 "primary": {"usedPercent": 1, "windowDurationMins": 90, "resetsAt": null},
-                "secondary": null,
+                "secondary": {"usedPercent": 2, "resetsAt": 1_788_719_999},
             },
-        }}));
+        }});
 
         assert_that!(
-            lines,
+            windows(&payload, now),
             some(elements_are![
-                eq("codex 5h: 5% used, resets 2026-09-06T18:40:00Z"),
-                all![
-                    starts_with("codex weekly: 70% used, resets 20"),
-                    ends_with("Z (in 4d16h)")
-                ],
+                eq("codex 5h: 5% used, resets 2026-09-06T20:50:00Z (in 2h10m)"),
+                eq("codex weekly: 70% used, resets 2026-09-11T10:40:00Z (in 4d16h)"),
                 eq("other (Other models) 90m: 1% used"),
+                eq("other (Other models): 2% used, resets 2026-09-06T18:39:59Z"),
             ])
         );
+        Ok(())
     }
 
     fn window(used_percent: f64, resets_at: Option<i64>) -> RateLimitWindow {

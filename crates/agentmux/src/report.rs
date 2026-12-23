@@ -442,15 +442,14 @@ pub fn delegate_line(status: &RunStatus) -> String {
     }
 }
 
-/// A length of time, elapsed or remaining, as both front ends print it.
+/// An elapsed time, as both front ends print it.
 #[must_use]
 pub fn duration(duration: std::time::Duration) -> String {
     let seconds = duration.as_secs();
     match seconds {
         0..60 => format!("{seconds}s"),
         60..3600 => format!("{}m{}s", seconds / 60, seconds % 60),
-        3600..86_400 => format!("{}h{}m", seconds / 3600, (seconds % 3600) / 60),
-        _ => format!("{}d{}h", seconds / 86_400, (seconds % 86_400) / 3600),
+        _ => format!("{}h{}m", seconds / 3600, (seconds % 3600) / 60),
     }
 }
 
@@ -821,7 +820,7 @@ pub fn quota_report(entry: &AccountQuota) -> Vec<String> {
             lines.push(format!("  {}", describe_origin(origin)));
             let windows = match entry.vendor {
                 Vendor::Claude => claude::quota::windows(payload),
-                Vendor::Codex => codex::quota::windows(payload),
+                Vendor::Codex => codex::quota::windows(payload, Utc::now()),
                 Vendor::Agy => agy::quota::windows(payload),
                 // Neither pi nor opencode ever reports a window.
                 Vendor::Pi | Vendor::Opencode => None,

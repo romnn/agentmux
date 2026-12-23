@@ -3,8 +3,7 @@
 ## Unreleased
 
 - **`quota` says when each Codex window resets,** as it does for claude and agy, with the time left,
-  and names the window `weekly` or `5h` rather than by its minutes. Times of a day or longer now
-  read `4d16h` everywhere, not `112h4m`.
+  and names the window `weekly` or `5h` rather than by its minutes.
 
 ## v0.8.0
 
