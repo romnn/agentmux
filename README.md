@@ -954,8 +954,9 @@ Codex turn and only such a delegate can run over it:
 - A Claude turn reads its input as stream-json lines while it runs, and takes a steer once the
   tool it is running has finished, before its next model call. Once it has reported its result it
   takes no more; a message sent before then and taken after it is answered as a further turn of
-  its own, and that answer is the turn's. A `claude` found only as a Windows `.cmd` shim runs as
-  `claude --print`, which reads its question once and cannot be steered.
+  its own, and that answer is the turn's. On Windows a `claude` that npm
+  installed runs as the `claude.exe` its `.cmd` shim starts; behind any other `.cmd` shim it runs
+  as `claude --print`, which reads its question once and cannot be steered.
 
 If Antigravity finishes its native prompt while a steer is in flight, it can take the message as
 its next prompt. Agentmux keeps that reply in the current consultation turn.

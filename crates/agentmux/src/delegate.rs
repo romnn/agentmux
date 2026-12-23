@@ -1405,6 +1405,11 @@ impl Invocation {
         self.env.insert(name.to_owned(), value.to_owned());
     }
 
+    /// Run `program` in place of the vendor's bare command name.
+    pub(crate) fn set_program(&mut self, program: &Path) {
+        self.program = program.to_string_lossy().into_owned();
+    }
+
     /// Add `args` just before the last argument, which is where a CLI's stdin marker sits.
     pub(crate) fn insert_args_before_last(&mut self, args: Vec<String>) {
         let at = self.args.len().saturating_sub(1);
@@ -1420,7 +1425,7 @@ impl Invocation {
     /// the same environment and pricing: the app-server driver that is then the delegate, or the
     /// supervisor that starts it.
     pub(crate) fn set_driver_command(&mut self, driver: &Path, subcommand: &str, plan_path: &Path) {
-        self.program = driver.to_string_lossy().into_owned();
+        self.set_program(driver);
         self.args = vec![
             subcommand.to_owned(),
             plan_path.to_string_lossy().into_owned(),

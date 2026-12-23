@@ -908,7 +908,11 @@ fn a_plan_from_another_version_says_to_restart() -> Result<()> {
 
 /// The supervisor's pid, from the record its caller wrote.
 fn supervisor_pid(machine: &Machine, run_id: &str) -> Result<u32> {
-    let path = machine.run_dir(run_id).join("turns/0001/supervisor.json");
+    recorded_pid(&machine.run_dir(run_id).join("turns/0001/supervisor.json"))
+}
+
+/// The pid of the process the launch record at `path` names.
+fn recorded_pid(path: &Path) -> Result<u32> {
     let record: serde_json::Value =
         serde_json::from_slice(&std::fs::read(path).or_fail()?).or_fail()?;
     record
@@ -931,6 +935,53 @@ fn is_running(pid: u32) -> bool {
             sysinfo::ProcessStatus::Zombie | sysinfo::ProcessStatus::Dead
         )
     })
+}
+
+/// A Claude npm installed on Windows, found only as its `.cmd` shim, is started as itself, so a
+/// cancellation stops Claude rather than the command interpreter that would run the shim.
+#[cfg(windows)]
+#[gtest]
+fn an_npm_installed_claude_is_started_and_cancelled_as_itself() -> Result<()> {
+    let machine = machine(&FakeRun {
+        stdout: "",
+        stderr: "",
+        exit_code: 0,
+    })?;
+    let package = machine
+        .bin
+        .join(r"node_modules\@anthropic-ai\claude-code\bin");
+    std::fs::create_dir_all(&package).or_fail()?;
+    for file in ["claude.exe", "fake-delegate.json"] {
+        std::fs::rename(machine.bin.join(file), package.join(file)).or_fail()?;
+    }
+    std::fs::write(
+        machine.bin.join("claude.cmd"),
+        r#"@"%~dp0\node_modules\@anthropic-ai\claude-code\bin\claude.exe" %*"#,
+    )
+    .or_fail()?;
+
+    let run_id = machine.start()?;
+    let turn = machine.run_dir(&run_id).join("turns/0001");
+    assert_that!(
+        until_exists(&turn.join("launch.json"), Duration::from_secs(10)),
+        eq(true)
+    );
+    let claude = recorded_pid(&turn.join("launch.json"))?;
+    let mut system = sysinfo::System::new().or_fail()?;
+    let pid = sysinfo::Pid::from_u32(claude);
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+    assert_that!(
+        system
+            .process(pid)
+            .map(|process| process.name().to_string_lossy().into_owned()),
+        some(eq("claude.exe"))
+    );
+
+    let cancelled =
+        run_in_background(machine.agentmux(&["cancel", &run_id]))?.finish(COMMAND_LIMIT)?;
+    assert_that!(cancelled.status.success(), eq(true), "{}", cancelled.stderr);
+    assert_that!(is_running(claude), eq(false));
+    Ok(())
 }
 
 /// A supervisor that dies does not take its delegate with it, and does not mean the turn is

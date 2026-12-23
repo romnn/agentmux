@@ -64,7 +64,10 @@ end as stdin (`LaunchInput::Pipe`) and keeps the write end (`run::claude_input`)
   (`vendor::claude::fold::InputBoundary`).
 - The supervisor answers a request only to reject it, when it was never written.
 
-Without a supervisor, as for a library embedder, or where `claude` is found only as a Windows
+On Windows an npm-installed `claude` is found only as a `.cmd` shim.
+Where npm wrote the shim, the turn runs the `claude.exe` the shim names (`launch::npm_claude`).
+
+Without a supervisor, as for a library embedder, or where `claude` is found only as another Windows
 `.cmd` shim, whose recorded process is the command interpreter that a cancellation would stop in
 Claude's place, a Claude turn runs as `claude --print` with its question file as stdin and takes
 no steer (`UnsteerableReason::ClaudePrint`).

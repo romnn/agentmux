@@ -657,6 +657,10 @@ mod identity {
 
 cfg_select! {
     windows => {
+        /// Where an npm-installed Claude keeps its executable, from the directory of its shim, as
+        /// the shim itself names it.
+        const NPM_CLAUDE: &str = r"node_modules\@anthropic-ai\claude-code\bin\claude.exe";
+
         /// Whether the launcher starts `invocation`'s program as the process it records, rather
         /// than through a shim.
         ///
@@ -674,19 +678,40 @@ cfg_select! {
             if executable.components().count() > 1 {
                 return executable.is_file();
             }
+            search_path(invocation).any(|dir| dir.join(&executable).is_file())
+        }
+
+        /// The executable that the `claude.cmd` the launcher would fall back to runs, when npm
+        /// wrote that shim.
+        ///
+        /// `None` for a shim that runs anything else, such as a version manager's or the user's
+        /// own, since what it does before Claude starts would be skipped.
+        pub(crate) fn npm_claude(invocation: &Invocation) -> Option<PathBuf> {
+            let dir = search_path(invocation).find(|dir| dir.join("claude.cmd").is_file())?;
+            let shim = std::fs::read_to_string(dir.join("claude.cmd")).ok()?;
+            let executable = dir.join(NPM_CLAUDE);
+            (shim.contains(NPM_CLAUDE) && executable.is_file()).then_some(executable)
+        }
+
+        /// The directories of the child's `PATH`, in order.
+        fn search_path(invocation: &Invocation) -> impl Iterator<Item = PathBuf> {
             invocation
                 .env()
                 .iter()
                 .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
-                .is_some_and(|(_, path)| {
-                    std::env::split_paths(path).any(|dir| dir.join(&executable).is_file())
-                })
+                .into_iter()
+                .flat_map(|(_, path)| std::env::split_paths(path))
         }
     }
     _ => {
         /// Every program starts natively off Windows.
         pub(crate) fn starts_natively(_invocation: &Invocation) -> bool {
             true
+        }
+
+        /// npm writes no `.cmd` shim off Windows.
+        pub(crate) fn npm_claude(_invocation: &Invocation) -> Option<PathBuf> {
+            None
         }
     }
 }
