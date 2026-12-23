@@ -759,8 +759,8 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
     directory, the home, `~/.cache` and `~/Library/Caches` were not. agy's own file tools may write the working directory, and not its `.git`.
     A command that needs the network, such as a test that talks to a device on yours, can fail, or
     end the turn when agy asks to run it outside the sandbox. agentmux has no `network_access` for
-    agy, so ask for `danger_full_access` from the start where `max_sandbox` allows it, and
-    otherwise for a Codex delegate with `network_access`. Before
+    agy, so ask from the start for whichever your machine file allows, `danger_full_access` or a
+    Codex delegate with `network_access`. Before
     each such turn agentmux asks agy whether its sandbox starts
     (`agy --sandbox --print=/help`, which calls no model), and refuses the launch with agy's own
     reason where it does not, since every command would be refused: where AppArmor restricts

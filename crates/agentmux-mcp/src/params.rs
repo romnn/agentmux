@@ -189,8 +189,8 @@ pub struct PermissionParams {
     /// `danger_full_access` lifts the sandbox and is refused unless this machine allows it.
     /// For an `agy` delegate, `read_only` and `workspace_write` run its commands in agy's terminal
     /// sandbox, which can block the network, and agentmux has no switch for it: when its commands
-    /// need the network, ask for `danger_full_access` where this machine allows it, and otherwise
-    /// for a `codex` delegate with `network_access`.
+    /// need the network, ask for whichever this machine allows, `danger_full_access` or a `codex`
+    /// delegate with `network_access`.
     #[serde(default)]
     #[schemars(schema_with = "sandbox_schema")]
     pub sandbox: Option<SandboxMode>,

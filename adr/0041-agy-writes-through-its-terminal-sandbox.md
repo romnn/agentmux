@@ -102,7 +102,7 @@ Codex's lets a command open any connection, and nothing found in agy's sandbox d
 Offering `read_url(*)` under that name would promise what a command that opens its own socket, or
 talks to a device by its address, does not get.
 The `sandbox` parameter says so before the caller spends a turn, and names what to ask for instead:
-`danger_full_access` where the machine allows it, or a Codex delegate.
+`danger_full_access` or a Codex delegate with `network_access`, whichever the machine allows.
 
 The working directory in those rules is the one the launch runs the child in (`TurnPlan::cwd`),
 never the server's own.
