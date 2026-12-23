@@ -64,7 +64,12 @@ end as stdin (`LaunchInput::Pipe`) and keeps the write end (`run::claude_input`)
   (`vendor::claude::fold::InputBoundary`).
 - The supervisor answers a request only to reject it, when it was never written.
 
-Without a supervisor, as for a library embedder, or where `claude` is found only as a Windows
+On Windows an npm-installed `claude` is found only as a `.cmd` shim.
+Where that shim is exactly the one npm writes, the turn runs the `claude.exe` it starts.
+`launch::resolve_npm_claude` decides this once, before the version probe, so the release recorded and
+the process launched are the same Claude.
+
+Without a supervisor, as for a library embedder, or where `claude` is found only as another Windows
 `.cmd` shim, whose recorded process is the command interpreter that a cancellation would stop in
 Claude's place, a Claude turn runs as `claude --print` with its question file as stdin and takes
 no steer (`UnsteerableReason::ClaudePrint`).
@@ -131,7 +136,8 @@ A turn recorded without a mode or as `exec`, and a Codex turn over the app-serve
 - Cancellation, and what a cancellation reaches on Windows or outside Claude's process group, are as
   for any direct launch.
 - On Windows, a `claude.exe` found only through the application directory, which Windows searches
-  before `PATH`, and not on `PATH`, launches in the unsteerable mode.
+  before `PATH`, and not on `PATH`, launches in the unsteerable mode, or gives way to the Claude
+  behind npm's shim where that is on `PATH`.
 - agentmux v0.0.13 and older reject the `claude_stream_input` launch mode as a corrupt record, so
   they cannot read a consultation with such a turn, which narrows what
   [0030](0030-refuse-to-launch-from-a-replaced-executable.md) promises across an upgrade: restart

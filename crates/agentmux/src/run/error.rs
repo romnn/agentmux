@@ -528,8 +528,8 @@ impl std::fmt::Display for UnsteerableReason {
             Self::ClaudePrint => {
                 "its turn was launched as `claude --print` reading its question once, which offers \
                  no channel into a turn that has started; a Claude turn the agentmux command \
-                 launches reads its input as stream-json and takes a steer, unless `claude` is a \
-                 Windows `.cmd` shim"
+                 launches reads its input as stream-json and takes a steer, unless it starts \
+                 through a Windows `.cmd` shim other than the one npm writes"
             }
             Self::ClaudeInputLost => {
                 "the agentmux supervisor that holds Claude's input has exited, or cannot be checked \

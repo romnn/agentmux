@@ -11,6 +11,9 @@
 - **A Codex steer is reported accepted once it has joined the conversation,** not when codex queues
   it, so one the turn ended without is unconfirmed, and two identical steers are told apart.
 
+- **A Claude that npm installed on Windows can be steered,** and `cancel` stops it: agentmux runs
+  the `claude.exe` behind npm's `claude.cmd` rather than the shim.
+
 ## v0.8.0
 
 - **Breaking: `wait` exits 13 for a completed turn that left work running,** where it exited 0;

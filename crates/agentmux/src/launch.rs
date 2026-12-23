@@ -657,6 +657,46 @@ mod identity {
 
 cfg_select! {
     windows => {
+        /// What npm writes as `claude.cmd`, whose last line runs [`NPM_CLAUDE`].
+        const NPM_CLAUDE_SHIM: &str = indoc::indoc! {r#"
+            @ECHO off
+            GOTO start
+            :find_dp0
+            SET dp0=%~dp0
+            EXIT /b
+            :start
+            SETLOCAL
+            CALL :find_dp0
+            "%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"   %*
+        "#};
+
+        /// Where npm keeps Claude's executable, from the directory of its shim.
+        const NPM_CLAUDE: &str = r"node_modules\@anthropic-ai\claude-code\bin\claude.exe";
+
+        /// Name the executable behind npm's shim as the program of `invocation`, a Claude's, where
+        /// that shim is what the launcher would run.
+        ///
+        /// Only the shim exactly as npm writes it is seen through: running Claude directly would
+        /// skip what a version manager's or an edited one does before it starts Claude.
+        pub(crate) fn resolve_npm_claude(invocation: &mut Invocation) {
+            if starts_natively(invocation) {
+                return;
+            }
+            let executable = search_path(invocation)
+                .find(|dir| dir.join("claude.cmd").is_file())
+                .filter(|dir| {
+                    std::fs::read_to_string(dir.join("claude.cmd"))
+                        .is_ok_and(|text| text.lines().eq(NPM_CLAUDE_SHIM.lines()))
+                })
+                .map(|dir| dir.join(NPM_CLAUDE))
+                .filter(|executable| executable.is_file())
+                // The delegate starts in another directory than this process's.
+                .and_then(|executable| std::path::absolute(executable).ok());
+            if let Some(executable) = executable {
+                invocation.set_program(&executable);
+            }
+        }
+
         /// Whether the launcher starts `invocation`'s program as the process it records, rather
         /// than through a shim.
         ///
@@ -674,13 +714,17 @@ cfg_select! {
             if executable.components().count() > 1 {
                 return executable.is_file();
             }
+            search_path(invocation).any(|dir| dir.join(&executable).is_file())
+        }
+
+        /// The directories of the child's `PATH`, in order.
+        fn search_path(invocation: &Invocation) -> impl Iterator<Item = PathBuf> {
             invocation
                 .env()
                 .iter()
                 .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
-                .is_some_and(|(_, path)| {
-                    std::env::split_paths(path).any(|dir| dir.join(&executable).is_file())
-                })
+                .into_iter()
+                .flat_map(|(_, path)| std::env::split_paths(path))
         }
     }
     _ => {
@@ -688,6 +732,9 @@ cfg_select! {
         pub(crate) fn starts_natively(_invocation: &Invocation) -> bool {
             true
         }
+
+        /// npm writes no `.cmd` shim off Windows.
+        pub(crate) fn resolve_npm_claude(_invocation: &mut Invocation) {}
     }
 }
 
