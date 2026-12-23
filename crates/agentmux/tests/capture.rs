@@ -298,7 +298,7 @@ fn a_steered_claude_turn_shows_the_steer_where_claude_took_it() {
         turn,
         input: turn_input,
         last_result,
-        steers_taken,
+        taken,
         ..
     } = agentmux::vendor::claude::fold::fold_stream_input(0, "q", fixtures::CLAUDE_STEERED, &input);
 
@@ -318,7 +318,7 @@ fn a_steered_claude_turn_shows_the_steer_where_claude_took_it() {
             }),
         ]
     );
-    assert_that!(steers_taken, eq(&input.steers));
+    assert_that!(taken.steers, eq(&input.steers));
     assert_that!(turn_input, eq(TurnInput::Closed));
     assert_that!(turn.outcome, eq(&Outcome::Running));
     assert_that!(
@@ -332,16 +332,14 @@ fn a_steered_claude_turn_shows_the_steer_where_claude_took_it() {
 /// renders by its content, as any `user` text does, and no steer is taken by it.
 #[gtest]
 fn a_foreign_echo_is_never_a_steer() {
-    let Fold {
-        turn, steers_taken, ..
-    } = agentmux::vendor::claude::fold::fold_stream_input(
+    let Fold { turn, taken, .. } = agentmux::vendor::claude::fold::fold_stream_input(
         0,
         "q",
         fixtures::CLAUDE_STEERED,
         &StreamInput::default(),
     );
 
-    assert_that!(steers_taken, is_empty());
+    assert_that!(taken.steers, is_empty());
     assert_that!(
         turn.messages
             .iter()

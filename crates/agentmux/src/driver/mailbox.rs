@@ -81,6 +81,9 @@ fn id_of(stem: &str) -> Option<Uuid> {
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum SteerReply {
     /// The server confirmed it.
+    ///
+    /// For an answer to Claude, only that it was written to Claude's input: whether Claude took it
+    /// is what the turn's capture says.
     Accepted,
     /// The server, or the driver, refused it; it was not delivered.
     Rejected {

@@ -21,6 +21,8 @@ denied. OpenCode opens the built-in question tool under the same read-only sessi
 answers `form.created` through the corresponding form endpoint. Plugin permission requests still
 receive rejection. The Claude supervisor and OpenCode driver decline unanswered requests after
 two minutes. The native tool result or form resolution closes the reply target in the fold.
+Whether Claude took an answer is read from that same fold, as it is for a steer, so an answer is
+never reported accepted while the transcript leaves it out.
 Claude's control channel follows its opted-in session state to idle, with the result as the
 fallback for older CLIs. Ordinary steering still ends at the first result.
 

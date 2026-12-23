@@ -419,5 +419,9 @@ async fn a_claude_question_takes_an_addressed_reply() -> Result<()> {
             status.settled
         })
         .await?;
+    assert_that!(
+        machine.store.page(&id, 0, usize::MAX)?.text,
+        contains_substring(r#"Answer to delegate question: {"Which direction?":"Left"}"#)
+    );
     Ok(())
 }

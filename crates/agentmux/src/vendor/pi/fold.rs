@@ -27,7 +27,7 @@ use serde_json::Value;
 
 use crate::delegate::SessionRef;
 use crate::stream::{
-    Fold, MALFORMED_LINE, TurnInput, classify_reported, complete_lines, report_spend,
+    Fold, InputTaken, MALFORMED_LINE, TurnInput, classify_reported, complete_lines, report_spend,
 };
 use crate::transcript::{
     FailureKind, Message, Outcome, QuestionPrompt, Role, Turn, UnrecognisedEvents, Usage,
@@ -326,7 +326,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
         session,
         input,
         last_result: None,
-        steers_taken: Vec::new(),
+        taken: InputTaken::default(),
         unfinished: streaming.filter(|text| !text.trim().is_empty()),
     }
 }

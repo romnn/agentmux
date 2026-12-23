@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::accounting::Scope;
 use crate::delegate::SessionRef;
-use crate::stream::{Fold, MALFORMED_LINE, TurnInput, complete_lines, report_spend};
+use crate::stream::{Fold, InputTaken, MALFORMED_LINE, TurnInput, complete_lines, report_spend};
 use crate::transcript::{FailureKind, Message, Outcome, QuestionPrompt, Role, Turn, Usage};
 use crate::vendor::agy::fold::{VERIFICATION_REQUIRED, classify, with_remedy};
 
@@ -133,7 +133,7 @@ pub(in crate::vendor::agy) fn fold(index: u32, question: &str, events: &str) -> 
         session,
         input,
         last_result: None,
-        steers_taken: Vec::new(),
+        taken: InputTaken::default(),
         unfinished: (!text.trim().is_empty()).then_some(text),
     }
 }

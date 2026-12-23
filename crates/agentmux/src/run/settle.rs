@@ -60,7 +60,7 @@ use super::{NewestTurn, RunError, RunState, RunStore, SettledBy};
 use crate::delegate::{Delegate, SessionRef, Vendor};
 use crate::launch::{ExitStatus, Liveness};
 use crate::left_running::LeftRunning;
-use crate::stream::{self, Fold, StreamInput, TurnInput};
+use crate::stream::{self, Fold, InputTaken, StreamInput, TurnInput};
 use crate::transcript::{FailureKind, Message, Outcome, Role, Transcript, Turn, UsageWindow};
 use crate::vendor::agy::questions as agy_questions;
 
@@ -86,8 +86,8 @@ pub(super) struct FoldedTurn {
     pub(super) launch_mode: LaunchMode,
     /// Whether the turn takes an instruction now, as its capture says.
     pub(super) input: TurnInput,
-    /// The ids of the steers its capture shows Claude took.
-    pub(super) steers_taken: Vec<uuid::Uuid>,
+    /// What its capture shows Claude took of the input it was sent.
+    pub(super) taken: InputTaken,
     /// Where its usage window is still to be read from, when its stream carried none.
     pub(super) pending_rate_limit_lookup: Option<RateLimitLookup>,
     /// Whether its settlement is committed, can be, or cannot be yet.
@@ -618,7 +618,7 @@ impl LockedRun<'_> {
             settled_by,
             launch_mode: invocation.launch_mode,
             input: fold.input,
-            steers_taken: fold.steers_taken,
+            taken: fold.taken,
             pending_rate_limit_lookup,
             finality,
         })

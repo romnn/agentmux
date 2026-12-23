@@ -17,7 +17,7 @@ use agentmux::delegate::{
     AccountChoice, Billing, Delegate, Effort, Invocation, Isolation, ModelId, Permissions,
 };
 use agentmux::driver::STOP_BUDGET;
-use agentmux::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply};
+use agentmux::driver::mailbox::{ClaimedSteer, Mailbox, QuestionAnswer, QuestionReply, SteerReply};
 use agentmux::launch::{ExitStatus, LaunchError, LaunchSpec, Launched, Launcher, Liveness};
 use agentmux::run::{
     NotRunningReason, Retention, RunError, RunId, RunStatus, RunStore, StartRequest, SteerError,
@@ -1135,6 +1135,18 @@ impl ClaudeTurn {
         self.harness.launcher.launch_handle(1)
     }
 
+    fn mailbox(&self) -> Mailbox {
+        Mailbox::new(self.dir.join("steer"))
+    }
+
+    /// Play the supervisor for the submitted answer: claim it, and say it was written to Claude.
+    fn deliver_answer(&self) -> Result<()> {
+        let claim = self.mailbox().claim_next().or_fail()?;
+        self.mailbox()
+            .write_reply(&claim, &SteerReply::Accepted)
+            .or_fail()
+    }
+
     async fn steer(&self, message: &str) -> std::result::Result<RunStatus, RunError> {
         self.harness.store.steer(&self.run_id, message).await
     }
@@ -1337,6 +1349,133 @@ async fn a_steer_claude_echoes_past_a_frozen_capture_is_not_accepted() -> Result
     assert_that!(
         turn.harness.transcript(&turn.run_id)?,
         not(contains_substring("Narrow it to auth."))
+    );
+    Ok(())
+}
+
+/// Claude asking one question, and then what it writes once its question tool has ended.
+const CLAUDE_ASKS: &str = indoc::indoc! {r#"
+    {"type":"system","subtype":"init","session_id":"85ff2d6a-ec24-47cf-a4f8-486a5bb06814"}
+    {"type":"control_request","request_id":"ask","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"tool-ask","input":{"questions":[{"question":"Which direction?","options":[{"label":"Left"},{"label":"Right"}]}]}}}
+"#};
+const CLAUDE_TAKES_LEFT: &str = indoc::indoc! {r#"
+    {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-ask","content":"Left"}]},"tool_use_result":{"answers":{"Which direction?":"Left"}}}
+"#};
+const CLAUDE_FAILS_THE_QUESTION: &str = indoc::indoc! {r#"
+    {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-ask","content":"no","is_error":true}]}}
+"#};
+
+/// What `answer_question` says of an answer and what the transcript shows are one fact, both read
+/// from the capture as far as the turn goes.
+///
+/// The test's half runs between two looks of the waiting caller, so whatever it writes is there
+/// for the next one.
+#[gtest]
+#[tokio::test]
+async fn an_answer_is_reported_as_the_capture_shows_it() -> Result<()> {
+    let left = || Some(vec![QuestionAnswer::Text("Left".to_owned())]);
+    let reply = |answers| QuestionReply {
+        reply_to: "1:ask".to_owned(),
+        answers,
+    };
+
+    // Taken, and declined, which fails Claude's question tool as asked.
+    for (answers, written) in [
+        (left(), CLAUDE_TAKES_LEFT),
+        (None, CLAUDE_FAILS_THE_QUESTION),
+    ] {
+        let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
+        let store = &turn.harness.store;
+        let (answered, claude) =
+            tokio::join!(store.answer_question(&turn.run_id, reply(answers)), async {
+                turn.deliver_answer()?;
+                append(&turn.dir, written)
+            });
+        claude?;
+        assert_that!(answered, ok(anything()));
+        let transcript = turn.harness.transcript(&turn.run_id)?;
+        assert_that!(
+            transcript.contains(r#"Answer to delegate question: {"Which direction?":"Left"}"#),
+            eq(written == CLAUDE_TAKES_LEFT)
+        );
+    }
+
+    // An answer the tool fails on
+    let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
+    let store = &turn.harness.store;
+    let (answered, claude) =
+        tokio::join!(store.answer_question(&turn.run_id, reply(left())), async {
+            turn.deliver_answer()?;
+            append(&turn.dir, CLAUDE_FAILS_THE_QUESTION)
+        });
+    claude?;
+    assert_that!(
+        answered,
+        err(matches_pattern!(RunError::Steer(matches_pattern!(
+            SteerError::Rejected {
+                detail: contains_substring("could not use that answer"),
+                ..
+            }
+        ))))
+    );
+
+    // Taken only past the capture a cancellation froze
+    let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
+    let store = &turn.harness.store;
+    let (answered, claude) =
+        tokio::join!(store.answer_question(&turn.run_id, reply(left())), async {
+            turn.deliver_answer()?;
+            store.cancel(&turn.run_id).await?;
+            append(&turn.dir, CLAUDE_TAKES_LEFT)
+        });
+    claude?;
+    assert_that!(
+        answered,
+        err(matches_pattern!(RunError::Steer(matches_pattern!(
+            SteerError::Unconfirmed {
+                why: contains_substring("ended before Claude took it"),
+                ..
+            }
+        ))))
+    );
+    assert_that!(
+        turn.harness.transcript(&turn.run_id)?,
+        not(contains_substring("Answer to delegate question"))
+    );
+    Ok(())
+}
+
+/// Of two answers to one question, the one Claude did not get is refused, though the capture shows
+/// the question answered.
+#[gtest]
+#[tokio::test]
+async fn an_answer_another_caller_beat_is_refused() -> Result<()> {
+    let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
+    let reply = QuestionReply {
+        reply_to: "1:ask".to_owned(),
+        answers: Some(vec![QuestionAnswer::Text("Right".to_owned())]),
+    };
+    let store = &turn.harness.store;
+    let (answered, supervisor) = tokio::join!(store.answer_question(&turn.run_id, reply), async {
+        // The other caller's answer went first, and the caller looks at the capture again between
+        // the supervisor claiming this one and refusing it.
+        append(&turn.dir, CLAUDE_TAKES_LEFT)?;
+        let claim = turn.mailbox().claim_next().or_fail()?;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let refused = SteerReply::Rejected {
+            reason: "that question is no longer waiting".to_owned(),
+        };
+        turn.mailbox().write_reply(&claim, &refused).or_fail()
+    });
+    supervisor?;
+    assert_that!(
+        answered,
+        err(matches_pattern!(RunError::Steer(matches_pattern!(
+            SteerError::Rejected {
+                detail: contains_substring("no longer waiting"),
+                ..
+            }
+        ))))
     );
     Ok(())
 }

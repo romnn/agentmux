@@ -26,6 +26,9 @@
 - **An agy session whose saved thinking the provider rejects points to `continue_fresh`,** since every
   follow-up in it fails the same way.
 
+- **An answer to a Claude delegate's question is reported accepted only if the transcript shows it,**
+  where one Claude took after a cancellation had closed the transcript was reported accepted too.
+
 ## v0.8.0
 
 - **Breaking: `wait` exits 13 for a completed turn that left work running,** where it exited 0;

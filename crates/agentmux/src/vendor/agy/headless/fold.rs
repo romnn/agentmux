@@ -37,7 +37,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::delegate::SessionRef;
-use crate::stream::{Fold, MALFORMED_LINE, TurnInput, complete_lines};
+use crate::stream::{Fold, InputTaken, MALFORMED_LINE, TurnInput, complete_lines};
 use crate::transcript::{FailureKind, Message, Outcome, Role, SpendReport, Turn, Usage};
 
 /// One line of the stream, by its `event`.
@@ -395,7 +395,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
         session,
         input: TurnInput::Pending,
         last_result: None,
-        steers_taken: Vec::new(),
+        taken: InputTaken::default(),
         unfinished: pending
             .map(|under_way| under_way.text)
             .filter(|text| !text.trim().is_empty()),

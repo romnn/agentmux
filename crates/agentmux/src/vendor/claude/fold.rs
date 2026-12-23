@@ -52,7 +52,7 @@ use uuid::Uuid;
 
 use crate::delegate::SessionRef;
 use crate::stream::{
-    Fold, MALFORMED_LINE, StreamInput, TurnInput, classify_reported, complete_lines,
+    Fold, InputTaken, MALFORMED_LINE, StreamInput, TurnInput, classify_reported, complete_lines,
 };
 use crate::transcript::{
     FailureKind, Message, Outcome, Role, SpendReport, Turn, Usage, UsageWindow,
@@ -605,7 +605,7 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
     let mut delegate = DelegateActivity::Silent;
     let mut input = TurnInput::Pending;
     let mut last_result = None;
-    let mut steers_taken = Vec::new();
+    let mut taken = InputTaken::default();
     let mut questions = QuestionFold::default();
     // The text of the reply under way, until the CLI writes it as an `assistant` event.
     let mut streaming = String::new();
@@ -638,7 +638,7 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
             continue;
         };
 
-        questions.step(&mut turn, &value);
+        questions.step(&mut turn, &value, &mut taken.questions);
         match event {
             Event::System(event) => {
                 if matches!(event, SystemEvent::Init(_)) {
@@ -669,7 +669,7 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
                     event,
                     streamed,
                     &mut turn,
-                    &mut steers_taken,
+                    &mut taken.steers,
                     delegate,
                     &mut reopened,
                 );
@@ -707,7 +707,7 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
         session,
         input,
         last_result,
-        steers_taken,
+        taken,
         unfinished: (!streaming.trim().is_empty()).then_some(streaming),
     }
 }
