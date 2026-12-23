@@ -41,6 +41,18 @@ Probes of agy 1.5.20 on Linux, with each overlay passed through `--settings`, es
 - agy documents its own temporary and build-cache directories as writable in the sandbox; the
   probes above are of one Linux host.
 
+Probes of agy 1.6.2 on Linux, with a working directory under the home, established:
+
+- The sandbox has no network, in `read_only` and in `workspace_write`: an HTTPS request, a TCP
+  connection to a public address and one to a listener on the host's loopback all failed.
+- An allow rule `read_url(*)` gives the sandbox an HTTP proxy, named by `HTTPS_PROXY`, through which
+  a request to a host name succeeds.
+  The proxy refuses an IP address ("Direct IP access is not allowed"), and TCP connections still
+  fail.
+- `--settings` refuses `sandboxAllowNetwork` as an unknown setting, and agy documents no other
+  switch.
+- `/tmp` is writable in both modes, where 1.5.20 mounted it read-only.
+
 On macOS agy's terminal sandbox is Seatbelt (`sandbox-exec`), whose documented writable set differs.
 Probes of agy 1.5.20 on macOS 26.6.2, through the settings agentmux pins for each mode (`read_only`'s
 are [0044](0044-agy-reviewers-run-commands-read-only.md)'s), in the user's own home, established:
@@ -85,6 +97,13 @@ and deny rules for MCP calls, browser actions and downloads:
 - `danger_full_access` keeps agy's default mode and `request-review`, allows `command(*)` and the
   same file writes, passes no `--sandbox` and sets `enableTerminalSandbox: false`: commands are
   not confined.
+
+**agy takes no `network_access`.**
+Codex's lets a command open any connection, which agy's sandbox cannot do.
+Offering `read_url(*)` under that name would promise what a command that opens its own socket, or
+talks to a device by its address, does not get.
+A builder whose commands need the network runs with `danger_full_access`, and the `sandbox`
+parameter says so before the caller spends a turn.
 
 The working directory in those rules is the one the launch runs the child in (`TurnPlan::cwd`),
 never the server's own.

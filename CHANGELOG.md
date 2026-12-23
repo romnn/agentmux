@@ -5,6 +5,9 @@
 - **`quota` says when each Codex window resets,** as it does for claude and agy, with the time left,
   and names the window `weekly` or `5h` rather than by its minutes.
 
+- **The `sandbox` parameter and the README say that agy's sandbox has no network,** so a builder
+  that needs it is given `danger_full_access` up front rather than losing a turn.
+
 ## v0.8.0
 
 - **Breaking: `wait` exits 13 for a completed turn that left work running,** where it exited 0;

@@ -187,7 +187,9 @@ pub struct PermissionParams {
     /// reports the failure instead of the findings.
     /// On macOS a read-only `agy` delegate's commands can still write `/tmp` and `$TMPDIR`.
     /// `danger_full_access` lifts the sandbox and is refused unless this machine allows it.
-    /// For an `agy` delegate, `workspace_write` runs its commands in agy's terminal sandbox.
+    /// For an `agy` delegate, `read_only` and `workspace_write` run its commands in agy's terminal
+    /// sandbox, which has no network and cannot be given it: a builder whose commands need the
+    /// network needs `danger_full_access` from the start.
     #[serde(default)]
     #[schemars(schema_with = "sandbox_schema")]
     pub sandbox: Option<SandboxMode>,

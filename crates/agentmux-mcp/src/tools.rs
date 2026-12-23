@@ -1171,9 +1171,10 @@ fn permissions(machine: &agentmux::config::Config, denied: &BTreeSet<Vendor>) ->
         delegate's may, and `permission_mode`, `tools`, `allowed_tools` and `disallowed_tools`
         what a `claude` delegate may do; omitted, the default above applies. An `agy` delegate
         under `workspace_write` runs its commands in agy's terminal sandbox, which keeps them to
-        the working directory and agy's own temporary and cache directories, and needs
-        `ignore_user_config: false` to find the toolchains in this machine's home; one under
-        `danger_full_access` runs every command outside any sandbox. A `pi` delegate may only
+        the working directory and agy's own temporary and cache directories and off the network,
+        and needs `ignore_user_config: false` to find the toolchains in this machine's home; one
+        under `danger_full_access`, which a build that needs the network takes, runs every command
+        outside any sandbox. A `pi` delegate may only
         read, search and list files.
         For pi and agy, `ignore_user_config: false` loads a named account's dedicated directory
         when it has one.
