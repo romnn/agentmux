@@ -920,22 +920,18 @@ fn a_claude_turn_reads_stream_json_only_from_its_supervisor() -> Result<()> {
 #[cfg(windows)]
 #[gtest]
 fn a_supervised_claude_runs_as_itself_only_behind_npms_own_shim() -> Result<()> {
-    /// What npm's `cmd-shim` 9.0.2 writes as `claude.cmd`.
-    const NPM_SHIM: &str = indoc::indoc! {r#"
-        @ECHO off
-        GOTO start
-        :find_dp0
-        SET dp0=%~dp0
-        EXIT /b
-        :start
-        SETLOCAL
-        CALL :find_dp0
-        "%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"   %*
-    "#};
+    let npm_shim = agentmux::testing::NPM_CLAUDE_SHIM;
+    // Runs the same Claude, but under a login of its own.
+    let edited_shim = npm_shim.replace("SETLOCAL", r"SETLOCAL & SET CLAUDE_CONFIG_DIR=C:\work");
+    // npm ends its lines as Windows does.
+    let (npm_shim, edited_shim) = (
+        npm_shim.replace('\n', "\r\n"),
+        edited_shim.replace('\n', "\r\n"),
+    );
     let cases = [
-        (Some(NPM_SHIM), true, "claude_stream_input"),
-        (Some(NPM_SHIM), false, "exec"),
-        (Some("@mise x claude -- claude %*"), true, "exec"),
+        (Some(&npm_shim), true, "claude_stream_input"),
+        (Some(&npm_shim), false, "exec"),
+        (Some(&edited_shim), true, "exec"),
         (None, true, "exec"),
     ];
     for (shim, installed, mode) in cases {

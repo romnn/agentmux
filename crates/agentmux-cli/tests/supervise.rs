@@ -937,16 +937,9 @@ fn is_running(pid: u32) -> bool {
     })
 }
 
-/// A Claude npm installed on Windows, found only as its `.cmd` shim, is started as itself, so a
-/// cancellation stops Claude rather than the command interpreter that would run the shim.
+/// Install the machine's fake as npm installs Claude on Windows, with only npm's shim on `PATH`.
 #[cfg(windows)]
-#[gtest]
-fn an_npm_installed_claude_is_started_and_cancelled_as_itself() -> Result<()> {
-    let machine = machine(&FakeRun {
-        stdout: "",
-        stderr: "",
-        exit_code: 0,
-    })?;
+fn install_behind_npms_shim(machine: &Machine) -> Result<()> {
     let package = machine
         .bin
         .join(r"node_modules\@anthropic-ai\claude-code\bin");
@@ -956,27 +949,68 @@ fn an_npm_installed_claude_is_started_and_cancelled_as_itself() -> Result<()> {
     }
     std::fs::write(
         machine.bin.join("claude.cmd"),
-        r#"@"%~dp0\node_modules\@anthropic-ai\claude-code\bin\claude.exe" %*"#,
+        agentmux::testing::NPM_CLAUDE_SHIM,
     )
-    .or_fail()?;
+    .or_fail()
+}
 
+/// A Claude found on `PATH` is given its input as written, takes a steer, and is the process a
+/// cancellation stops.
+#[gtest]
+fn a_claude_on_the_path_is_steered_and_cancelled() -> Result<()> {
+    steer_and_cancel(&replaying_machine()?)
+}
+
+/// So is one that only npm's `.cmd` shim leads to, rather than the command interpreter that would
+/// run the shim.
+#[cfg(windows)]
+#[gtest]
+fn a_claude_behind_npms_shim_is_steered_and_cancelled() -> Result<()> {
+    let machine = replaying_machine()?;
+    install_behind_npms_shim(&machine)?;
+    steer_and_cancel(&machine)
+}
+
+/// A machine whose Claude starts its turn, replays what it is sent, and runs until it is stopped.
+fn replaying_machine() -> Result<Machine> {
+    let machine = machine(&FakeRun {
+        stdout: "",
+        stderr: "",
+        exit_code: 0,
+    })?;
+    let config = serde_json::json!({
+        "stdout": indoc::indoc! {r#"
+            {"type":"system","subtype":"init","session_id":"s-1","model":"opus"}
+        "#},
+        "replays_input": true,
+        "release_path": machine.release,
+    });
+    std::fs::write(machine.bin.join("fake-delegate.json"), config.to_string()).or_fail()?;
+    Ok(machine)
+}
+
+fn steer_and_cancel(machine: &Machine) -> Result<()> {
+    /// What a command interpreter would expand, split or run.
+    const STEER: &str = r#"Say "50% & more" | not %PATH% ^ > out.txt"#;
     let run_id = machine.start()?;
     let turn = machine.run_dir(&run_id).join("turns/0001");
-    assert_that!(
-        until_exists(&turn.join("launch.json"), Duration::from_secs(10)),
-        eq(true)
-    );
-    let claude = recorded_pid(&turn.join("launch.json"))?;
-    let mut system = sysinfo::System::new().or_fail()?;
-    let pid = sysinfo::Pid::from_u32(claude);
-    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
-    assert_that!(
-        system
-            .process(pid)
-            .map(|process| process.name().to_string_lossy().into_owned()),
-        some(eq("claude.exe"))
-    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !std::fs::read_to_string(turn.join("events.jsonl"))
+        .is_ok_and(|text| text.contains("init"))
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
 
+    let steered =
+        run_in_background(machine.agentmux(&["steer", &run_id, STEER]))?.finish(COMMAND_LIMIT)?;
+    assert_that!(steered.status.success(), eq(true), "{}", steered.stderr);
+    let result =
+        run_in_background(machine.agentmux(&["result", &run_id]))?.finish(COMMAND_LIMIT)?;
+    assert_that!(result.stdout, contains_substring(STEER));
+
+    let claude = recorded_pid(&turn.join("launch.json"))?;
+    assert_that!(is_running(claude), eq(true));
     let cancelled =
         run_in_background(machine.agentmux(&["cancel", &run_id]))?.finish(COMMAND_LIMIT)?;
     assert_that!(cancelled.status.success(), eq(true), "{}", cancelled.stderr);

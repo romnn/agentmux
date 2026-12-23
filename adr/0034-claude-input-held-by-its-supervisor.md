@@ -65,7 +65,9 @@ end as stdin (`LaunchInput::Pipe`) and keeps the write end (`run::claude_input`)
 - The supervisor answers a request only to reject it, when it was never written.
 
 On Windows an npm-installed `claude` is found only as a `.cmd` shim.
-Where npm wrote the shim, the turn runs the `claude.exe` the shim names (`launch::npm_claude`).
+Where that shim is exactly the one npm writes, the turn runs the `claude.exe` it starts.
+`launch::resolve_program` decides this once, before the version probe, so the release recorded and
+the process launched are the same Claude.
 
 Without a supervisor, as for a library embedder, or where `claude` is found only as another Windows
 `.cmd` shim, whose recorded process is the command interpreter that a cancellation would stop in

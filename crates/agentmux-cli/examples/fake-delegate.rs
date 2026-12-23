@@ -75,6 +75,10 @@ struct Run {
     /// Written to stdout as soon as the question has been read.
     #[serde(default)]
     stdout: String,
+    /// Whether every input line after the question is written back to stdout marked as a replay,
+    /// as Claude writes back a steer it takes.
+    #[serde(default)]
+    replays_input: bool,
     /// Written to stderr straight after.
     #[serde(default)]
     stderr: String,
@@ -140,6 +144,19 @@ fn check_agy_record(question: &str) -> Result<(), String> {
     }
 }
 
+/// Write every line left on stdin back to stdout as Claude replays a user message.
+fn replay_input() {
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        let Ok(mut message) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if let Some(fields) = message.as_object_mut() {
+            fields.insert("isReplay".to_owned(), true.into());
+        }
+        println!("{message}");
+    }
+}
+
 fn run() -> Result<u8, String> {
     let config_path = std::env::current_exe()
         .map_err(|err| format!("cannot locate itself: {err}"))?
@@ -183,6 +200,10 @@ fn run() -> Result<u8, String> {
         let cwd =
             std::env::current_dir().map_err(|err| format!("cannot read its directory: {err}"))?;
         agentmux::testing::save_announced_session(&env, &cwd, &config.stdout, sessions_in);
+    }
+
+    if config.replays_input {
+        std::thread::spawn(replay_input);
     }
 
     // A release file whose directory has gone belongs to a test that has finished, which is

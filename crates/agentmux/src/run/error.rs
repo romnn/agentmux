@@ -509,8 +509,7 @@ impl std::fmt::Display for NotRunningReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnsteerableReason {
     /// A Claude delegate launched with its question as its only input: by a store with no
-    /// supervisor, through a Windows `.cmd` shim npm did not write, or by an agentmux older than
-    /// steering Claude.
+    /// supervisor, through a Windows `.cmd` shim, or by an agentmux older than steering Claude.
     ClaudePrint,
     /// A Claude turn whose supervisor, which holds Claude's input, has gone or cannot be checked
     /// on.
@@ -529,8 +528,8 @@ impl std::fmt::Display for UnsteerableReason {
             Self::ClaudePrint => {
                 "its turn was launched as `claude --print` reading its question once, which offers \
                  no channel into a turn that has started; a Claude turn the agentmux command \
-                 launches reads its input as stream-json and takes a steer, unless `claude` is a \
-                 Windows `.cmd` shim npm did not write"
+                 launches reads its input as stream-json and takes a steer, unless it starts \
+                 through a Windows `.cmd` shim other than the one npm writes"
             }
             Self::ClaudeInputLost => {
                 "the agentmux supervisor that holds Claude's input has exited, or cannot be checked \

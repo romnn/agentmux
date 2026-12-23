@@ -16,6 +16,10 @@ use crate::launch::{
 };
 use strum::VariantArray as _;
 
+/// What npm writes as `claude.cmd`, for a test that installs Claude as npm does.
+#[cfg(windows)]
+pub const NPM_CLAUDE_SHIM: &str = crate::launch::NPM_CLAUDE_SHIM;
+
 /// What one scripted child does when it is launched.
 #[derive(Debug, Clone, Default)]
 pub struct Script {

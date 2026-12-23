@@ -37,16 +37,10 @@ const CLAUDE_STREAM_INPUT_ARGS: [&str; 5] = [
 
 /// How a run store launches `invocation`, Claude's own CLI for one turn.
 ///
-/// A `claude` that npm installed on Windows is run by its own path rather than through its shim.
 /// The turn reads its input as stream-json from its supervisor, when it has one and the CLI
 /// starts as itself rather than through a Windows `.cmd` shim, whose process a cancellation could
 /// not stop the CLI through; otherwise it reads its question once.
 pub(crate) fn prepare(mut invocation: Invocation, request: &LaunchRequest<'_>) -> PreparedLaunch {
-    if !crate::launch::starts_natively(&invocation)
-        && let Some(executable) = crate::launch::npm_claude(&invocation)
-    {
-        invocation.set_program(&executable);
-    }
     let mode = if request.supervisor && crate::launch::starts_natively(&invocation) {
         invocation.push_args(&CLAUDE_STREAM_INPUT_ARGS);
         invocation.set_env("CLAUDE_CODE_SDK_READS_SESSION_STATE", "1");

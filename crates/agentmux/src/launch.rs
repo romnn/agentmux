@@ -657,9 +657,46 @@ mod identity {
 
 cfg_select! {
     windows => {
-        /// Where an npm-installed Claude keeps its executable, from the directory of its shim, as
-        /// the shim itself names it.
+        /// What npm writes as `claude.cmd`, whose last line runs [`NPM_CLAUDE`].
+        pub(crate) const NPM_CLAUDE_SHIM: &str = indoc::indoc! {r#"
+            @ECHO off
+            GOTO start
+            :find_dp0
+            SET dp0=%~dp0
+            EXIT /b
+            :start
+            SETLOCAL
+            CALL :find_dp0
+            "%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe"   %*
+        "#};
+
+        /// Where npm keeps Claude's executable, from the directory of its shim.
         const NPM_CLAUDE: &str = r"node_modules\@anthropic-ai\claude-code\bin\claude.exe";
+
+        /// Name the executable behind npm's shim as `invocation`'s program, where that shim is what
+        /// the launcher would run.
+        ///
+        /// Only the shim exactly as npm writes it is seen through: running Claude directly would
+        /// skip what a version manager's or an edited one does before it starts Claude.
+        pub(crate) fn resolve_program(invocation: &mut Invocation) {
+            if starts_natively(invocation) {
+                return;
+            }
+            let shim = format!("{}.cmd", invocation.program());
+            let executable = search_path(invocation)
+                .find(|dir| dir.join(&shim).is_file())
+                .filter(|dir| {
+                    std::fs::read_to_string(dir.join(&shim))
+                        .is_ok_and(|text| text.lines().eq(NPM_CLAUDE_SHIM.lines()))
+                })
+                .map(|dir| dir.join(NPM_CLAUDE))
+                .filter(|executable| executable.is_file())
+                // The delegate starts in another directory than this process's.
+                .and_then(|executable| std::path::absolute(executable).ok());
+            if let Some(executable) = executable {
+                invocation.set_program(&executable);
+            }
+        }
 
         /// Whether the launcher starts `invocation`'s program as the process it records, rather
         /// than through a shim.
@@ -681,18 +718,6 @@ cfg_select! {
             search_path(invocation).any(|dir| dir.join(&executable).is_file())
         }
 
-        /// The executable that the `claude.cmd` the launcher would fall back to runs, when npm
-        /// wrote that shim.
-        ///
-        /// `None` for a shim that runs anything else, such as a version manager's or the user's
-        /// own, since what it does before Claude starts would be skipped.
-        pub(crate) fn npm_claude(invocation: &Invocation) -> Option<PathBuf> {
-            let dir = search_path(invocation).find(|dir| dir.join("claude.cmd").is_file())?;
-            let shim = std::fs::read_to_string(dir.join("claude.cmd")).ok()?;
-            let executable = dir.join(NPM_CLAUDE);
-            (shim.contains(NPM_CLAUDE) && executable.is_file()).then_some(executable)
-        }
-
         /// The directories of the child's `PATH`, in order.
         fn search_path(invocation: &Invocation) -> impl Iterator<Item = PathBuf> {
             invocation
@@ -710,9 +735,7 @@ cfg_select! {
         }
 
         /// npm writes no `.cmd` shim off Windows.
-        pub(crate) fn npm_claude(_invocation: &Invocation) -> Option<PathBuf> {
-            None
-        }
+        pub(crate) fn resolve_program(_invocation: &mut Invocation) {}
     }
 }
 
