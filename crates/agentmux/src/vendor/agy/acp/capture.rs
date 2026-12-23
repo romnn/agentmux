@@ -5,7 +5,7 @@ use crate::accounting::Scope;
 use crate::delegate::SessionRef;
 use crate::stream::{Fold, InputTaken, MALFORMED_LINE, TurnInput, complete_lines, report_spend};
 use crate::transcript::{FailureKind, Message, Outcome, QuestionPrompt, Role, Turn, Usage};
-use crate::vendor::agy::fold::{VERIFICATION_REQUIRED, classify, with_remedy};
+use crate::vendor::agy::fold::{classify, with_remedy};
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "agy_acp", rename_all = "snake_case")]
@@ -30,6 +30,12 @@ pub(super) enum Event {
         response: Box<wire::PromptResponse>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         native_error: Option<String>,
+        /// The error agy ended the prompt with as an ordinary message, where it did.
+        ///
+        /// The driver says so, since only it knows which of a steered turn's prompts agy spoke
+        /// for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
     },
     Failed {
         detail: String,
@@ -49,9 +55,6 @@ pub(in crate::vendor::agy) fn fold(index: u32, question: &str, events: &str) -> 
     let mut text = String::new();
     let mut usage = None;
     let mut tool_failure = None;
-    // A warning agy gave before a steer was recorded, while nothing from agy has followed it.
-    // The steer can be the prompt it answers: a warning alone does not show that prompt began.
-    let mut warned = None;
     for line in complete_lines(events) {
         let Ok(event) = serde_json::from_str::<Event>(line) else {
             turn.unrecognised.record(MALFORMED_LINE);
@@ -72,7 +75,6 @@ pub(in crate::vendor::agy) fn fold(index: u32, question: &str, events: &str) -> 
                 }
                 SessionUpdate::ToolCall(_) => {
                     turn.used_tools = true;
-                    warned = None;
                     flush(&mut turn, &mut text);
                 }
                 SessionUpdate::ToolCallUpdate(update)
@@ -101,7 +103,6 @@ pub(in crate::vendor::agy) fn fold(index: u32, question: &str, events: &str) -> 
                 );
             }
             Event::Steer { text: steer } => {
-                warned = terminal_warning(&text).map(str::to_owned);
                 flush(&mut turn, &mut text);
                 turn.record_steer(steer);
             }
@@ -109,16 +110,17 @@ pub(in crate::vendor::agy) fn fold(index: u32, question: &str, events: &str) -> 
             Event::Finished {
                 response,
                 native_error,
+                warning,
             } => {
                 if let Some(spent) = response.usage.as_ref() {
                     add_usage(&mut usage, &prompt_usage(spent));
                 }
-                let warned = warned.filter(|_| text.trim().is_empty());
                 turn.outcome = outcome(
                     response.stop_reason,
                     usage.as_ref(),
-                    warned.as_deref().unwrap_or(&text),
+                    &text,
                     native_error,
+                    warning,
                     tool_failure.filter(|_| !turn.messages.iter().any(Message::is_report_content)),
                 );
                 break;
@@ -149,6 +151,7 @@ fn outcome(
     usage: Option<&Usage>,
     text: &str,
     native_error: Option<String>,
+    warning: Option<String>,
     tool_failure: Option<String>,
 ) -> Outcome {
     if reason != StopReason::Cancelled
@@ -157,8 +160,9 @@ fn outcome(
         return failure(detail, None);
     }
     match reason {
-        StopReason::EndTurn | StopReason::Refusal if let Some(detail) = terminal_warning(text) => {
-            unclassified(with_remedy(detail.to_owned()))
+        // Text alone does not carry the authority to schedule an automatic resume.
+        StopReason::EndTurn | StopReason::Refusal if let Some(detail) = warning => {
+            unclassified(with_remedy(detail))
         }
         StopReason::EndTurn
             if text.trim().is_empty()
@@ -230,25 +234,6 @@ fn failure(detail: String, open_call: Option<&str>) -> Outcome {
         None => with_remedy(detail),
     };
     Outcome::Failed { kind, detail }
-}
-
-pub(super) fn terminal_warning(text: &str) -> Option<&str> {
-    // Older AGY servers send terminal errors as warning text and answer with end_turn.
-    // Text alone does not carry the authority to schedule an automatic resume.
-    let line = text.trim().lines().next_back()?.trim();
-    let warning = line.strip_prefix('⚠')?.trim_start();
-    let known = [
-        "Individual quota reached.",
-        "RESOURCE_EXHAUSTED (code 429):",
-        "agent executor error:",
-        "UNAUTHENTICATED (code 401):",
-        "NOT_FOUND (code 404):",
-        "DEADLINE_EXCEEDED (code 504):",
-        "There was a network issue connecting to the server, please try again.",
-    ];
-    let ended =
-        warning == VERIFICATION_REQUIRED || known.iter().any(|prefix| warning.starts_with(prefix));
-    ended.then_some(line)
 }
 
 fn flush(turn: &mut Turn, text: &mut String) {

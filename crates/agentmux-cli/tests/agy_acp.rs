@@ -80,6 +80,23 @@ const AGY: &str = indoc! {r#"
         while IFS= read -r line; do :; done
         exit 0
         ;;
+      *"trial with a warned original"*)
+        update 'Working'
+        IFS= read -r steer
+        update '⚠ Verification Required'
+        reply "$original" "$result"
+        update 'Changed direction'
+        reply "$steer" "$result"
+        exit 0
+        ;;
+      *"trial with a warned replacement"*)
+        update 'Working'
+        IFS= read -r steer
+        reply "$original" "$result"
+        update '⚠ Verification Required'
+        reply "$steer" "$result"
+        exit 0
+        ;;
       *"trial with reversed responses"*)
         update 'Working'
         IFS= read -r steer
@@ -240,6 +257,43 @@ async fn the_replacement_sets_the_outcome_in_either_response_order() -> Result<(
             Err(error).or_fail()
         }
     }
+}
+
+/// agy's own error, sent as a message, fails a steered turn when it answers the steer, though the
+/// steer is recorded after it, and not when it ended the prompt the steer replaced.
+#[gtest]
+#[tokio::test]
+async fn a_warning_fails_a_steered_turn_only_as_the_steers_answer() -> Result<()> {
+    for (question, failed) in [
+        ("trial with a warned original", false),
+        ("trial with a warned replacement", true),
+    ] {
+        let run = start(question)?;
+        let TestRun { store, id, .. } = &run;
+        let exercise = async {
+            while !store.status(id)?.steerable {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            store.steer(id, "Change direction").await?;
+            store
+                .wait_for_settlement(&store.pin_turn(id, Some(1))?)
+                .await
+        };
+        let settled = match tokio::time::timeout(Duration::from_secs(8), exercise).await {
+            Ok(settled) => settled?,
+            Err(error) => {
+                store.cancel(id).await?;
+                return Err(error).or_fail();
+            }
+        };
+        expect_that!(
+            matches!(settled.outcome(), Outcome::Failed { detail, .. } if detail.contains("Verification Required")),
+            eq(failed),
+            "{question}: {:?}",
+            settled.outcome()
+        );
+    }
+    Ok(())
 }
 
 /// A turn cancelled with a steer in flight keeps what agy sends while it stops: the replacement's
