@@ -22,6 +22,7 @@
 
 - **An agy turn that ends because Google wants the account verified is reported failed,** where over
   ACP it was reported completed, with how to get the link.
+
 - **An agy session whose saved thinking the provider rejects points to `continue_fresh`,** since every
   follow-up in it fails the same way.
 
