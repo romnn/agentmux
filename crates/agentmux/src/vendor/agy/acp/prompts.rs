@@ -26,7 +26,8 @@ pub(super) struct Ended {
 enum Overlap {
     BothRunning,
     OriginalFinished(Ended),
-    ReplacementFinished(Ended),
+    /// Without a warning: while both prompts ran, nothing says which of them agy gave one for.
+    ReplacementFinished(PromptResult),
 }
 
 struct Steer {
@@ -128,7 +129,10 @@ impl Prompts {
                 return Ok(Some(Ended { result, warning }));
             };
             if let Overlap::ReplacementFinished(replacement) = steer.overlap {
-                return Ok(Some(replacement));
+                return Ok(Some(Ended {
+                    result: replacement,
+                    warning: None,
+                }));
             }
             steer.overlap = Overlap::OriginalFinished(Ended { result, warning });
             self.pending = Some(steer);
@@ -168,11 +172,10 @@ impl Prompts {
             });
         }
         self.accept(capture, &steer.claim)?;
-        let ended = Ended { result, warning };
         if let Overlap::OriginalFinished(_) = steer.overlap {
-            return Ok(Some(ended));
+            return Ok(Some(Ended { result, warning }));
         }
-        steer.overlap = Overlap::ReplacementFinished(ended);
+        steer.overlap = Overlap::ReplacementFinished(result);
         self.pending = Some(steer);
         Ok(None)
     }
@@ -461,11 +464,19 @@ mod tests {
     #[gtest]
     fn an_answer_that_ends_like_a_warning_is_none() {
         expect_that!(
-            terminal_warning("Working\n\n⚠ agent executor error: broken\n"),
+            terminal_warning(indoc::indoc! {"
+                Working
+
+                ⚠ agent executor error: broken
+            "}),
             some(eq("⚠ agent executor error: broken"))
         );
         expect_that!(
-            terminal_warning("The banner reads:\n\n⚠ Verification Required for new accounts"),
+            terminal_warning(indoc::indoc! {"
+                The banner reads:
+
+                ⚠ Verification Required for new accounts
+            "}),
             none()
         );
         expect_that!(terminal_warning("⚠ Mind the gap"), none());
