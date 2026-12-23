@@ -1195,15 +1195,20 @@ async fn a_steer_claude_echoes_is_accepted_whether_or_not_its_supervisor_is_stil
 #[tokio::test]
 async fn a_steer_claude_echoes_past_a_frozen_capture_is_not_accepted() -> Result<()> {
     let turn = ClaudeTurn::start(Script::running(""), CLAUDE_INIT)?;
-    // A cancellation freezes the capture as it stands, and Claude echoes the steer after it.
-    let claude = turn.take_first_steer(|dir| {
-        std::fs::write(dir.join("cancelling"), "").or_fail()?;
-        let events_len = std::fs::metadata(dir.join("events.jsonl")).or_fail()?.len();
-        std::fs::write(
-            dir.join("exit.json"),
-            serde_json::json!({"kind": "cancelled", "events_len": events_len}).to_string(),
-        )
-        .or_fail()
+    // Cancelled through the store, which records the cancellation under the run's lock: a record
+    // written without it could land between a fold's reads of the record and of the capture.
+    let claude = turn.take_first_steer({
+        let store = Arc::clone(&turn.harness.store);
+        let run_id = turn.run_id.clone();
+        move |_| {
+            // Its own runtime, since this runs on the scripted Claude's own thread.
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .or_fail()?;
+            runtime.block_on(store.cancel(&run_id))?;
+            Ok(())
+        }
     });
 
     let steered = turn.steer("Narrow it to auth.").await;
