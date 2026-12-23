@@ -33,6 +33,10 @@ pub(super) enum Event {
     Failed {
         detail: String,
     },
+    /// agentmux gave up a turn on which agy made no progress.
+    Stalled {
+        detail: String,
+    },
 }
 
 pub(in crate::vendor::agy) fn fold(index: u32, question: &str, events: &str) -> Fold {
@@ -69,14 +73,9 @@ pub(in crate::vendor::agy) fn fold(index: u32, question: &str, events: &str) -> 
                 {
                     flush(&mut turn, &mut text);
                     turn.used_tools = true;
-                    let failure = format!(
-                        "agy reported a failed tool call: {}",
-                        update
-                            .fields
-                            .title
-                            .as_deref()
-                            .unwrap_or(&update.tool_call_id.0),
-                    );
+                    let title = update.fields.title.as_deref();
+                    let title = title.unwrap_or(&update.tool_call_id.0);
+                    let failure = format!("agy reported a failed tool call: {title}");
                     turn.messages.push(Message::synthetic(failure.clone()));
                     tool_failure = Some(failure);
                 }
@@ -113,17 +112,22 @@ pub(in crate::vendor::agy) fn fold(index: u32, question: &str, events: &str) -> 
                     native_error,
                     tool_failure.filter(|_| !turn.messages.iter().any(Message::is_report_content)),
                 );
-                flush(&mut turn, &mut text);
-                input = TurnInput::Closed;
                 break;
             }
             Event::Failed { detail } => {
-                flush(&mut turn, &mut text);
                 turn.outcome = failure(detail);
-                input = TurnInput::Closed;
+                break;
+            }
+            Event::Stalled { detail } => {
+                // Never classified by its text: it can name a tool call after a provider's error.
+                turn.outcome = unclassified(detail);
                 break;
             }
         }
+    }
+    if turn.outcome.is_terminal() {
+        flush(&mut turn, &mut text);
+        input = TurnInput::Closed;
     }
     report_spend(&mut turn, usage.as_ref());
     Fold {
@@ -150,29 +154,20 @@ fn outcome(
     }
     match reason {
         StopReason::EndTurn | StopReason::Refusal if let Some(detail) = terminal_warning(text) => {
-            Outcome::Failed {
-                kind: FailureKind::Unclassified,
-                detail: detail.to_owned(),
-            }
+            unclassified(detail.to_owned())
         }
         StopReason::EndTurn
             if text.trim().is_empty()
                 && let Some(detail) = tool_failure =>
         {
-            Outcome::Failed {
-                kind: FailureKind::Unclassified,
-                detail,
-            }
+            unclassified(detail)
         }
         StopReason::EndTurn => Outcome::Completed {
             usage: usage.copied().unwrap_or_default(),
             cost_usd: None,
         },
         StopReason::Cancelled => Outcome::Cancelled,
-        StopReason::Refusal => Outcome::Failed {
-            kind: FailureKind::Unclassified,
-            detail: "agy refused to continue".into(),
-        },
+        StopReason::Refusal => unclassified("agy refused to continue".into()),
         reason => Outcome::Failed {
             kind: FailureKind::TurnLimit,
             detail: format!("agy stopped with {reason:?}"),
@@ -208,6 +203,13 @@ fn add_usage(total: &mut Option<Usage>, spent: &Usage) {
         &mut sum.reasoning_output_tokens,
         spent.reasoning_output_tokens,
     );
+}
+
+fn unclassified(detail: String) -> Outcome {
+    Outcome::Failed {
+        kind: FailureKind::Unclassified,
+        detail,
+    }
 }
 
 fn failure(detail: String) -> Outcome {

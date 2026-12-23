@@ -192,10 +192,10 @@ fn starts_prompt(update: &SessionUpdate) -> bool {
     }
 }
 
-/// How long agy may send nothing while no tool runs.
+/// How long agy may make no progress with no tool call open.
 const SILENCE_LIMIT: Duration = Duration::from_mins(15);
 
-/// How long agy may send nothing while it reports a tool as running.
+/// How long agy may make no progress with a tool call open.
 ///
 /// A long build says nothing until it ends, and agy can lose the update that says it did, after
 /// which nothing tells the two apart but time.
@@ -292,7 +292,7 @@ impl Progress {
         call.label = text("toolSummary").or(call.label.take());
     }
 
-    /// Why agy is taken to have stopped, once it has sent nothing for as long as it may.
+    /// Why agy is taken to have stopped, once it has made no progress for as long as it may.
     pub(super) fn stalled(&self) -> Option<String> {
         let open = self.tools.first();
         let limit = if open.is_some() {
@@ -304,12 +304,12 @@ impl Progress {
             return None;
         }
         let minutes = limit.as_secs() / 60;
-        let during = open.map_or_else(String::new, |(_, call)| {
-            let tool = bounded_name(call.label.as_deref().unwrap_or("a tool call"));
-            format!(" while it reported `{tool}` as running")
+        let during = open.map_or_else(String::new, |(id, call)| {
+            let tool = bounded_name(call.label.as_deref().unwrap_or(&id.0));
+            format!(" with its tool call `{tool}` still open")
         });
         Some(format!(
-            "agy sent nothing for {minutes} minutes{during}, and never ended the turn"
+            "agy made no progress for {minutes} minutes{during}, and never ended the turn"
         ))
     }
 
@@ -391,12 +391,12 @@ mod tests {
         );
     }
 
-    /// A prompt agy goes silent on is given up after a quarter of an hour, and one with a tool
-    /// running after two hours, counted from the last update of any kind, and the reason names the
-    /// tool.
+    /// A prompt agy goes silent on is given up after a quarter of an hour, and one with a tool call
+    /// open after two hours, counted from the last progress of any kind, and the reason names the
+    /// call.
     #[gtest]
     #[tokio::test(start_paused = true)]
-    async fn a_silent_prompt_is_given_up_later_while_a_tool_runs() {
+    async fn a_silent_prompt_is_given_up_later_with_a_tool_call_open() {
         let mut progress = Progress::new();
         let id = ToolCallId::new("shell");
         let update = |fields| {
@@ -410,16 +410,18 @@ mod tests {
         tokio::time::advance(Duration::from_mins(119)).await;
         assert_that!(progress.stalled(), none());
 
-        // Output without a status is progress too.
-        progress.observe(&update(ToolCallUpdateFields::new()));
+        // Output that comes without a status is progress too.
+        progress.observe(&update(
+            ToolCallUpdateFields::new().content(vec!["Compiling".into()]),
+        ));
         tokio::time::advance(Duration::from_mins(119)).await;
         assert_that!(progress.stalled(), none());
         tokio::time::advance(Duration::from_mins(1)).await;
         assert_that!(
             progress.stalled(),
             some(eq(
-                "agy sent nothing for 120 minutes while it reported `Build package` as running, \
-                 and never ended the turn"
+                "agy made no progress for 120 minutes with its tool call `Build package` still \
+                 open, and never ended the turn"
             ))
         );
 
@@ -433,7 +435,7 @@ mod tests {
         assert_that!(
             progress.stalled(),
             some(eq(
-                "agy sent nothing for 15 minutes, and never ended the turn"
+                "agy made no progress for 15 minutes, and never ended the turn"
             ))
         );
     }

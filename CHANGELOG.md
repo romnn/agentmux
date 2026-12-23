@@ -18,7 +18,7 @@
   delegate's exit could hide the refusal and leave the steer unconfirmed.
 
 - **An agy turn no longer waits forever for a tool agy never reported finished,** over ACP: it fails
-  after two hours without a word from agy, naming the tool and keeping everything agy sent.
+  after two hours without progress, naming the tool and keeping everything agy sent.
 
 ## v0.8.0
 

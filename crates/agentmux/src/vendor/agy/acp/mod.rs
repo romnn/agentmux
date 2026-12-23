@@ -456,12 +456,15 @@ async fn run_turn(
                     return Ok((DriverOutcome::Cancelled, Vec::new()));
                 }
                 if let Some(silence) = prompting.progress.stalled() {
-                    let detail = native.as_ref().and_then(native::Transcript::terminal_error)
-                        .unwrap_or(silence);
+                    let event = native.as_ref().and_then(native::Transcript::terminal_error).map_or(
+                        capture::Event::Stalled { detail: silence },
+                        |detail| capture::Event::Failed { detail },
+                    );
                     if let Err(error) = cancel_prompt(connection, &mut prompting).await {
                         tracing::warn!(%error, "cannot cancel the stalled agy prompt");
                     }
-                    return Ok((fail(&mut prompting.capture, detail)?, Vec::new()));
+                    record(&mut prompting.capture, &event)?;
+                    return Ok((DriverOutcome::TurnEnded, prompting.progress.still_running()));
                 }
                 if let Some((prompt, text)) = prompting.prompts.next() {
                     prompting.progress.update();
