@@ -1014,7 +1014,8 @@ fn steer_and_cancel(machine: &Machine) -> Result<()> {
     let steered =
         run_in_background(machine.agentmux(&["steer", &run_id, STEER]))?.finish(COMMAND_LIMIT)?;
     assert_that!(steered.status.success(), eq(true), "{}", steered.stderr);
-    assert_that!(replayed(), elements_are![eq(QUESTION), eq(STEER)]);
+    // The question is followed by agentmux's own note.
+    assert_that!(replayed(), elements_are![starts_with(QUESTION), eq(STEER)]);
 
     // The process recorded, and so stopped, is Claude's own.
     let claude = recorded_pid(&turn.join("launch.json"))?;
