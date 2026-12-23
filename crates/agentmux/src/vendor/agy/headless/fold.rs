@@ -251,27 +251,33 @@ pub(crate) fn resets_in(error: &str) -> Option<Duration> {
     rest.is_empty().then_some(Duration::from_secs(seconds))
 }
 
-/// agy's error `detail` with what the user has to do about it, where that is known and trying
+/// All that agy says of a turn it could not run because Google wants the account verified.
+///
+/// It keeps Google's reason and the link out of the error, and prints them on stderr.
+pub(crate) const VERIFICATION_REQUIRED: &str = "Verification Required";
+
+/// agy's error `detail` after what the user has to do about it, where that is known and trying
 /// again does not help, or `detail` as it is for any other.
+///
+/// The remedy comes first, since a front end can cut a long error short.
 pub(crate) fn with_remedy(detail: String) -> String {
-    let remedy = if detail.contains("authentication failed or timed out") {
+    let error = detail.trim_start_matches(['⚠', ' ']);
+    let remedy = if error.contains("authentication failed or timed out") {
         // Printing without a terminal, agy cannot ask for a sign-in.
         // An isolated consultation runs on the login of the user's own home, copied into the home
         // agentmux keeps for it, so one sign-in there fixes both.
         "agy is not signed in: run `agy` once in a terminal to sign in; isolated consultations use \
          that login too"
-    } else if detail.contains("Verification Required") {
-        // agy keeps Google's reason and the link out of the error, and prints them on stderr.
-        "Google wants this account verified before it answers again: run `agy -p hi` in a terminal \
-         and open the `validation_url` in the `AGY_ERROR` line it prints"
-    } else if rejects_saved_thinking(&detail) {
-        "the provider rejects what this session has saved, so every follow-up in it fails the same \
-         way: use `continue_fresh` (`agentmux continue-fresh`), which starts a new session that \
-         reads this transcript"
+    } else if error == VERIFICATION_REQUIRED {
+        "Google wants this account verified: run `agy -p hi` with the same account and settings, \
+         and open the `validation_url` if its `AGY_ERROR` line has one"
+    } else if rejects_saved_thinking(error) {
+        "every follow-up in this session fails the same way: use `continue_fresh` (`agentmux \
+         continue-fresh`), which reads this transcript in a new one"
     } else {
         return detail;
     };
-    format!("{detail} — {remedy}")
+    format!("{remedy} — {detail}")
 }
 
 /// Whether the provider refused a thinking block of the saved conversation for its signature,

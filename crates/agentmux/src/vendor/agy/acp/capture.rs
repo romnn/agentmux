@@ -5,7 +5,7 @@ use crate::accounting::Scope;
 use crate::delegate::SessionRef;
 use crate::stream::{Fold, MALFORMED_LINE, TurnInput, complete_lines, report_spend};
 use crate::transcript::{FailureKind, Message, Outcome, QuestionPrompt, Role, Turn, Usage};
-use crate::vendor::agy::fold::{classify, with_remedy};
+use crate::vendor::agy::fold::{VERIFICATION_REQUIRED, classify, with_remedy};
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "agy_acp", rename_all = "snake_case")]
@@ -239,13 +239,10 @@ pub(super) fn terminal_warning(text: &str) -> Option<&str> {
         "NOT_FOUND (code 404):",
         "DEADLINE_EXCEEDED (code 504):",
         "There was a network issue connecting to the server, please try again.",
-        // The account has to be verified with Google before it is served again.
-        "Verification Required",
     ];
-    known
-        .iter()
-        .any(|prefix| warning.starts_with(prefix))
-        .then_some(line)
+    let ended =
+        warning == VERIFICATION_REQUIRED || known.iter().any(|prefix| warning.starts_with(prefix));
+    ended.then_some(line)
 }
 
 fn flush(turn: &mut Turn, text: &mut String) {

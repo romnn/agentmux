@@ -1614,13 +1614,32 @@ fn an_agy_failure_says_what_fixes_it() {
             expect_that!(kind, eq(FailureKind::Unclassified));
             match remedy {
                 Some(remedy) => {
-                    expect_that!(detail, contains_substring(format!("{error} — ")));
-                    expect_that!(detail, contains_substring(remedy));
+                    expect_that!(detail, ends_with(error));
+                    // `status` shows no more than the start of a failure.
+                    let shown: String = detail.chars().take(160).collect();
+                    expect_that!(shown, contains_substring(remedy));
                 }
-                None => expect_that!(detail, ends_with(error)),
+                None => expect_that!(detail.trim_start_matches("⚠ "), eq(error)),
             }
         }
     }
+}
+
+/// An answer that ends on words like agy's verification warning is still an answer.
+#[gtest]
+fn an_agy_answer_about_verification_is_an_answer() {
+    let events = indoc::indoc! {r#"
+        {"agy_acp":"started","session":"s-1","model":"gemini-4-neon"}
+        {"agy_acp":"update","update":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"The banner reads:\n\n⚠ Verification Required for new accounts"}}}}
+        {"agy_acp":"finished","response":{"stopReason":"end_turn"}}
+    "#};
+
+    assert_that!(
+        agentmux::stream::fold(Vendor::Agy, 0, "q", events)
+            .turn
+            .outcome,
+        matches_pattern!(Outcome::Completed { .. })
+    );
 }
 
 /// An exhausted agy usage window is a rate limit, and the failure keeps agy's note of when the
@@ -1653,8 +1672,8 @@ fn an_agy_without_a_login_says_how_to_sign_in() {
         turn.outcome,
         matches_pattern!(Outcome::Failed {
             detail: all![
-                starts_with("authentication failed or timed out"),
-                contains_substring("run `agy` once in a terminal to sign in")
+                contains_substring("run `agy` once in a terminal to sign in"),
+                ends_with("authentication failed or timed out")
             ],
             ..
         })
