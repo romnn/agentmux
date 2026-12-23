@@ -670,7 +670,7 @@ fn processes_naming(path: &Path) -> Result<Vec<u32>> {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "spends quota and needs a signed-in agy CLI with a working terminal sandbox"]
 async fn a_live_agy_command_writes_only_where_its_mode_allows() -> Result<()> {
-    // In the home rather than `/tmp`, which agy's sandbox mounts read-only.
+    // In the home rather than `/tmp`, which some agy releases let a sandboxed command write.
     let home = std::env::var("HOME").or_fail()?;
     let root = tempfile::tempdir_in(home).or_fail()?.keep();
     eprintln!("live agy store {}", root.display());

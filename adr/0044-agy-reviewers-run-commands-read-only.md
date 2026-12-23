@@ -37,9 +37,9 @@ them as written rather than refusing a read-only launch.
 
 ## Consequences
 
-- A sandboxed command reaches the network: a `curl` from the sandbox got an answer. A reviewer can
-  therefore send what it reads over the network, as a Codex reviewer with `network_access = true`
-  can.
+- Whether a sandboxed command reaches the network depends on the agy release: under 1.5.20 a `curl`
+  from the sandbox got an answer, so a reviewer could send what it reads over the network, and
+  under 1.6.2 on Linux it did not ([0041](0041-agy-writes-through-its-terminal-sandbox.md)).
 - Where the sandbox cannot start, `proceed-in-sandbox` refuses every command, which is what the
   denial did before, so such a host behaves as it used to. Only a builder is refused up front.
 - `a_live_agy_command_writes_only_where_its_mode_allows` (`crates/agentmux-cli/tests/live.rs`) measures

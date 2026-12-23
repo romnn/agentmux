@@ -228,7 +228,7 @@ const REFUSED_RATHER_THAN_ASKED: [&str; 2] = ["write_file(", "command("];
 /// A deny rule wins over any rule allowing the same call.
 ///
 /// - [`SandboxMode::ReadOnly`]: `agentMode: ""`, agy's default execution mode, under which agy's
-///   terminal sandbox on Linux mounts everything read-only, the working directory too, while on
+///   terminal sandbox on Linux mounts the working directory and the home read-only, while on
 ///   macOS, Seatbelt, it still lets a command write `/tmp` and `$TMPDIR`; and
 ///   `toolPermission: "proceed-in-sandbox"`, which runs every command in that sandbox and asks, so
 ///   denies, before one leaves it; native file writes are denied. A command whose write the

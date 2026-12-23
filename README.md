@@ -737,8 +737,10 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   Every mode allows reading any file on the disk, as a Codex delegate can, because headless agy
   ends its turn on any call it would have to ask about. `read_only`, the default, runs commands in agy's terminal
   sandbox, so a reviewer can run `git diff` or `rg`, and a command whose write the sandbox blocks
-  fails without ending the turn; the sandbox does not cut the network. On Linux it mounts every directory
-  read-only. On macOS it is Seatbelt, which still lets a command write `/tmp` and your temporary
+  fails without ending the turn. Probed on Linux with agy 1.6.2, the sandbox let
+  neither an HTTPS request nor a TCP connection out, in this mode or the next; agy 1.5.20 let a
+  `curl` out, and macOS was not probed for it. On Linux it mounts the working directory and your
+  home read-only, while `/tmp` was writable with agy 1.6.2. On macOS it is Seatbelt, which still lets a command write `/tmp` and your temporary
   directory; probed there, writes to a working directory under your home, its `.git` and a
   directory beside it failed, and a checkout inside a temporary directory was not probed. agy's own file writes are denied, and fetching a URL with its own tool asks, which
   headless agy denies.
@@ -751,10 +753,14 @@ pinned is in [ADR 0035](adr/0035-agy-isolation-through-a-home-of-its-own.md) and
   - `workspace_write` runs commands in agy's terminal sandbox (`--sandbox`, `accept-edits`,
     `proceed-in-sandbox`), and a command asking to leave the sandbox is refused. agy documents
     its own temporary and build-cache directories as writable there too; probed on Linux, the
-    working directory was writable, while `.git`, the home and `/tmp` were read-only and other
-    directories were not there. Probed on macOS in your own home, the working directory, `/tmp`
+    working directory was writable, and with agy 1.6.2 `/tmp` too, while `.git` and the home were
+    read-only and other directories were not there. Probed on macOS in your own home, the working directory, `/tmp`
     and your temporary directory were writable, while `.git`, a directory beside the working
-    directory, the home, `~/.cache` and `~/Library/Caches` were not. agy's own file tools may write the working directory, and not its `.git`. Before
+    directory, the home, `~/.cache` and `~/Library/Caches` were not. agy's own file tools may write the working directory, and not its `.git`.
+    A command that needs the network, such as a test that talks to a device on yours, can fail, or
+    end the turn when agy asks to run it outside the sandbox. agentmux has no `network_access` for
+    agy, so ask from the start for whichever your machine file allows, `danger_full_access` or a
+    Codex delegate with `network_access`. Before
     each such turn agentmux asks agy whether its sandbox starts
     (`agy --sandbox --print=/help`, which calls no model), and refuses the launch with agy's own
     reason where it does not, since every command would be refused: where AppArmor restricts

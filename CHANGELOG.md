@@ -5,6 +5,9 @@
 - **`quota` says when each Codex window resets,** as it does for claude and agy, with the time left,
   and names the window `weekly` or `5h` rather than by its minutes.
 
+- **`sandbox` says that agy's sandbox can block the network,** and what to ask for when a
+  delegate's commands need it, in the MCP parameter and in `--sandbox`'s help.
+
 ## v0.8.0
 
 - **Breaking: `wait` exits 13 for a completed turn that left work running,** where it exited 0;
