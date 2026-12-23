@@ -188,8 +188,9 @@ pub struct PermissionParams {
     /// On macOS a read-only `agy` delegate's commands can still write `/tmp` and `$TMPDIR`.
     /// `danger_full_access` lifts the sandbox and is refused unless this machine allows it.
     /// For an `agy` delegate, `read_only` and `workspace_write` run its commands in agy's terminal
-    /// sandbox, which has no network and cannot be given it: a builder whose commands need the
-    /// network needs `danger_full_access` from the start.
+    /// sandbox, which can block the network, and agentmux has no switch for it: when its commands
+    /// need the network, ask for `danger_full_access` where this machine allows it, and otherwise
+    /// for a `codex` delegate with `network_access`.
     #[serde(default)]
     #[schemars(schema_with = "sandbox_schema")]
     pub sandbox: Option<SandboxMode>,

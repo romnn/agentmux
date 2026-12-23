@@ -8,6 +8,9 @@
 - **The `sandbox` parameter and the README say that agy's sandbox has no network,** so a builder
   that needs it is given `danger_full_access` up front rather than losing a turn.
 
+- **`sandbox` says that agy's sandbox can block the network,** and what to ask for when a
+  delegate's commands need it, in the MCP parameter and in `--sandbox`'s help.
+
 ## v0.8.0
 
 - **Breaking: `wait` exits 13 for a completed turn that left work running,** where it exited 0;
