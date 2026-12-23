@@ -192,6 +192,15 @@ fn starts_prompt(update: &SessionUpdate) -> bool {
     }
 }
 
+/// How long agy may make no progress with no tool call open.
+const SILENCE_LIMIT: Duration = Duration::from_mins(15);
+
+/// How long agy may make no progress with a tool call open.
+///
+/// A long build says nothing until it ends, and agy can lose the update that says it did, after
+/// which nothing tells the two apart but time.
+const TOOL_SILENCE_LIMIT: Duration = Duration::from_hours(2);
+
 pub(super) struct Progress {
     last: Instant,
     /// The tool calls agy has not finished, in the order it began them.
@@ -248,26 +257,21 @@ impl Progress {
         kind: Option<ToolKind>,
         input: Option<&serde_json::Value>,
     ) {
+        self.update();
         let known = self.tools.iter().position(|(active, _)| active == id);
         let index = match (status, known) {
-            (Some(ToolCallStatus::Pending | ToolCallStatus::InProgress), Some(index)) => {
-                self.update();
-                index
-            }
             (Some(ToolCallStatus::Pending | ToolCallStatus::InProgress), None) => {
-                self.update();
                 self.tools.push((id.clone(), ActiveCall::default()));
                 self.tools.len().saturating_sub(1)
             }
-            (Some(_), known) => {
-                self.update();
-                if let Some(index) = known {
-                    self.tools.remove(index);
-                }
+            (Some(ToolCallStatus::Pending | ToolCallStatus::InProgress) | None, Some(index)) => {
+                index
+            }
+            (Some(_), Some(index)) => {
+                self.tools.remove(index);
                 return;
             }
-            (None, Some(index)) => index,
-            (None, None) => return,
+            (_, None) => return,
         };
         let Some((_, call)) = self.tools.get_mut(index) else {
             return;
@@ -288,8 +292,21 @@ impl Progress {
         call.label = text("toolSummary").or(call.label.take());
     }
 
-    pub(super) fn stalled(&self) -> bool {
-        self.tools.is_empty() && self.last.elapsed() >= Duration::from_mins(15)
+    /// The failure of a turn on which agy has made no progress for as long as it may.
+    pub(super) fn stalled(&self) -> Option<capture::Event> {
+        let open = self.tools.first();
+        let limit = if open.is_some() {
+            TOOL_SILENCE_LIMIT
+        } else {
+            SILENCE_LIMIT
+        };
+        (self.last.elapsed() >= limit).then(|| capture::Event::Failed {
+            detail: format!(
+                "agy made no progress for {} minutes and never ended the turn",
+                limit.as_secs() / 60
+            ),
+            open_call: open.map(|(id, call)| bounded_name(call.label.as_deref().unwrap_or(&id.0))),
+        })
     }
 
     /// The commands agy had started, or was still asking leave to start, when it ended the turn.
@@ -370,23 +387,57 @@ mod tests {
         );
     }
 
-    /// A reported tool pauses the inactivity timer until its terminal update.
+    /// A prompt agy goes silent on is given up after a quarter of an hour, and one with a tool call
+    /// open after two hours, counted from the last progress of any kind, and the reason names the
+    /// call.
     #[gtest]
     #[tokio::test(start_paused = true)]
-    async fn a_long_running_tool_does_not_time_out_the_prompt() {
+    async fn a_silent_prompt_is_given_up_later_with_a_tool_call_open() {
+        let stalled = |progress: &Progress| match progress.stalled()? {
+            capture::Event::Failed { detail, open_call } => Some((detail, open_call)),
+            _ => None,
+        };
         let mut progress = Progress::new();
         let id = ToolCallId::new("shell");
+        let update = |fields| {
+            SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(ToolCallId::new("shell"), fields))
+        };
         progress.observe(&SessionUpdate::ToolCall(
-            ToolCall::new(id.clone(), "Build").status(ToolCallStatus::InProgress),
+            ToolCall::new(id, "cargo build")
+                .status(ToolCallStatus::InProgress)
+                .raw_input(serde_json::json!({"toolSummary": "Build package"})),
         ));
-        tokio::time::advance(Duration::from_mins(30)).await;
-        assert_that!(progress.stalled(), eq(false));
-        progress.observe(&SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-            id,
+        tokio::time::advance(Duration::from_mins(119)).await;
+        assert_that!(progress.stalled().is_none(), eq(true));
+
+        // Output that comes without a status is progress too.
+        progress.observe(&update(
+            ToolCallUpdateFields::new().content(vec!["Compiling".into()]),
+        ));
+        tokio::time::advance(Duration::from_mins(119)).await;
+        assert_that!(progress.stalled().is_none(), eq(true));
+        tokio::time::advance(Duration::from_mins(1)).await;
+        assert_that!(
+            stalled(&progress),
+            some(eq(&(
+                "agy made no progress for 120 minutes and never ended the turn".to_owned(),
+                Some("Build package".to_owned())
+            )))
+        );
+
+        // Once it has finished, the shorter limit holds.
+        progress.observe(&update(
             ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
-        )));
-        assert_that!(progress.stalled(), eq(false));
-        tokio::time::advance(Duration::from_mins(15)).await;
-        assert_that!(progress.stalled(), eq(true));
+        ));
+        tokio::time::advance(Duration::from_mins(14)).await;
+        assert_that!(progress.stalled().is_none(), eq(true));
+        tokio::time::advance(Duration::from_mins(1)).await;
+        assert_that!(
+            stalled(&progress),
+            some(eq(&(
+                "agy made no progress for 15 minutes and never ended the turn".to_owned(),
+                None
+            )))
+        );
     }
 }

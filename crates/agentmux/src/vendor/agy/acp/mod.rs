@@ -455,13 +455,16 @@ async fn run_turn(
                     cancel_prompt(connection, &mut prompting).await?;
                     return Ok((DriverOutcome::Cancelled, Vec::new()));
                 }
-                if prompting.progress.stalled() {
-                    let detail = native.as_ref().and_then(native::Transcript::terminal_error)
-                        .unwrap_or_else(|| "agy ACP sent no progress for 15 minutes".into());
+                if let Some(stalled) = prompting.progress.stalled() {
+                    let failed = native
+                        .as_ref()
+                        .and_then(native::Transcript::terminal_error)
+                        .map_or(stalled, failed);
                     if let Err(error) = cancel_prompt(connection, &mut prompting).await {
                         tracing::warn!(%error, "cannot cancel the stalled agy prompt");
                     }
-                    return Ok((fail(&mut prompting.capture, detail)?, Vec::new()));
+                    record(&mut prompting.capture, &failed)?;
+                    return Ok((DriverOutcome::TurnEnded, prompting.progress.still_running()));
                 }
                 if let Some((prompt, text)) = prompting.prompts.next() {
                     prompting.progress.update();
@@ -490,8 +493,15 @@ async fn run_turn(
 }
 
 fn fail(capture: &mut impl Write, detail: String) -> agent_client_protocol::Result<DriverOutcome> {
-    record(capture, &capture::Event::Failed { detail })?;
+    record(capture, &failed(detail))?;
     Ok(DriverOutcome::TurnEnded)
+}
+
+fn failed(detail: String) -> capture::Event {
+    capture::Event::Failed {
+        detail,
+        open_call: None,
+    }
 }
 
 fn record(output: &mut impl Write, event: &capture::Event) -> agent_client_protocol::Result<()> {
