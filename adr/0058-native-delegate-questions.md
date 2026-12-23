@@ -21,6 +21,12 @@ denied. OpenCode opens the built-in question tool under the same read-only sessi
 answers `form.created` through the corresponding form endpoint. Plugin permission requests still
 receive rejection. The Claude supervisor and OpenCode driver decline unanswered requests after
 two minutes. The native tool result or form resolution closes the reply target in the fold.
+Whether Claude took an answer is read from that same fold, as it is for a steer, so an answer is
+never reported accepted while the transcript leaves it out. The tool result names the question and
+not who answered it, so the supervisor sends each question one reply, a caller's answer or its own
+decline, and marks a caller's answer in the mailbox as that reply before writing it
+(`Mailbox::mark_sent`). The caller whose answer carries the mark reads what Claude made of it from
+the fold; the supervisor says nothing more of an answer unless it could not write it.
 Claude's control channel follows its opted-in session state to idle, with the result as the
 fallback for older CLIs. Ordinary steering still ends at the first result.
 
@@ -44,3 +50,11 @@ remains visible and its native reply target closes. OpenCode 2.4.3 ends the turn
 when its question is dismissed. Answers to settled questions go through the
 ordinary follow-up path. Reading an agy question requires the vendor's conversation log at
 settlement. The stored question survives later log compaction or removal.
+
+An answer to Claude is accepted by the caller that sent it, whether or not the supervisor or Claude
+is still there, and no other caller is told what that answer did. A caller and a supervisor on
+either side of the release that introduced the mark do not read each other's confirmation, so such
+an answer is reported unconfirmed, never accepted. A marked answer Claude never read is told apart
+only by the supervisor's rejection: if the supervisor dies between marking and writing, or Claude
+fails the question's tool itself before a failed write is reported, the caller reads that failure
+as its answer's.

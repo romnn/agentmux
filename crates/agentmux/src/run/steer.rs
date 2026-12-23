@@ -104,74 +104,73 @@ impl RunStore {
             launch_mode,
         } = self.submit_steer(run_id, target, request)?;
         let claude = launch_mode == LaunchMode::ClaudeStreamInput;
-        let claude_echo = claude && matches!(request, SteerRequest::Message { .. });
         let server_name = if claude { "supervisor" } else { "driver" };
+        let rejected = |detail| -> RunError {
+            let run_id = run_id.clone();
+            SteerError::Rejected { run_id, detail }.into()
+        };
+        let unconfirmed = |why| -> RunError {
+            let run_id = run_id.clone();
+            SteerError::Unconfirmed { run_id, why }.into()
+        };
         let submitted = tokio::time::Instant::now();
         let mut claimed_at: Option<tokio::time::Instant> = None;
         loop {
             // Asked before the reply is read: a server that has gone has written every reply it
             // will, so the read that follows finds it.
             let gone = self.child_has_gone(server);
-            if let Some(reply) = mailbox
+            // A Claude turn is folded before the reply is read for the same reason: its
+            // supervisor rejects what still waits before it settles the turn.
+            let progress = if claude {
+                self.claude_progress(run_id, turn_index, &mailbox, &steer_id, request)?
+            } else {
+                ClaudeProgress::Waiting
+            };
+            match mailbox
                 .reply(&steer_id)
                 .map_err(RunError::io("reading the reply to a steered message"))?
             {
-                return match reply {
-                    SteerReply::Accepted => self.status(run_id),
-                    SteerReply::Rejected { reason } => Err(SteerError::Rejected {
-                        run_id: run_id.clone(),
-                        detail: reason,
-                    }
-                    .into()),
-                    SteerReply::Unconfirmed { reason } => Err(SteerError::Unconfirmed {
-                        run_id: run_id.clone(),
-                        why: reason,
-                    }
-                    .into()),
-                };
+                // A Claude turn's supervisor answers only a message it could not write: whether
+                // Claude took one is what the turn's capture says.
+                // The supervisor of the previous release accepted an answer from the live
+                // capture, which the transcript may not show, so its word is not taken.
+                Some(SteerReply::Accepted) if !claude => return self.status(run_id),
+                Some(SteerReply::Rejected { reason }) => return Err(rejected(reason)),
+                Some(SteerReply::Unconfirmed { reason }) => return Err(unconfirmed(reason)),
+                Some(SteerReply::Accepted) | None => {}
             }
-            // A Claude turn's supervisor answers only a message it could not write: whether
-            // Claude took one is what the turn's capture says.
-            let ended = match (claude_echo, steer_id.uuid()) {
-                (true, Some(id)) => match self.claude_progress(run_id, turn_index, id)? {
-                    ClaudeProgress::Took => return self.status(run_id),
-                    ClaudeProgress::Waiting => false,
-                    ClaudeProgress::TurnEnded => true,
-                },
-                (true, None) | (false, _) => false,
+            let ended = match progress {
+                ClaudeProgress::Took => return self.status(run_id),
+                ClaudeProgress::Refused => {
+                    return Err(rejected("Claude could not use that answer".to_owned()));
+                }
+                ClaudeProgress::Waiting => false,
+                ClaudeProgress::TurnEnded => true,
             };
             if claimed_at.is_none() && mailbox.is_claimed(&steer_id) {
                 claimed_at = Some(tokio::time::Instant::now());
             }
             let waited = Self::STEER_CONFIRM_TIMEOUT.as_secs();
             match claimed_at {
-                // Written to Claude, which the turn's frozen capture shows never took it.
+                // Claimed, but the turn's frozen capture does not show Claude taking it.
                 Some(_) if ended => {
-                    return Err(SteerError::Unconfirmed {
-                        run_id: run_id.clone(),
-                        why: "the turn ended before Claude took it".to_owned(),
-                    }
-                    .into());
+                    return Err(unconfirmed(
+                        "the turn ended before Claude took it".to_owned(),
+                    ));
                 }
                 // Claimed and then never answered: the driver went, or the CLI is silent.
                 // Claude can still take a message its supervisor wrote before it went.
-                Some(at)
-                    if (gone && !claude_echo) || at.elapsed() >= Self::STEER_CONFIRM_TIMEOUT =>
-                {
-                    return Err(SteerError::Unconfirmed {
-                        run_id: run_id.clone(),
-                        why: if gone && !claude_echo {
-                            format!("the turn's {server_name} left without answering")
-                        } else if claude_echo {
-                            format!(
-                                "Claude has not taken it within {waited}s, which it does only \
+                Some(at) if (gone && !claude) || at.elapsed() >= Self::STEER_CONFIRM_TIMEOUT => {
+                    return Err(unconfirmed(if gone && !claude {
+                        "the turn's driver left without answering".to_owned()
+                    } else if claude && request.message().is_some() {
+                        format!(
+                            "Claude has not taken it within {waited}s, which it does only \
                                  between its model calls, and it may still arrive"
-                            )
-                        } else {
-                            format!("the delegate did not confirm it within {waited}s")
-                        },
-                    }
-                    .into());
+                        )
+                    } else {
+                        format!("the delegate did not confirm it within {waited}s")
+                    }));
                 }
                 None if gone || ended || submitted.elapsed() >= Self::STEER_PICKUP_TIMEOUT => {
                     // Withdrawn by creating the decision file the driver claims with, so a
@@ -201,15 +200,20 @@ impl RunStore {
         }
     }
 
-    /// Whether Claude has taken the steer `id` into turn `turn_index`, as a fold of the turn
-    /// under the run's lock says, which reads no further than a settled turn's frozen capture.
+    /// Whether Claude has taken `request`, sent as `id`, into turn `turn_index`, as a fold of the
+    /// turn under the run's lock says, which reads no further than a settled turn's frozen
+    /// capture.
     ///
     /// What the transcript shows and what `steer` reports are then the same fact.
+    /// The fold names a steer by its id, but an answer only by its question, so the answer is
+    /// this caller's when the supervisor marked it as the one reply it sent for that question.
     fn claude_progress(
         &self,
         run_id: &RunId,
         turn_index: u32,
-        id: uuid::Uuid,
+        mailbox: &Mailbox,
+        id: &SteerId,
+        request: &SteerRequest,
     ) -> Result<ClaudeProgress, RunError> {
         let meta = self.meta(run_id)?;
         let run = self.lock(run_id)?;
@@ -221,12 +225,29 @@ impl RunStore {
             return Ok(ClaudeProgress::TurnEnded);
         };
         let folded = run.fold_turn(&meta, &files)?;
-        Ok(if folded.steers_taken.contains(&id) {
-            ClaudeProgress::Took
-        } else if folded.turn.outcome.is_terminal() {
-            ClaudeProgress::TurnEnded
-        } else {
-            ClaudeProgress::Waiting
+        let taken = match request {
+            SteerRequest::Message { .. } => id
+                .uuid()
+                .filter(|id| folded.taken.steers.contains(id))
+                .map(|_| ClaudeProgress::Took),
+            SteerRequest::Answer { reply } => folded
+                .taken
+                .questions
+                .iter()
+                .find(|question| Some(question.request_id.as_str()) == reply.request_id())
+                // The mark is made before the answer is written, so it is read after the
+                // capture that shows what the answer did.
+                .filter(|_| mailbox.is_sent(id))
+                // Declining a question fails its tool too, which is what the caller asked for.
+                .map(|question| match (question.failed, &reply.answers) {
+                    (true, Some(_)) => ClaudeProgress::Refused,
+                    _ => ClaudeProgress::Took,
+                }),
+        };
+        Ok(match taken {
+            Some(taken) => taken,
+            None if folded.turn.outcome.is_terminal() => ClaudeProgress::TurnEnded,
+            None => ClaudeProgress::Waiting,
         })
     }
 
@@ -406,10 +427,12 @@ pub(super) enum Refusal {
     ClaudeInputLost,
 }
 
-/// How far a steer into a Claude turn has got, as the turn's capture says.
+/// How far a steer or an answer into a Claude turn has got, as the turn's capture says.
 enum ClaudeProgress {
-    /// Claude echoed it where it took it.
+    /// Claude echoed the steer where it took it, or ended its question's tool on the answer.
     Took,
+    /// Claude's question tool failed on the answer.
+    Refused,
     /// Not yet, and the turn runs on.
     Waiting,
     /// Never: the turn ended without it.

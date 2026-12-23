@@ -140,6 +140,25 @@ impl Machine {
             .join(format!("turns/{number:04}"))
     }
 
+    /// Wait for the consultation's running turn to ask its first question, and return the target
+    /// a reply to it names.
+    async fn until_asked(&self, id: &RunId) -> Result<String> {
+        let target = self.store.pin_turn(id, None)?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let asked = self
+            .store
+            .wait_for_settlement_or_delegate_question(&target, 0, Some(deadline))
+            .await?
+            .or_fail()?;
+        // A turn that settled instead asked nothing.
+        let questions = match asked {
+            agentmux::run::SettledOrAsked::Asked(asked) => asked.delegate_questions,
+            agentmux::run::SettledOrAsked::Settled(_) => Vec::new(),
+        };
+        let first = questions.into_iter().next().or_fail()?;
+        first.question.reply_to.or_fail()
+    }
+
     /// Poll the consultation until `ready` holds of its status, failing with `what` after twenty
     /// seconds.
     async fn until(
@@ -419,5 +438,53 @@ async fn a_claude_question_takes_an_addressed_reply() -> Result<()> {
             status.settled
         })
         .await?;
+    assert_that!(
+        machine.store.page(&id, 0, usize::MAX)?.text,
+        contains_substring(r#"Answer to delegate question: {"Which direction?":"Left"}"#)
+    );
+    Ok(())
+}
+
+/// An answer Claude takes just before it exits is accepted, as the settled transcript shows it:
+/// the caller reads what Claude made of the answer itself, so the turn's end hides nothing.
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_claude_takes_as_it_exits_is_accepted() -> Result<()> {
+    use agentmux::driver::mailbox::{QuestionAnswer, QuestionReply};
+
+    let machine = Machine::new(
+        &indoc::formatdoc! {r#"
+            read -r question
+            echo '{{"type":"system","subtype":"init","session_id":"{SESSION}"}}'
+            echo_input "$question"
+            echo '{{"type":"control_request","request_id":"ask","request":{{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"tool-ask","input":{{"questions":[{{"question":"Which direction?","options":[{{"label":"Left"}},{{"label":"Right"}}]}}]}}}}}}'
+            read -r reply
+            case "$reply" in *'"Which direction?":"Left"'*) ;; *) exit 1 ;; esac
+            echo '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"tool-ask","content":"Left"}}]}},"tool_use_result":{{"answers":{{"Which direction?":"Left"}}}}}}'
+            exit 0
+            "#,
+        },
+        None,
+    )?;
+    let id = machine.start("Choose a direction.")?;
+    let reply_to = machine.until_asked(&id).await?;
+
+    machine
+        .store
+        .answer_question(
+            &id,
+            QuestionReply {
+                reply_to,
+                answers: Some(vec![QuestionAnswer::Text("Left".to_owned())]),
+            },
+        )
+        .await?;
+    machine
+        .until(&id, "the turn should settle", |status| status.settled)
+        .await?;
+    assert_that!(
+        machine.store.page(&id, 0, usize::MAX)?.text,
+        contains_substring(r#"Answer to delegate question: {"Which direction?":"Left"}"#)
+    );
     Ok(())
 }

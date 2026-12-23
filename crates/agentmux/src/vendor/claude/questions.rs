@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::driver::mailbox::QuestionAnswer;
+use crate::stream::ResolvedQuestion;
 use crate::transcript::{QuestionPrompt, Turn};
 
 #[derive(Debug, Deserialize)]
@@ -97,7 +98,7 @@ pub(crate) fn decline(id: &str, message: &str) -> Value {
 }
 
 /// Native tool calls resolved by a user event, whether with answers or a decline.
-pub(crate) fn tool_results(line: &Value) -> impl Iterator<Item = (&str, bool)> {
+fn tool_results(line: &Value) -> impl Iterator<Item = (&str, bool)> {
     line.pointer("/message/content")
         .and_then(Value::as_array)
         .into_iter()
@@ -168,7 +169,13 @@ pub(super) struct QuestionFold {
 }
 
 impl QuestionFold {
-    pub(super) fn step(&mut self, turn: &mut Turn, event: &Value) {
+    /// Take in one event, adding a question whose tool ended to `resolved`.
+    pub(super) fn step(
+        &mut self,
+        turn: &mut Turn,
+        event: &Value,
+        resolved: &mut Vec<ResolvedQuestion>,
+    ) {
         self.control.observe(event);
         if self.control.closed() {
             for id in std::mem::take(&mut self.pending).into_values() {
@@ -199,13 +206,17 @@ impl QuestionFold {
                 self.pending.retain(|_, request| *request != id);
             }
             (Some("user"), _) => {
-                for (id, _) in tool_results(event) {
-                    if let Some(request) = self.pending.remove(id)
-                        && turn.close_question(&request)
-                        && let Some(answers) = event.pointer("/tool_use_result/answers")
-                    {
+                for (id, failed) in tool_results(event) {
+                    let Some(request_id) = self.pending.remove(id) else {
+                        continue;
+                    };
+                    if !turn.close_question(&request_id) {
+                        continue;
+                    }
+                    if let Some(answers) = event.pointer("/tool_use_result/answers") {
                         turn.record_steer(format!("Answer to delegate question: {answers}"));
                     }
+                    resolved.push(ResolvedQuestion { request_id, failed });
                 }
             }
             _ => {}

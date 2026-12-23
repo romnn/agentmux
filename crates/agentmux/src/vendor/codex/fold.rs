@@ -42,7 +42,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::delegate::SessionRef;
-use crate::stream::{Fold, MALFORMED_LINE, TurnInput, classify_reported, complete_lines};
+use crate::stream::{
+    Fold, InputTaken, MALFORMED_LINE, TurnInput, classify_reported, complete_lines,
+};
 use crate::transcript::{Message, Outcome, QuestionPrompt, Role, SpendReport, Turn, Usage};
 
 /// One line of a Codex capture: an event `codex exec --json` writes, or one agentmux adds.
@@ -372,7 +374,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
         session,
         input,
         last_result: None,
-        steers_taken: Vec::new(),
+        taken: InputTaken::default(),
         unfinished: streaming
             .map(|reply| reply.text)
             .filter(|text| !text.trim().is_empty()),

@@ -17,7 +17,7 @@ use agentmux::delegate::{
     AccountChoice, Billing, Delegate, Effort, Invocation, Isolation, ModelId, Permissions,
 };
 use agentmux::driver::STOP_BUDGET;
-use agentmux::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply};
+use agentmux::driver::mailbox::{ClaimedSteer, Mailbox, QuestionAnswer, QuestionReply, SteerReply};
 use agentmux::launch::{ExitStatus, LaunchError, LaunchSpec, Launched, Launcher, Liveness};
 use agentmux::run::{
     NotRunningReason, Retention, RunError, RunId, RunStatus, RunStore, StartRequest, SteerError,
@@ -1135,6 +1135,30 @@ impl ClaudeTurn {
         self.harness.launcher.launch_handle(1)
     }
 
+    fn mailbox(&self) -> Mailbox {
+        Mailbox::new(self.dir.join("steer"))
+    }
+
+    /// Play the supervisor for the submitted answer: claim it, and mark it as the reply Claude is
+    /// sent for its question, which is all the supervisor says of an answer it writes.
+    fn send_answer(&self) -> Result<ClaimedSteer> {
+        let claim = self.mailbox().claim_next().or_fail()?;
+        self.mailbox().mark_sent(&claim).or_fail()?;
+        Ok(claim)
+    }
+
+    /// Answer the question [`CLAUDE_ASKS`] asks with `answer`, or decline it.
+    async fn answer(&self, answer: Option<&str>) -> std::result::Result<RunStatus, RunError> {
+        let reply = QuestionReply {
+            reply_to: "1:ask".to_owned(),
+            answers: answer.map(|text| vec![QuestionAnswer::Text(text.to_owned())]),
+        };
+        self.harness
+            .store
+            .answer_question(&self.run_id, reply)
+            .await
+    }
+
     async fn steer(&self, message: &str) -> std::result::Result<RunStatus, RunError> {
         self.harness.store.steer(&self.run_id, message).await
     }
@@ -1338,6 +1362,215 @@ async fn a_steer_claude_echoes_past_a_frozen_capture_is_not_accepted() -> Result
         turn.harness.transcript(&turn.run_id)?,
         not(contains_substring("Narrow it to auth."))
     );
+    Ok(())
+}
+
+/// Claude asking one question, and then what it writes once its question tool has ended.
+const CLAUDE_ASKS: &str = indoc::indoc! {r#"
+    {"type":"system","subtype":"init","session_id":"85ff2d6a-ec24-47cf-a4f8-486a5bb06814"}
+    {"type":"control_request","request_id":"ask","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"tool-ask","input":{"questions":[{"question":"Which direction?","options":[{"label":"Left"},{"label":"Right"}]}]}}}
+"#};
+const CLAUDE_TAKES_LEFT: &str = indoc::indoc! {r#"
+    {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-ask","content":"Left"}]},"tool_use_result":{"answers":{"Which direction?":"Left"}}}
+"#};
+const CLAUDE_FAILS_THE_QUESTION: &str = indoc::indoc! {r#"
+    {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-ask","content":"no","is_error":true}]}}
+"#};
+
+/// What the transcript shows of an answer once Claude has taken it.
+const LEFT_IN_THE_TRANSCRIPT: &str = r#"Answer to delegate question: {"Which direction?":"Left"}"#;
+
+/// What `answer_question` says of an answer and what the transcript shows are one fact, both read
+/// from the capture as far as the turn goes.
+/// The supervisor only marks the answer as the one it sends, so its caller is told as soon as the
+/// capture shows what Claude made of it, whether or not the supervisor knows the write is through.
+///
+/// The test's half runs between two looks of the waiting caller, so whatever it writes is there
+/// for the next one.
+#[gtest]
+#[tokio::test]
+async fn an_answer_is_reported_as_the_capture_shows_it() -> Result<()> {
+    // Taken, and declined, which fails Claude's question tool as asked
+    for (answer, written) in [
+        (Some("Left"), CLAUDE_TAKES_LEFT),
+        (None, CLAUDE_FAILS_THE_QUESTION),
+    ] {
+        let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
+        let (answered, claude) = tokio::join!(turn.answer(answer), async {
+            turn.send_answer()?;
+            append(&turn.dir, written)
+        });
+        claude?;
+        assert_that!(answered, ok(anything()));
+        assert_that!(
+            turn.harness
+                .transcript(&turn.run_id)?
+                .contains(LEFT_IN_THE_TRANSCRIPT),
+            eq(answer.is_some())
+        );
+    }
+
+    // An answer the tool fails on
+    let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
+    let (answered, claude) = tokio::join!(turn.answer(Some("Left")), async {
+        turn.send_answer()?;
+        append(&turn.dir, CLAUDE_FAILS_THE_QUESTION)
+    });
+    claude?;
+    assert_that!(
+        answered,
+        err(matches_pattern!(RunError::Steer(matches_pattern!(
+            SteerError::Rejected {
+                detail: contains_substring("could not use that answer"),
+                ..
+            }
+        ))))
+    );
+
+    // An answer that could not be written, which the supervisor says after marking it
+    let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
+    let (answered, supervisor) = tokio::join!(turn.answer(Some("Left")), async {
+        let claim = turn.send_answer()?;
+        let failed = SteerReply::Rejected {
+            reason: "writing to Claude's input failed: broken pipe".to_owned(),
+        };
+        turn.mailbox().write_reply(&claim, &failed).or_fail()
+    });
+    supervisor?;
+    assert_that!(
+        answered,
+        err(matches_pattern!(RunError::Steer(matches_pattern!(
+            SteerError::Rejected {
+                detail: contains_substring("broken pipe"),
+                ..
+            }
+        ))))
+    );
+    Ok(())
+}
+
+/// An answer Claude takes only past the capture a cancellation froze is not accepted, and is in no
+/// reader's view of the turn.
+/// Nor is it when the supervisor of the previous release, which read the capture as it grew, says
+/// that Claude took it.
+#[gtest]
+#[tokio::test]
+async fn an_answer_claude_takes_past_a_frozen_capture_is_not_accepted() -> Result<()> {
+    for earlier_supervisor in [false, true] {
+        let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
+        let (answered, claude) = tokio::join!(turn.answer(Some("Left")), async {
+            let claim = if earlier_supervisor {
+                turn.mailbox().claim_next().or_fail()?
+            } else {
+                turn.send_answer()?
+            };
+            turn.harness.store.cancel(&turn.run_id).await?;
+            append(&turn.dir, CLAUDE_TAKES_LEFT)?;
+            if earlier_supervisor {
+                turn.mailbox()
+                    .write_reply(&claim, &SteerReply::Accepted)
+                    .or_fail()?;
+            }
+            Result::<()>::Ok(())
+        });
+        claude?;
+        assert_that!(
+            answered,
+            err(matches_pattern!(RunError::Steer(matches_pattern!(
+                SteerError::Unconfirmed {
+                    why: contains_substring("ended before Claude took it"),
+                    ..
+                }
+            )))),
+            "an earlier supervisor: {earlier_supervisor}"
+        );
+        assert_that!(
+            turn.harness.transcript(&turn.run_id)?,
+            not(contains_substring(LEFT_IN_THE_TRANSCRIPT))
+        );
+    }
+    Ok(())
+}
+
+/// An answer Claude takes just before it leaves is accepted, though the turn has ended and its
+/// supervisor, gone right after writing the answer, never said another word of it: the transcript
+/// shows the answer, and the mark says whose it was.
+#[gtest]
+#[tokio::test(start_paused = true)]
+async fn an_answer_claude_takes_as_the_turn_ends_is_accepted() -> Result<()> {
+    let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
+    let (answered, claude) = tokio::join!(turn.answer(Some("Left")), async {
+        turn.send_answer()?;
+        turn.harness.launcher.mark_process_gone(turn.supervisor());
+        // The caller looks at the turn while its supervisor has gone and Claude has yet to answer:
+        // on the paused clock its shorter wait always ends first.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        append(&turn.dir, CLAUDE_TAKES_LEFT)?;
+        turn.harness.launcher.mark_process_gone(turn.claude());
+        Result::<()>::Ok(())
+    });
+    claude?;
+    // The turn has ended, which did not hide the answer from its caller.
+    assert_that!(answered?.outcome.is_terminal(), eq(true));
+    assert_that!(
+        turn.harness.transcript(&turn.run_id)?,
+        contains_substring(LEFT_IN_THE_TRANSCRIPT)
+    );
+    Ok(())
+}
+
+/// A caller whose answer never went to Claude is told nothing of what ended the question: another
+/// caller's answer, or the supervisor's own decline of a question nobody answered in time, which
+/// fails Claude's question tool as this caller's decline would have.
+/// The caller looks at the capture between the supervisor claiming its answer and refusing it, and
+/// is told of the refusal, or that nothing is known when the turn ends without one.
+#[gtest]
+#[tokio::test]
+async fn an_answer_that_never_went_to_claude_is_told_nothing_of_what_ended_its_question()
+-> Result<()> {
+    for (answer, written) in [
+        (Some("Right"), CLAUDE_TAKES_LEFT),
+        (None, CLAUDE_FAILS_THE_QUESTION),
+    ] {
+        // Refused, once the caller has seen the question end
+        let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
+        let (answered, supervisor) = tokio::join!(turn.answer(answer), async {
+            append(&turn.dir, written)?;
+            let claim = turn.mailbox().claim_next().or_fail()?;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let refused = SteerReply::Rejected {
+                reason: "that question is no longer waiting".to_owned(),
+            };
+            turn.mailbox().write_reply(&claim, &refused).or_fail()
+        });
+        supervisor?;
+        assert_that!(
+            answered,
+            err(matches_pattern!(RunError::Steer(matches_pattern!(
+                SteerError::Rejected {
+                    detail: contains_substring("no longer waiting"),
+                    ..
+                }
+            ))))
+        );
+
+        // Never answered, because the supervisor went and the turn ended
+        let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
+        let (answered, supervisor) = tokio::join!(turn.answer(answer), async {
+            append(&turn.dir, written)?;
+            turn.mailbox().claim_next().or_fail()?;
+            turn.harness.launcher.mark_process_gone(turn.supervisor());
+            turn.harness.launcher.mark_process_gone(turn.claude());
+            Result::<()>::Ok(())
+        });
+        supervisor?;
+        assert_that!(
+            answered,
+            err(matches_pattern!(RunError::Steer(matches_pattern!(
+                SteerError::Unconfirmed { .. }
+            ))))
+        );
+    }
     Ok(())
 }
 

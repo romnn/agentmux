@@ -47,9 +47,8 @@ pub struct Fold {
     /// No `result` ends such a turn, so its outcome stays running in [`Self::turn`], and the
     /// turn's exit record decides whether this one stands.
     pub last_result: Option<Outcome>,
-    /// The ids of the steers the fold placed in the turn, where Claude's replay of each said it
-    /// took it.
-    pub steers_taken: Vec<Uuid>,
+    /// What the fold placed in the turn of the input Claude was sent.
+    pub taken: InputTaken,
     /// The text of a reply the stream ended in the middle of, from the deltas the delegate streamed
     /// of it: any vendor's but a Codex turn run with `codex exec`, which reports a reply only
     /// whole.
@@ -57,6 +56,25 @@ pub struct Fold {
     /// Not in [`Self::turn`], whose render must only grow at its end while more of the same reply
     /// may still arrive; the turn keeps it once it has ended without finishing it.
     pub unfinished: Option<String>,
+}
+
+/// What a Claude turn took of the input it was sent, as its stream shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InputTaken {
+    /// The ids of the steers, where Claude's replay of each said it took it.
+    pub steers: Vec<Uuid>,
+    /// The questions it stopped waiting on, where it reported how its question tool ended.
+    pub questions: Vec<ResolvedQuestion>,
+}
+
+/// A question Claude stopped waiting on, answered or declined.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedQuestion {
+    /// The id of Claude's request, which a reply names.
+    pub request_id: String,
+    /// Whether the question tool failed, as it does when the question is declined or the answer
+    /// is one Claude cannot use.
+    pub failed: bool,
 }
 
 /// Whether a turn takes an instruction now, as its stream says.
