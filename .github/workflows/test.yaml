@@ -67,7 +67,7 @@ jobs:
           export AGY_DIAG="$RUNNER_TEMP/diag"; mkdir -p "$AGY_DIAG"
           end=$((SECONDS + 900)); round=0; failed=0
           while [ $SECONDS -lt $end ] && [ $failed -lt 3 ]; do
-            round=$((round + 1)); rm -f "$AGY_DIAG"/*
+            round=$((round + 1)); rm -f "${AGY_DIAG:?}"/*
             if ! cargo nextest run -p agentmux-cli --features chat --test agy_model --run-ignored only --no-fail-fast > "$RUNNER_TEMP/out" 2>&1; then
               failed=$((failed + 1)); echo "=== round $round failed"
               grep -E "FAIL|DIAG|seen|Actual" "$RUNNER_TEMP/out" || true

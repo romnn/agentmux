@@ -246,8 +246,8 @@ fn wrapper_dir(root: &Path, endpoint: &str) -> Result<PathBuf> {
             #!/bin/sh
             export GEMINI_API_KEY=mock GOOGLE_GEMINI_BASE_URL='{endpoint}'
             export AGY_CLI_DISABLE_AUTO_UPDATE=true
-            if [ -n "$AGY_DIAG" ]; then
-              log="$AGY_DIAG/$(date +%s)-$$.log"
+            if [ -n "{diag}" ]; then
+              log="{diag}/$(date +%s)-$$.log"
               case "$1" in
                 acp) shift; exec {agy} acp --log-file "$log" "$@";;
                 --version) ;;
@@ -255,7 +255,7 @@ fn wrapper_dir(root: &Path, endpoint: &str) -> Result<PathBuf> {
               esac
             fi
             exec {agy} "$@"
-        "#, agy = shell_quoted(&real_executable("AGENTMUX_TEST_AGY", "agy")?.to_string_lossy())},
+        "#, agy = shell_quoted(&real_executable("AGENTMUX_TEST_AGY", "agy")?.to_string_lossy()), diag = std::env::var("AGY_DIAG").unwrap_or_default()},
     )
     .or_fail()?;
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).or_fail()?;
