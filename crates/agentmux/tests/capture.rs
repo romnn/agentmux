@@ -2360,6 +2360,32 @@ fn a_claude_turn_reports_its_retries_and_compactions() -> Result<()> {
     Ok(())
 }
 
+/// The driver says what Codex is busy with, and when that is over; Codex numbers its attempts in its
+/// message alone.
+#[gtest]
+fn a_codex_turn_reports_its_retries_and_compactions() -> Result<()> {
+    let events = indoc::indoc! {r#"
+        {"type":"error","message":"Reconnecting... 1/5"}
+        {"type":"agentmux.activity","retry":{"reason":"Reconnecting... 1/5"},"compacting":false}
+        {"type":"agentmux.activity","compacting":true}
+        {"type":"agentmux.activity","compacting":false}
+    "#};
+    let idle = serde_json::Value::Null;
+    assert_that!(
+        activities(Vendor::Codex, events)?,
+        elements_are![
+            eq(&idle),
+            eq(&serde_json::json!({
+                "retry": {"reason": "Reconnecting... 1/5"},
+                "compacting": false,
+            })),
+            eq(&serde_json::json!({"compacting": true})),
+            eq(&idle),
+        ]
+    );
+    Ok(())
+}
+
 /// opencode's retry is over once a step starts, and its compaction once it says so.
 #[gtest]
 fn an_opencode_turn_reports_its_retries_and_compactions() -> Result<()> {

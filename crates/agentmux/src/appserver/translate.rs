@@ -30,6 +30,11 @@
 //! - An `error` becomes `exec`'s top-level `error`, where it arrived, whether or not the server
 //!   will retry, so a server that dies before the turn ends still leaves it in the transcript.
 //!   The last one is also the failure of a failed turn that names none of its own, as in `exec`.
+//! - What codex is busy with becomes agentmux's own `agentmux.activity`, written when it changes:
+//!   a `contextCompaction` item from its start to its end, and an `error` the server retries
+//!   after.
+//!   The server never says that the request it made again got through, so the retry stands only
+//!   until the next notification read for the turn, whatever that one says.
 //! - `account/rateLimits/updated` becomes agentmux's own `agentmux.rate_limits`, the account's
 //!   usage windows, which `exec` never reports: a turn refused for usage learns from it when its
 //!   window reopens.
@@ -59,6 +64,7 @@ use serde::Deserialize as _;
 use serde_json::Value;
 
 use super::protocol::{ThreadId, TurnId};
+use crate::transcript::{Activity, Retry};
 use crate::vendor::codex::fold::{CaptureEvent, CapturedQuestions, UndecodedServerOutput};
 
 /// How the turn ended, as far as the stream says.
@@ -94,6 +100,8 @@ pub(super) struct Translator {
     last_reply: Option<String>,
     last_plan: Option<String>,
     last_error: Option<String>,
+    /// What codex is busy with, as last written.
+    activity: Activity,
     /// How many items agentmux has written of its own, which numbers the next one.
     synthetic_item_count: u32,
 }
@@ -113,6 +121,12 @@ pub(super) fn malformed_line_event(line: &str, reason: &str) -> CaptureEvent {
         reason: reason.to_owned(),
         line: line.to_owned(),
     })
+}
+
+/// Whether `params` are about the item codex reports while it summarizes the conversation to make
+/// room for it.
+fn is_compaction(params: &Value) -> bool {
+    params.pointer("/item/type").and_then(Value::as_str) == Some("contextCompaction")
 }
 
 /// The usage windows the server reported, in the shape a rollout records them, which is the one
@@ -330,6 +344,14 @@ impl Translator {
             .flatten()
     }
 
+    /// Learn what codex is busy with, and return the event that says so when it changed.
+    fn busy_with(&mut self, activity: Activity) -> Option<CaptureEvent> {
+        (self.activity != activity).then(|| {
+            self.activity = activity.clone();
+            CaptureEvent::Activity(activity)
+        })
+    }
+
     /// Translate one notification.
     ///
     /// `cancelling` says whether the caller asked for the turn to stop, which is what makes an
@@ -340,7 +362,6 @@ impl Translator {
         params: &Value,
         cancelling: bool,
     ) -> TranslatedNotification {
-        let mut translated = TranslatedNotification::default();
         let notification = AnyServerNotification::classify(method, params);
         // Configuration warnings concern the whole server, and `exec` reports them whoever they
         // name.
@@ -352,16 +373,42 @@ impl Translator {
             )
         );
         if !global && !self.concerns_this_turn(params) {
-            return translated;
+            return TranslatedNotification::default();
         }
-        let Some(notification) = notification else {
-            translated.events.push(undecoded_message_event(
-                method,
-                "the codex this driver was generated from sends no such notification",
-                params,
-            ));
-            return translated;
+        // A retry stands only while it is the last thing codex said, because codex never says that
+        // the request it made again got through.
+        // Whatever it says next ends the retry: a list of the notifications that follow an answer
+        // would leave the retry standing after each one the list misses.
+        let mut busy = Activity {
+            retry: None,
+            compacting: self.activity.compacting,
         };
+        let mut translated = match notification {
+            Some(notification) => self.translate_known(notification, params, cancelling, &mut busy),
+            None => TranslatedNotification {
+                events: vec![undecoded_message_event(
+                    method,
+                    "the codex this driver was generated from sends no such notification",
+                    params,
+                )],
+                ..TranslatedNotification::default()
+            },
+        };
+        // Ahead of the rest, because the end of a turn is the last thing read of it.
+        translated.events.splice(..0, self.busy_with(busy));
+        translated
+    }
+
+    /// Translate a notification the pinned schema names, and correct `busy`, what codex is busy
+    /// with after it, where it says more than that.
+    fn translate_known(
+        &mut self,
+        notification: AnyServerNotification<'_>,
+        params: &Value,
+        cancelling: bool,
+        busy: &mut Activity,
+    ) -> TranslatedNotification {
+        let mut translated = TranslatedNotification::default();
         let result = match notification {
             AnyServerNotification::TurnStarted(started) => started.decode().map(|started| {
                 translated
@@ -370,9 +417,11 @@ impl Translator {
             }),
             AnyServerNotification::ItemStarted => {
                 translated.events.extend(translate_item_started(params));
+                busy.compacting |= is_compaction(params);
                 Ok(())
             }
             AnyServerNotification::ItemCompleted(completed) => {
+                busy.compacting &= !is_compaction(params);
                 self.translate_item_completed(completed, &mut translated);
                 Ok(())
             }
@@ -382,15 +431,9 @@ impl Translator {
                     delta: delta.delta,
                 });
             }),
-            AnyServerNotification::Error(error) => error.decode().map(|error| {
-                let message = with_details(error.error.message, error.error.additional_details);
-                translated.events.push(CaptureEvent::from(ExecEvent::Error(
-                    exec::ThreadErrorEvent {
-                        message: Some(message.clone()),
-                    },
-                )));
-                self.last_error = Some(message);
-            }),
+            AnyServerNotification::Error(error) => error
+                .decode()
+                .map(|error| busy.retry = self.translate_error(error, &mut translated)),
             AnyServerNotification::Warning(warning) => warning
                 .decode()
                 .map(|warning| translated.events.push(self.warning_event(&warning.message))),
@@ -423,6 +466,7 @@ impl Translator {
                 .decode()
                 .map(|update| self.usage = Some(update.token_usage.total)),
             AnyServerNotification::TurnCompleted(completed) => {
+                *busy = Activity::default();
                 return self.translate_turn_completed(completed, cancelling);
             }
             // Everything else is either a delta of what `item/completed` delivers whole, or
@@ -438,6 +482,28 @@ impl Translator {
             ));
         }
         translated
+    }
+
+    /// Translate an `error`, and return the retry the server makes after it when it says it makes
+    /// one.
+    fn translate_error(
+        &mut self,
+        error: wire::ErrorNotification,
+        translated: &mut TranslatedNotification,
+    ) -> Option<Retry> {
+        let message = with_details(error.error.message, error.error.additional_details);
+        translated.events.push(CaptureEvent::from(ExecEvent::Error(
+            exec::ThreadErrorEvent {
+                message: Some(message.clone()),
+            },
+        )));
+        self.last_error = Some(message.clone());
+        error.will_retry.then_some(Retry {
+            attempt: None,
+            max_attempts: None,
+            next_at: None,
+            reason: message,
+        })
     }
 
     /// Translate `item/completed`, keeping a reply even when the item does not decode.
@@ -1117,8 +1183,8 @@ mod tests {
             );
             assert_that!(out.turn_end, none());
             assert_that!(
-                serialize_capture_events(&out.events),
-                elements_are![eq(&json!({"type": "error", "message": message}))]
+                serialize_capture_events(&out.events).last(),
+                some(eq(&json!({"type": "error", "message": message})))
             );
         }
 
@@ -1133,6 +1199,92 @@ mod tests {
             elements_are![eq(&json!({"type": "turn.failed",
                 "error": {"message": "model not supported"}}))]
         );
+    }
+
+    /// A retry stands until codex says anything else for the turn, and a compaction until its item
+    /// ends.
+    #[gtest]
+    fn a_retry_is_over_with_the_next_thing_codex_says() {
+        let mut translator = Translator::default();
+        let mut busy_after = |method: &str, params: Value| {
+            let mut events = translated_events(&mut translator, method, &params);
+            events.retain(|event| event["type"] == "agentmux.activity");
+            events
+        };
+        let error = |will_retry: bool, message: &str| {
+            json!({"threadId": "th", "turnId": "tu", "willRetry": will_retry,
+                   "error": {"message": message}})
+        };
+        let retrying = |reason: &str, compacting: bool| {
+            json!({"type": "agentmux.activity", "retry": {"reason": reason},
+                   "compacting": compacting})
+        };
+        let not_retrying =
+            |compacting: bool| json!({"type": "agentmux.activity", "compacting": compacting});
+        let about_the_turn = json!({"threadId": "th", "turnId": "tu"});
+        let compaction = json!({"id": "c", "type": "contextCompaction"});
+        let began = json!({"threadId": "th", "turnId": "tu", "startedAtMs": 1, "item": compaction});
+
+        // Each failed attempt is said once, with what codex said of it.
+        expect_that!(
+            busy_after("error", error(true, "Reconnecting... 1/5")),
+            elements_are![eq(&retrying("Reconnecting... 1/5", false))]
+        );
+        expect_that!(
+            busy_after("error", error(true, "Reconnecting... 1/5")),
+            is_empty()
+        );
+        expect_that!(
+            busy_after("error", error(true, "Reconnecting... 2/5")),
+            elements_are![eq(&retrying("Reconnecting... 2/5", false))]
+        );
+
+        // A poll of a running command is all codex says of an answer that only polls.
+        expect_that!(
+            busy_after(
+                "item/commandExecution/terminalInteraction",
+                about_the_turn.clone()
+            ),
+            elements_are![eq(&not_retrying(false))]
+        );
+
+        // A notification a newer codex added ends the retry like any other.
+        busy_after("error", error(true, "Reconnecting... 1/5"));
+        expect_that!(
+            busy_after("item/unheardOf", about_the_turn.clone()),
+            elements_are![eq(&not_retrying(false))]
+        );
+
+        // A compaction outlasts the retry of its own request, and ends with its item.
+        expect_that!(
+            busy_after("item/started", began.clone()),
+            elements_are![eq(&not_retrying(true))]
+        );
+        expect_that!(
+            busy_after("error", error(true, "Reconnecting... 1/5")),
+            elements_are![eq(&retrying("Reconnecting... 1/5", true))]
+        );
+        expect_that!(
+            busy_after("turn/plan/updated", about_the_turn),
+            elements_are![eq(&not_retrying(true))]
+        );
+        expect_that!(
+            busy_after("item/completed", item_completed_params(&compaction)),
+            elements_are![eq(&not_retrying(false))]
+        );
+
+        // A compaction is over with the turn that ended in the middle of it.
+        busy_after("item/started", began);
+        expect_that!(
+            busy_after(
+                "turn/completed",
+                turn_notification_params("tu", "interrupted")
+            ),
+            elements_are![eq(&not_retrying(false))]
+        );
+
+        // An error codex does not retry after is no retry.
+        expect_that!(busy_after("error", error(false, "refused")), is_empty());
     }
 
     /// An interrupt the caller asked for writes nothing terminal; one nobody asked for is a
