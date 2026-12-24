@@ -1107,7 +1107,7 @@ fn every_file(dir: &Path) -> Result<Vec<String>> {
     Ok(texts)
 }
 
-/// Two providers, `kimi`, remote and keyed, and `airtype-local`, keyless on loopback, and a
+/// Two providers, `kimi`, remote and keyed, and `local-llm`, keyless on loopback, and a
 /// `[launch]` layer that forwards another vendor's key and lets a request set `kimi`'s.
 const PROVIDERS: &str = indoc::indoc! {r#"
     [launch]
@@ -1120,7 +1120,7 @@ const PROVIDERS: &str = indoc::indoc! {r#"
     billing = "api"
     models.kimi-k3 = { context = 262144 }
 
-    [opencode.providers.airtype-local]
+    [opencode.providers.local-llm]
     base_url = "http://127.0.0.1:28282/v1"
     models.qwen = { context = 65536 }
 "#};
@@ -1194,7 +1194,7 @@ fn a_keyed_provider_refuses_subscription_pricing() -> Result<()> {
 fn a_follow_up_keeps_its_provider_and_refuses_a_moved_one() -> Result<()> {
     let (store, launcher, dir) = store_configured(PROVIDERS, &[])?;
     let config = dir.path().join("agentmux.toml");
-    let id = start_opencode(&store, dir.path(), "airtype-local/qwen", None, &[])?.or_fail()?;
+    let id = start_opencode(&store, dir.path(), "local-llm/qwen", None, &[])?.or_fail()?;
 
     // A new context size for the same endpoint changes nothing for this consultation.
     let resized = PROVIDERS.replace("context = 65536", "context = 8192");
@@ -1213,7 +1213,7 @@ fn a_follow_up_keeps_its_provider_and_refuses_a_moved_one() -> Result<()> {
     for moved in [
         PROVIDERS.replace("28282", "28283"),
         PROVIDERS.replace(
-            "[opencode.providers.airtype-local]",
+            "[opencode.providers.local-llm]",
             "[opencode.providers.other]",
         ),
     ] {
@@ -1271,7 +1271,7 @@ fn a_request_cannot_set_the_providers_key() -> Result<()> {
 fn a_model_its_provider_does_not_declare_is_refused() -> Result<()> {
     let (store, launcher, dir) = store_configured(PROVIDERS, &[])?;
 
-    let refused = start_opencode(&store, dir.path(), "airtype-local/other", None, &[])?;
+    let refused = start_opencode(&store, dir.path(), "local-llm/other", None, &[])?;
 
     expect_that!(
         refused.map_err(|error| error.to_string()),

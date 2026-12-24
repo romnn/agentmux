@@ -8,7 +8,7 @@ An opencode consultation runs in a home of its own
 ([0038](0038-opencode-driven-over-serve-in-a-home-of-its-own.md)): no user configuration loads,
 and every inherited `OPENCODE_*` name is removed.
 By itself it finds only a local Ollama, LM Studio or vLLM, so a model rewrite can already name
-`airtype-local/<id>` or a remote API such as Kimi, but opencode cannot reach either.
+`local-llm/<id>` or a remote API such as Kimi, but opencode cannot reach either.
 
 opencode 2.4.1 reads configuration from `OPENCODE_CONFIG_CONTENT` even with project configuration
 off, and system-managed configuration loads after it.

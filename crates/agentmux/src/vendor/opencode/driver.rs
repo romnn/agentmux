@@ -1515,7 +1515,7 @@ mod tests {
     #[gtest]
     fn a_keyless_provider_names_its_endpoint_and_limits() {
         let provider = NamedProvider {
-            id: "airtype-local".to_owned(),
+            id: "local-llm".to_owned(),
             provider: OpencodeProvider {
                 base_url: "http://127.0.0.1:28282/v1".to_owned(),
                 api_key_env: None,
@@ -1535,7 +1535,7 @@ mod tests {
         expect_that!(
             config_content(&provider),
             eq(
-                r#"{"providers":{"airtype-local":{"models":{"qwen-3.8-64K":{"limit":{"context":65536}}},"package":"@opencode/ai/providers/openai-compatible","settings":{"baseURL":"http://127.0.0.1:28282/v1"}}}}"#
+                r#"{"providers":{"local-llm":{"models":{"qwen-3.8-64K":{"limit":{"context":65536}}},"package":"@opencode/ai/providers/openai-compatible","settings":{"baseURL":"http://127.0.0.1:28282/v1"}}}}"#
             )
         );
     }
