@@ -62,7 +62,8 @@ pub const SUBCOMMAND: &str = "opencode-serve";
 /// The prefix of every message id the driver issues, the question's and each steer's.
 pub const MESSAGE_PREFIX: &str = "msg_agentmux_";
 
-/// The longest one request to opencode may take, so the driver sees a cancellation within it.
+/// The longest one request may take once the question is sent, so the driver soon sees the next
+/// event, steer or cancellation.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The most of an answer that is read, in bytes.
@@ -586,17 +587,22 @@ impl TurnDriver<'_> {
 
     /// Send opencode `method` on `path`, with `body` as JSON when there is one.
     ///
-    /// Nothing is sent once the caller has cancelled before the question went, and no request
-    /// outlasts the deadline of the step under way.
+    /// Until the question is sent, a request may take all the time the setup has left, because
+    /// opencode loads its plugins and opens its database while it answers the first ones, and a
+    /// cancellation ends the wait for it at once.
+    /// Nothing is sent once the caller has cancelled before the question went.
     fn request(&mut self, method: &str, path: &str, body: Option<&Value>) -> Result<Reply, Stop> {
-        if self.notice_cancellation() && !self.prompted {
+        if !self.prompted && self.notice_cancellation() {
             return Err(Stop::Cancelled);
         }
-        let timeout = self.deadline.map_or(REQUEST_TIMEOUT, |deadline| {
-            deadline
-                .saturating_duration_since(Instant::now())
-                .min(REQUEST_TIMEOUT)
-        });
+        let time_left = self
+            .deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        let timeout = if self.prompted {
+            Some(time_left.map_or(REQUEST_TIMEOUT, |left| left.min(REQUEST_TIMEOUT)))
+        } else {
+            time_left
+        };
         let failed =
             |err: &dyn std::fmt::Display| format!("opencode's `{method} {path}` failed: {err}");
         let mut builder = ureq::http::Request::builder()
@@ -612,16 +618,34 @@ impl TurnDriver<'_> {
         let request = self
             .agent
             .configure_request(request)
-            .timeout_global(Some(timeout))
+            .timeout_global(timeout)
             .build();
-        let mut response = self.agent.run(request).map_err(|err| failed(&err))?;
-        let text = response
-            .body_mut()
-            .with_config()
-            .limit(RESPONSE_LIMIT)
-            .read_to_string()
-            .map_err(|err| failed(&err))?;
-        let status = response.status().as_u16();
+        let agent = self.agent.clone();
+        let (answer, answered) = channel();
+        std::thread::spawn(move || {
+            let read = agent.run(request).and_then(|mut response| {
+                let text = response
+                    .body_mut()
+                    .with_config()
+                    .limit(RESPONSE_LIMIT)
+                    .read_to_string()?;
+                Ok((response.status().as_u16(), text))
+            });
+            // Nobody waits for it any more once the caller has cancelled.
+            let _ = answer.send(read);
+        });
+        let (status, text) = loop {
+            match answered.recv_timeout(POLL_INTERVAL) {
+                Ok(read) => break read.map_err(|err| failed(&err))?,
+                Err(RecvTimeoutError::Timeout) if !self.prompted && self.notice_cancellation() => {
+                    return Err(Stop::Cancelled);
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(Stop::Failed(failed(&"no answer was read")));
+                }
+            }
+        };
         let parsed = serde_json::from_str::<Value>(&text);
         let Some(key) = self.key else {
             return Ok(Reply {
@@ -919,15 +943,18 @@ impl TurnDriver<'_> {
             prompt.insert("files".to_owned(), json!(files));
         }
         let prompt = Value::Object(prompt);
+        if self.notice_cancellation() {
+            return Err(Stop::Cancelled);
+        }
         // A question the setup left no time for is not sent, so there is nothing to wait for.
-        if self.deadline_passed() && !self.notice_cancellation() {
+        if self.deadline_passed() {
             return Err(Stop::Failed(format!(
                 "opencode did not finish the setup within {:?}",
                 self.timeouts.setup_response
             )));
         }
-        let sent = self.request("POST", &path, Some(&prompt));
         self.prompted = true;
+        let sent = self.request("POST", &path, Some(&prompt));
         self.deadline = Some(Instant::now() + self.timeouts.setup_response);
         match sent {
             Ok(Reply { status: 200, .. }) => Ok(()),
