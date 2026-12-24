@@ -25,6 +25,7 @@ use super::DriverPlan;
 use super::protocol;
 use super::protocol::{ThreadId, TurnId, TurnTarget};
 use super::translate::{self, Translator, TurnEndStatus};
+use crate::delegate::FromSession;
 use crate::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply};
 use crate::driver::{
     DescendantMonitor, DriverOutcome, DriverTimeouts, LAUNCH_RECORD_WAIT, POLL_INTERVAL, Server,
@@ -622,22 +623,33 @@ impl TurnDriver<'_> {
         let model = settings.model.as_str().to_owned();
         let sandbox = settings.sandbox;
         let turn_policy = protocol::turn_sandbox_policy(sandbox, settings.network_access);
-        let (method, thread_id_response) = if let Some(session) = &self.plan.resume_thread_id {
-            let params = protocol::thread_resume_params(session, &model, &cwd, sandbox);
-            let thread_resume_response = self.call::<methods::ThreadResume>(&params)?;
-            (
-                methods::ThreadResume::METHOD,
-                thread_resume_response.map(|response| response.thread.id),
-            )
-        } else {
-            let params = protocol::thread_start_params(&model, &cwd, sandbox);
-            let thread_start_response = self.call::<methods::ThreadStart>(&params)?;
-            (
-                methods::ThreadStart::METHOD,
-                thread_start_response.map(|response| response.thread.id),
-            )
+        let (method, thread_id_response) = match &self.plan.from_session {
+            Some(FromSession::Resume(session)) => {
+                let params = protocol::thread_resume_params(session, &model, &cwd, sandbox);
+                let response = self.call::<methods::ThreadResume>(&params)?;
+                (
+                    methods::ThreadResume::METHOD,
+                    response.map(|response| response.thread.id),
+                )
+            }
+            Some(FromSession::Fork(session)) => {
+                let params = protocol::thread_fork_params(session, &model, &cwd, sandbox);
+                let response = self.call::<methods::ThreadFork>(&params)?;
+                (
+                    methods::ThreadFork::METHOD,
+                    response.map(|response| response.thread.id),
+                )
+            }
+            None => {
+                let params = protocol::thread_start_params(&model, &cwd, sandbox);
+                let response = self.call::<methods::ThreadStart>(&params)?;
+                (
+                    methods::ThreadStart::METHOD,
+                    response.map(|response| response.thread.id),
+                )
+            }
         };
-        // Both answers carry the thread in the same place.
+        // Each answer carries the thread in the same place.
         let thread_id = thread_id_response
             .salvage("/thread/id")
             .map(ThreadId::new)

@@ -41,6 +41,8 @@
 //!   upgraded across 2.1.277 mid-consultation reports, would count those turns again, so it is
 //!   not counted; it only becomes the baseline.
 //!   The same holds after a figure of unknown scope, which may be part of it.
+//! - A fork's session goes on from the running total of the one it forked, so that total is the
+//!   first baseline, and what it covers was never the fork's.
 //! - A running turn has no report yet. What it has reported so far, where its vendor reports
 //!   usage step by step as agy does, counts for that turn alone and is marked incomplete; it
 //!   leaves the baselines alone, so the turn's report, once it comes, is read as before.
@@ -50,7 +52,7 @@
 
 use std::collections::BTreeSet;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::delegate::Vendor;
 use crate::transcript::{SpendReport, Turn, Usage};
@@ -60,7 +62,7 @@ use crate::vendor::{agy, claude, codex, opencode, pi};
 ///
 /// Every field is optional, because a count no report carried is unknown, which is not zero.
 /// Serialised under the names [`Usage`] uses, so a reader of either finds the same keys.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[expect(
     clippy::struct_field_names,
     reason = "the `_tokens` suffix is load-bearing and matches `Usage`'s serialised names, which \
@@ -302,6 +304,16 @@ impl<T: Measure> Ledger<T> {
         }
     }
 
+    /// The ledger of a fork, whose session's running total goes on from `total`, or from one that
+    /// is not known.
+    fn forked_at(total: Option<T>) -> Self {
+        Self {
+            baseline: total,
+            unaccounted: total.is_none(),
+            ..Self::new()
+        }
+    }
+
     /// Count from `turn` on as a new session, which owes nothing to the one before.
     fn new_session(&mut self, turn: u32) {
         self.baseline = None;
@@ -412,6 +424,9 @@ pub struct Accounting {
     /// Whether the price total is less than was spent, because a report could not be counted
     /// whole or a turn's price could not be attributed.
     pub price_incomplete: bool,
+    /// Where the running totals of the consultation's session stand after its turns.
+    #[serde(skip)]
+    pub session_totals: SessionTotals,
 }
 
 /// What a consultation spent across all its turns, and whether that is all it spent.
@@ -434,12 +449,31 @@ pub struct Totals {
     pub unreported_turn_count: u32,
 }
 
+/// A session's running totals after a turn, which a fork's own reports go on from.
+///
+/// A total that is not known, or that its vendor does not keep, is `None`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionTotals {
+    /// In tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<Tokens>,
+    /// In US dollars at list price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<f64>,
+}
+
 impl Accounting {
     /// Derive what `turns`, all of one consultation with `vendor`, spent.
+    ///
+    /// `forked_at` is where the session of a consultation that forked another's stood then: what
+    /// it had spent by then is the other's.
     #[must_use]
-    pub fn of(vendor: Vendor, turns: &[Turn]) -> Self {
-        let mut tokens = Ledger::<Tokens>::new();
-        let mut prices = Ledger::<f64>::new();
+    pub fn of(vendor: Vendor, turns: &[Turn], forked_at: Option<&SessionTotals>) -> Self {
+        let mut tokens = forked_at.map_or_else(Ledger::<Tokens>::new, |totals| {
+            Ledger::forked_at(totals.tokens)
+        });
+        let mut prices =
+            forked_at.map_or_else(Ledger::<f64>::new, |totals| Ledger::forked_at(totals.price));
         let mut unpriced_turns = Vec::new();
         let mut tokens_incomplete = false;
         // Turns with a report that could not be attributed, which are reported all the same.
@@ -526,6 +560,10 @@ impl Accounting {
             unreported_turns,
             tokens_incomplete,
             price_incomplete,
+            session_totals: SessionTotals {
+                tokens: tokens.baseline,
+                price: prices.baseline,
+            },
         }
     }
 
@@ -654,7 +692,7 @@ mod tests {
                 ..Usage::default()
             });
 
-            let accounting = Accounting::of(vendor, &[turn]);
+            let accounting = Accounting::of(vendor, &[turn], None);
 
             expect_that!(
                 accounting.tokens.first().and_then(input),
@@ -675,6 +713,7 @@ mod tests {
         let accounting = Accounting::of(
             Vendor::Codex,
             &turns([Some(codex(100, 10)), Some(codex(160, 15))]),
+            None,
         );
 
         assert_that!(
@@ -715,6 +754,7 @@ mod tests {
         let accounting = Accounting::of(
             Vendor::Codex,
             &turns([Some(codex(100, 10)), None, Some(codex(250, 30))]),
+            None,
         );
 
         assert_that!(
@@ -738,6 +778,7 @@ mod tests {
                 Some(codex(0, 0)),
                 Some(codex(200, 20)),
             ]),
+            None,
         );
 
         assert_that!(
@@ -760,7 +801,7 @@ mod tests {
         if let Some(turn) = broken.get_mut(1) {
             turn.broke_continuity = true;
         }
-        let accounting = Accounting::of(Vendor::Codex, &broken);
+        let accounting = Accounting::of(Vendor::Codex, &broken, None);
         assert_that!(
             accounting.tokens.iter().map(input).collect::<Vec<_>>(),
             elements_are![some(eq(&100)), some(eq(&150))]
@@ -772,7 +813,7 @@ mod tests {
         if let Some(turn) = silent_break.get_mut(1) {
             turn.broke_continuity = true;
         }
-        let accounting = Accounting::of(Vendor::Codex, &silent_break);
+        let accounting = Accounting::of(Vendor::Codex, &silent_break, None);
         assert_that!(
             accounting
                 .tokens
@@ -832,6 +873,7 @@ mod tests {
                 Some(partial(150, None, 15)),
                 Some(partial(200, Some(180), 20)),
             ]),
+            None,
         );
 
         assert_that!(
@@ -878,6 +920,7 @@ mod tests {
                 Some(partial(150, None, 15)),
                 Some(partial(200, Some(20), 20)),
             ]),
+            None,
         );
 
         assert_that!(
@@ -924,6 +967,7 @@ mod tests {
                 Some(partial(150, Some(80), 15)),
                 Some(partial(200, Some(120), 20)),
             ]),
+            None,
         );
 
         assert_that!(
@@ -969,6 +1013,7 @@ mod tests {
                 Some(partial(10, None, 1)),
                 Some(partial(200, Some(180), 20)),
             ]),
+            None,
         );
 
         assert_that!(
@@ -1010,6 +1055,7 @@ mod tests {
         let accounting = Accounting::of(
             Vendor::Codex,
             &turns([Some(codex(100, 10)), Some(codex(30, 3))]),
+            None,
         );
 
         assert_that!(
@@ -1036,7 +1082,7 @@ mod tests {
             crate::stream::fold(Vendor::Agy, 0, "q", crate::testing::fixtures::AGY_TOOL_USE).turn,
             crate::stream::fold(Vendor::Agy, 1, "q", crate::testing::fixtures::AGY_RESUME).turn,
         ];
-        let accounting = Accounting::of(Vendor::Agy, &turns);
+        let accounting = Accounting::of(Vendor::Agy, &turns, None);
 
         // 13646 + 9425 for the first turn; 15912 + 18986 for both, less the first.
         assert_that!(
@@ -1060,7 +1106,7 @@ mod tests {
             crate::stream::fold(Vendor::Agy, 0, "q", crate::testing::fixtures::AGY_TOOL_USE).turn,
             crate::stream::fold(Vendor::Agy, 1, "q", &running).turn,
         ];
-        let accounting = Accounting::of(Vendor::Agy, &turns);
+        let accounting = Accounting::of(Vendor::Agy, &turns, None);
 
         // 2266 + 9561 for the running turn's one step.
         assert_that!(
@@ -1081,6 +1127,7 @@ mod tests {
                 Some(claude(100, 0.10, Some(SESSION_PRICE))),
                 Some(claude(50, 0.25, Some(SESSION_PRICE))),
             ]),
+            None,
         );
 
         assert_that!(
@@ -1110,6 +1157,7 @@ mod tests {
                 Some(claude(100, 0.10, Some(PER_TURN_PRICE))),
                 Some(claude(50, 0.25, Some(PER_TURN_PRICE))),
             ]),
+            None,
         );
 
         assert_that!(accounting.total_cost_usd(), some(approx_eq(0.35)));
@@ -1126,6 +1174,7 @@ mod tests {
                 Some(claude(100, 0.10, None)),
                 Some(claude(50, 0.25, Some("an unparsable version"))),
             ]),
+            None,
         );
 
         assert_that!(accounting.prices, is_empty());
@@ -1149,6 +1198,7 @@ mod tests {
                 Some(claude(100, 0.30, Some(SESSION_PRICE))),
                 Some(claude(100, 0.45, Some(SESSION_PRICE))),
             ]),
+            None,
         );
 
         assert_that!(
@@ -1178,6 +1228,7 @@ mod tests {
                 Some(unpriced),
                 Some(claude(70, 0.40, Some(SESSION_PRICE))),
             ]),
+            None,
         );
 
         assert_that!(
@@ -1214,7 +1265,7 @@ mod tests {
             cost_usd: Some(0.01),
             cli_version: Some(PER_TURN_PRICE.to_owned()),
         };
-        let accounting = Accounting::of(Vendor::Claude, &turns([Some(report)]));
+        let accounting = Accounting::of(Vendor::Claude, &turns([Some(report)]), None);
 
         assert_that!(
             accounting.total(),
@@ -1237,7 +1288,7 @@ mod tests {
         if let Some(running) = codex_turns.get_mut(2) {
             running.outcome = Outcome::Running;
         }
-        let codex_run = Accounting::of(Vendor::Codex, &codex_turns);
+        let codex_run = Accounting::of(Vendor::Codex, &codex_turns, None);
         assert_that!(codex_run.unreported_turns, elements_are![eq(&2)]);
 
         let crashed = SpendReport {
@@ -1251,6 +1302,7 @@ mod tests {
         let claude_run = Accounting::of(
             Vendor::Claude,
             &turns([Some(crashed), Some(claude(10, 0.01, Some(PER_TURN_PRICE)))]),
+            None,
         );
         assert_that!(claude_run.unreported_turns, elements_are![eq(&1)]);
         // The listed totals say a turn is missing from them rather than read as complete.
@@ -1261,7 +1313,7 @@ mod tests {
         assert_that!(totals.price_incomplete, eq(false));
         assert_that!(claude_run.total().input_tokens, some(eq(10)));
 
-        let empty = Accounting::of(Vendor::Codex, &[]);
+        let empty = Accounting::of(Vendor::Codex, &[], None);
         assert_that!(empty.total().is_unknown(), eq(true));
         assert_that!(empty.unreported_turns, is_empty());
     }

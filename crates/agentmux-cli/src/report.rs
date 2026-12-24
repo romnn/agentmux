@@ -15,9 +15,9 @@ use agentmux::left_running::LeftRunning;
 use agentmux::quota::AccountQuota;
 use agentmux::report::{self, Warning};
 use agentmux::run::{
-    Asked, AutoResume, HookReopening, QueuedFollowUp, RunError, RunId, RunLabel, RunStatus,
-    RunStore, RunSummary, SettledOrAsked, SettledTurn, TranscriptPage, TurnQuestion, TurnRef,
-    WaitFor, Waited,
+    Asked, AutoResume, ForkedFrom, HookReopening, QueuedFollowUp, RunError, RunId, RunLabel,
+    RunStatus, RunStore, RunSummary, SettledOrAsked, SettledTurn, TranscriptPage, TurnQuestion,
+    TurnRef, WaitFor, Waited,
 };
 use agentmux::transcript::{Outcome, TurnState};
 use color_eyre::eyre::Result;
@@ -59,6 +59,9 @@ pub fn status(status: &RunStatus, json: bool) -> Result<()> {
     }
     if let Some(continues) = &status.continues {
         println!("  continues   {continues}, whose session could not go on");
+    }
+    if let Some(ForkedFrom { run_id, turn, .. }) = &status.forked_from {
+        println!("  forked      from {run_id} after turn {turn}");
     }
     println!("  state       {}", report::outcome_line(&status.outcome));
     // Above the facts, as every front end puts them: each changes how what follows is read.

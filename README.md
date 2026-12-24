@@ -130,6 +130,7 @@ takes; see [Waiting for a consultation](#waiting-for-a-consultation).
 | `queue_follow_up` | Queue a separate turn after successful settlement                                          |
 | `withdraw_follow_up` | Remove a pending question before it starts                                                |
 | `resume_follow_up_queue` | Resume dispatch after a hold                                                          |
+| `fork`           | Ask a finished consultation something in a copy of its session, leaving it as it is        |
 | `continue_fresh` | Continue in a new session that reads the old transcript, when the old session cannot go on |
 | `steer`          | Steer a running consultation, with an optional turn number for strict delivery            |
 | `wait`           | Block until a turn has settled, with no time limit, or on request when the delegate asks   |
@@ -163,6 +164,9 @@ agentmux steer <run-id> --turn 1 'Leave the tests alone; the bug is in src/run.r
 # A `--label` labels this turn and the ones after it; without one the turn keeps the current one.
 agentmux follow-up <run-id> 'Which of those would you fix first, and why?'
 agentmux follow-up <run-id> --label 'RE-REVIEW after rework' 'The fix is in; review it again.'
+
+# The same question from the same point, in a consultation of its own.
+agentmux fork <run-id> 'What would you change if we dropped the cache?'
 
 # A session a content filter refuses whatever is asked, handed over to a new one.
 agentmux continue-fresh <run-id> 'Finish the alias-expansion limit.'
@@ -515,6 +519,23 @@ consultation's newest turn ran with; unlike a follow-up, it may change an agy de
 at the other. A Claude delegate is given `--add-dir` for its copy of the old transcript, so it
 can read the transcript; an agy delegate reads the whole disk anyway. Why it works this way is in
 [ADR 0029](adr/0029-continue-in-a-fresh-session.md).
+
+### Forking a consultation
+
+`fork` (`agentmux fork <run-id> '…'`) asks a finished consultation something in a new one. Its
+delegate begins with everything the old one has seen and said, in a session of its own, and the old
+consultation stays as it is. Use it to put several questions to one long review, or to try a line of
+questions you may want to drop.
+
+The fork runs as a follow-up would: the same delegate, account, permissions, working directory and
+label, with the changes you give it. It has its own transcript, which starts with its own first
+question, and counts only what it spends itself. The transcript of what it forked is kept beside it
+as `forked-from.md`, and its `status` names the consultation and the turn as `forked_from`. Two
+delegates that may write share one working tree, so give the second something to read.
+
+`agy` with `workspace_write` cannot be forked, since only agy's ACP can. Hand such a consultation
+over with `start --continues` instead. Why it works this way is in
+[ADR 0069](adr/0069-a-fork-is-a-consultation-in-a-copy-of-the-session.md).
 
 ### Handing a consultation to another delegate
 

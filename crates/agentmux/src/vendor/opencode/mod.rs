@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 
 use crate::accounting::{ReadSpend, Scope, Tokens};
 use crate::delegate::{
-    Billing, Delegate, DelegateError, DriverPlan, Invocation, Isolation, LaunchRequest,
-    PreparedLaunch, SessionRef, Vendor,
+    Billing, Delegate, DelegateError, DriverPlan, FromSession, Invocation, Isolation,
+    LaunchRequest, PreparedLaunch, SessionRef, Vendor,
 };
 use crate::run::LaunchMode;
 use crate::transcript::Usage;
@@ -94,6 +94,9 @@ fn user_config(
     })
 }
 
+/// Where the consultation's directory holds opencode's sessions: the data directory of its home.
+pub(crate) const SESSION_DIR: &str = "opencode/data";
+
 /// How a run store launches `invocation`, opencode's own command for one turn of `delegate`:
 /// always through the driver, with the home in `opencode/` of the consultation's directory, the
 /// session a first turn names, the provider the consultation is pinned to, and the user's
@@ -110,7 +113,7 @@ pub(crate) fn prepare(
     request: &LaunchRequest<'_>,
 ) -> Result<PreparedLaunch, DelegateError> {
     let driver = request.driver.ok_or(DelegateError::OpencodeUndriven)?;
-    let session = match request.resume {
+    let session = match request.from_session.map(FromSession::session) {
         Some(id) => OpencodeSession {
             id: id.clone(),
             continues: true,

@@ -383,6 +383,60 @@ pub async fn continue_fresh(
     .with_failure_message(|| format!("status: {new}"))
 }
 
+/// Fork a finished consultation, with `delegate` as its delegate arguments, on a launch that runs
+/// as `mode`: the fork's model is shown the first answer, its spend is its own alone, and a
+/// follow-up of each consultation shows the model nothing the other was asked since.
+pub async fn fork(
+    agentmux: &Agentmux,
+    endpoint: &Endpoint<Heard>,
+    checkout: &Path,
+    delegate: &[&str],
+    mode: &str,
+) -> Result<()> {
+    let id = agentmux
+        .start(checkout, &[delegate, &[FIRST]].concat())
+        .await?;
+    settled(agentmux, checkout, &id, 1, FIRST_ANSWER).await?;
+    let source = agentmux.json(checkout, &["status", &id]).await?;
+
+    let fork = agentmux.json(checkout, &["fork", &id, SECOND]).await?;
+    let fork = fork
+        .get("run_id")
+        .and_then(Value::as_str)
+        .or_fail()?
+        .to_owned();
+    verify_that!(fork, not(eq(&id)))?;
+    settled(agentmux, checkout, &fork, 1, SECOND_ANSWER).await?;
+    verify_that!(launched(agentmux, &fork, "0001")?, some(eq(mode)))?;
+    let forked = agentmux.json(checkout, &["status", &fork]).await?;
+    verify_that!(
+        forked.pointer("/forked_from/run_id"),
+        some(eq(&Value::from(id.as_str())))
+    )
+    .with_failure_message(|| format!("status: {forked}"))?;
+    // The scripted model reports the same for every answer.
+    verify_that!(forked.get("usage"), eq(source.get("usage")))
+        .with_failure_message(|| format!("status: {forked}"))?;
+
+    // Only a request in the fork's own session would hold its answer.
+    agentmux.json(checkout, &["follow-up", &id, SECOND]).await?;
+    settled(agentmux, checkout, &id, 2, SECOND_ANSWER).await?;
+    verify_that!(endpoint.requests_with(SECOND_ANSWER), eq(0))?;
+    agentmux
+        .json(checkout, &["follow-up", &fork, SECOND])
+        .await?;
+    settled(agentmux, checkout, &fork, 2, SECOND_ANSWER).await?;
+    verify_that!(endpoint.requests_with(SECOND_ANSWER), gt(0))?;
+    let remembered = matches_pattern!(Heard::Second {
+        remembered: eq(&true),
+        ..
+    });
+    verify_that!(
+        endpoint.seen(),
+        elements_are![eq(&Heard::First), &remembered, &remembered, &remembered]
+    )
+}
+
 /// A PNG, as the vendors' requests carry one.
 const IMAGE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mP4z8CAFTEMLQkAKP8/wc53yE8AAAAASUVORK5CYII=";
 
@@ -597,7 +651,7 @@ async fn queue_while_held(
 }
 
 /// The tools `agentmux mcp` offers, one for each command a consultation goes through.
-const TOOLS: [&str; 16] = [
+const TOOLS: [&str; 17] = [
     "ask",
     "start",
     "status",
@@ -605,6 +659,7 @@ const TOOLS: [&str; 16] = [
     "result",
     "wait",
     "follow_up",
+    "fork",
     "continue_fresh",
     "steer",
     "queue_follow_up",

@@ -489,6 +489,16 @@ async fn a_claude_question_carries_its_images() -> Result<()> {
     lifecycle::attach_an_image(&agentmux, &endpoint, &checkout, &DELEGATE, &[]).await
 }
 
+/// A Claude consultation is forked, and both go on alone; see [`lifecycle::fork`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Claude Code installed; CI's claude job runs it"]
+async fn a_claude_consultation_is_forked() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
+    lifecycle::fork(&agentmux, &endpoint, &checkout, &DELEGATE, MODE).await
+}
+
 /// A Claude consultation continues in a fresh one that reads its transcript; see
 /// [`lifecycle::continue_fresh`].
 #[gtest]

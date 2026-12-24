@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::delegate::{Billing, Invocation, PermissionOptions};
+use crate::delegate::{Billing, FromSession, Invocation, PermissionOptions};
 use crate::launch::{LaunchInput, LaunchSpec, Launched, ProcessLauncher};
 use crate::transcript::Outcome;
 
@@ -348,7 +348,7 @@ impl LockedRun<'_> {
             index: index.saturating_add(1),
             question: &entry.question,
             images: &[],
-            resume: Some(&session),
+            from_session: Some(&FromSession::Resume(session)),
             label: None,
         };
         // The turn records its queue ID before anything can launch. An observer can recover a

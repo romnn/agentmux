@@ -658,7 +658,7 @@ async fn a_driver_whose_launch_record_names_another_process_starts_nothing() -> 
             sandbox: SandboxMode::ReadOnly,
         },
         cwd: harness.project_dir.clone(),
-        resume_thread_id: None,
+        from_session: None,
         billing: Billing::Subscription,
         turn_dir: turn.clone(),
     };
@@ -711,7 +711,7 @@ fn the_driver_hands_the_server_a_key_only_on_api_pricing() -> Result<()> {
                 sandbox: SandboxMode::ReadOnly,
             },
             cwd: harness.project_dir.clone(),
-            resume_thread_id: None,
+            from_session: None,
             billing,
             turn_dir: turn.clone(),
         };
@@ -815,7 +815,7 @@ fn drive_fake(
             sandbox: SandboxMode::ReadOnly,
         },
         cwd: harness.project_dir.clone(),
-        resume_thread_id: None,
+        from_session: None,
         billing: Billing::Subscription,
         turn_dir: dir.to_path_buf(),
     };

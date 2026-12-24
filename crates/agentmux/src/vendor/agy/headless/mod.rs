@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 
 use super::{AgyPermissionRules, agy_settings, agy_user_rules};
 use crate::delegate::{
-    DelegateError, Effort, Invocation, ModelId, PreparedLaunch, SandboxMode, TurnPlan,
+    DelegateError, Effort, FromSession, Invocation, LaunchRequest, ModelId, PreparedLaunch,
+    SandboxMode, TurnPlan, Vendor,
 };
 use crate::run::LaunchMode;
 
@@ -31,8 +32,18 @@ pub(crate) fn native_args(
 
 /// How a run store launches `invocation`, agy's own CLI for one turn: directly, reading its
 /// question as the one stream-json record [`agy_input`] writes.
-pub(crate) fn prepare(invocation: Invocation) -> PreparedLaunch {
-    PreparedLaunch {
+///
+/// # Errors
+///
+/// Returns [`DelegateError::NoFork`] for a turn that forks a session, which agy does over ACP alone.
+pub(crate) fn prepare(
+    invocation: Invocation,
+    request: &LaunchRequest<'_>,
+) -> Result<PreparedLaunch, DelegateError> {
+    if let Some(FromSession::Fork(_)) = request.from_session {
+        return Err(DelegateError::NoFork(Vendor::Agy));
+    }
+    Ok(PreparedLaunch {
         invocation,
         mode: LaunchMode::DirectCli,
         driver_plan: None,
@@ -41,7 +52,7 @@ pub(crate) fn prepare(invocation: Invocation) -> PreparedLaunch {
              `workspace_write` one, the machine file asks for `headless`, or agy is too old for ACP \
              or did not say its version in time",
         ),
-    }
+    })
 }
 
 /// Argument vector for the agy CLI.
@@ -79,7 +90,7 @@ fn agy_args(
     ]
     .map(str::to_owned)
     .into();
-    if let Some(session) = plan.resume {
+    if let Some(session) = plan.from_session.map(FromSession::session) {
         args.push("--conversation".to_owned());
         args.push(session.as_str().to_owned());
     }

@@ -138,6 +138,8 @@ A new decision gets a record with the next number.
   consultation that reads the old one.
 - [0066](0066-start-can-continue-a-consultation-with-another-delegate.md): `start` can
   continue a consultation, which hands it to another delegate.
+- [0069](0069-a-fork-is-a-consultation-in-a-copy-of-the-session.md): A fork is a new consultation in
+  a copy of the delegate's session, and holds only its own turns and spend.
 - [0068](0068-a-question-carries-its-images-to-every-launch.md): A question carries its images to
   every way a delegate is launched, or is refused.
 - [0030](0030-refuse-to-launch-from-a-replaced-executable.md): A store refuses to launch once the

@@ -13,8 +13,9 @@ use strum::VariantArray;
 
 use crate::accounting::{ReadSpend, Scope, Tokens};
 use crate::delegate::{
-    CredentialVars, DelegateError, Effort, Invocation, Isolation, LaunchRequest, ModelId,
-    PreparedLaunch, TurnPlan, parse_token, release_of, reroutes_within, string_newtype_conversions,
+    CredentialVars, DelegateError, Effort, FromSession, Invocation, Isolation, LaunchRequest,
+    ModelId, PreparedLaunch, TurnPlan, parse_token, release_of, reroutes_within,
+    string_newtype_conversions,
 };
 use crate::run::LaunchMode;
 use crate::transcript::Usage;
@@ -409,9 +410,12 @@ pub(crate) fn claude_args(
 ) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     args.push("--print".to_owned());
-    if let Some(session) = plan.resume {
+    if let Some(from) = plan.from_session {
         args.push("--resume".to_owned());
-        args.push(session.as_str().to_owned());
+        args.push(from.session().as_str().to_owned());
+        if let FromSession::Fork(_) = from {
+            args.push("--fork-session".to_owned());
+        }
     }
     args.push("--model".to_owned());
     args.push(model.as_str().to_owned());

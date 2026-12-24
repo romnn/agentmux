@@ -8,8 +8,8 @@ use chrono::Utc;
 use crate::attachment::{self, Image, KeptImage};
 use crate::config::{NamedProvider, RefusedModel, ResolvedModel};
 use crate::delegate::{
-    AccountChoice, Admitted, Billing, Delegate, DelegateError, DriverPlan, Invocation, Isolation,
-    LaunchRequest, ModelId, PermissionOptions, Permissions, PreparedLaunch, SandboxMode,
+    AccountChoice, Admitted, Billing, Delegate, DelegateError, DriverPlan, FromSession, Invocation,
+    Isolation, LaunchRequest, ModelId, PermissionOptions, Permissions, PreparedLaunch, SandboxMode,
     SessionRef, TurnPlan, Vendor,
 };
 use crate::launch::{LaunchInput, LaunchSpec, Liveness};
@@ -109,8 +109,8 @@ pub(super) struct NextTurn<'a> {
     pub(super) question: &'a str,
     /// The images that go with the question.
     pub(super) images: &'a [Image],
-    /// The delegate's own session to continue, for a follow-up.
-    pub(super) resume: Option<&'a SessionRef>,
+    /// The delegate's own session to take up, for a follow-up or a fork.
+    pub(super) from_session: Option<&'a FromSession>,
     /// The label the caller gave the turn, when it gave one.
     pub(super) label: Option<&'a RunLabel>,
 }
@@ -359,7 +359,7 @@ impl RunStore {
             .into());
         }
         let images = attachment::read(&request.attachments)?;
-        let (run_id, dir) = self.create_run_dir()?;
+        let (run_id, _) = self.create_run_dir()?;
         let meta = Meta {
             env: request.env.clone(),
             run_id: run_id.clone(),
@@ -376,29 +376,50 @@ impl RunStore {
             continues: admission
                 .continuation()
                 .map(|continuation| continuation.from.clone()),
+            forked_from: None,
         };
         let question = attachment::named(&request.question, &images);
-        let question = match admission.continuation() {
-            None => Ok(question),
-            Some(continuation) => continuation.brief_in(&self.continuation_dir(&run_id), &question),
-        };
-        let started = question.and_then(|question| {
+        self.launch_first(&meta, &config, request.label.as_ref(), &images, |_| {
+            let question = match admission.continuation() {
+                None => question,
+                Some(continuation) => {
+                    continuation.brief_in(&self.continuation_dir(&run_id), &question)?
+                }
+            };
+            Ok((question, None))
+        })?;
+        self.status(&run_id)
+    }
+
+    /// Launch the first turn of the new consultation `meta` records, whose directory holds nothing
+    /// yet, or remove that directory again.
+    ///
+    /// `prepare` writes what else the turn needs into the directory, and returns the question and
+    /// the session the turn takes up.
+    pub(super) fn launch_first(
+        &self,
+        meta: &Meta,
+        config: &crate::config::Config,
+        label: Option<&RunLabel>,
+        images: &[Image],
+        prepare: impl FnOnce(&Path) -> Result<(String, Option<FromSession>), RunError>,
+    ) -> Result<(), RunError> {
+        let dir = self.run_dir(&meta.run_id);
+        let started = prepare(&dir).and_then(|(question, from_session)| {
             let question = with_turn_end_notice(&question);
-            write_json(&dir.join("meta.json"), &meta)
-                .and_then(|()| self.lock(&run_id))
-                .and_then(|run| {
-                    let first = NextTurn {
-                        delegate: &meta.delegate,
-                        index: 0,
-                        question: &question,
-                        images: &images,
-                        resume: None,
-                        label: request.label.as_ref(),
-                    };
-                    run.launch_turn(&meta, &first, Resolution::Configured(&config))
-                })
+            write_json(&dir.join("meta.json"), meta)?;
+            let first = NextTurn {
+                delegate: &meta.delegate,
+                index: 0,
+                question: &question,
+                images,
+                from_session: from_session.as_ref(),
+                label,
+            };
+            self.lock(&meta.run_id)?
+                .launch_turn(meta, &first, Resolution::Configured(config))
         });
-        if let Err(error) = started {
+        if started.is_err() {
             std::fs::remove_dir_all(&dir)
                 .inspect_err(|err| {
                     tracing::warn!(
@@ -408,9 +429,8 @@ impl RunStore {
                     );
                 })
                 .ok();
-            return Err(error);
         }
-        self.status(&run_id)
+        started
     }
 
     /// Mint an id and claim its directory.
@@ -592,7 +612,7 @@ impl RunStore {
             let run = self.lock(run_id)?;
             let meta = self.meta(run_id)?;
             let state = run.fold_and_publish(&meta)?.state;
-            let session = Self::resumable_session(run_id, &state)?;
+            let session = FromSession::Resume(Self::resumable_session(run_id, &state)?);
             let delegate = self.current_delegate(&meta, state.newest.map(|newest| newest.index))?;
             let (delegate, config) = self.prepare_follow_up(&meta, delegate, overrides)?;
             let index = u32::try_from(state.transcript.turns.len()).unwrap_or(u32::MAX);
@@ -601,7 +621,7 @@ impl RunStore {
                 index,
                 question: &question,
                 images: &images,
-                resume: Some(&session),
+                from_session: Some(&session),
                 label,
             };
             run.launch_turn(&meta, &next, Resolution::Configured(&config))?;
@@ -886,8 +906,8 @@ impl RunStore {
         next: &NextTurn<'_>,
         admitted: &Admitted,
     ) -> Result<Option<PathBuf>, RunError> {
-        let Some(session) = next
-            .resume
+        let Some(from) = next
+            .from_session
             .filter(|_| admitted.delegate.vendor() == Vendor::Agy)
         else {
             return Ok(None);
@@ -899,7 +919,7 @@ impl RunStore {
             admitted.isolation,
             admitted.account_config_dir.as_deref(),
         )?;
-        Self::refuse_unheld_session(meta, directory.as_deref(), session)?;
+        Self::refuse_unheld_session(meta, directory.as_deref(), from.session())?;
         Ok(directory)
     }
 
@@ -1174,7 +1194,7 @@ impl RunStore {
             index,
             question,
             images,
-            resume,
+            from_session,
             label,
         } = *next;
         // Asked of the consultation's vendor, as its supervisor asks when it picks the file.
@@ -1184,7 +1204,7 @@ impl RunStore {
         let plan = TurnPlan {
             question_path: &turn.question(),
             last_message_path: &turn.last_message(),
-            resume,
+            from_session,
             extra_env: &meta.env,
             billing: meta.billing,
             read_dirs: &read_dirs,
@@ -1221,10 +1241,10 @@ impl RunStore {
             agy_dir.or_else(|| child_config_dir(admitted.vendor(), invocation.env(), &meta.cwd));
         // A resume of a session the vendor no longer holds is refused before it is paid for; the
         // caller gives the claimed turn back.
-        if let Some(session) = resume
+        if let Some(from) = from_session
             && admitted.vendor() != Vendor::Agy
         {
-            Self::refuse_unheld_session(meta, config_dir.as_deref(), session)?;
+            Self::refuse_unheld_session(meta, config_dir.as_deref(), from.session())?;
         }
         // Asked of the delegate's own CLI before its vendor can put a driver in its place.
         let cli_version = self.cli_version(admitted.vendor(), &invocation, &meta.cwd);
@@ -1246,7 +1266,7 @@ impl RunStore {
                 run_dir: &self.run_dir(&meta.run_id),
                 cwd: &meta.cwd,
                 read_dirs: &read_dirs,
-                resume,
+                from_session,
                 isolation,
                 cli_version: cli_version.as_deref(),
                 supervisor: self.supervisor.is_some(),
@@ -1271,7 +1291,7 @@ impl RunStore {
             args: invocation.args().to_vec(),
             env_keys: invocation.env().keys().cloned().collect(),
             cwd: meta.cwd.clone(),
-            resumed_from: resume.cloned(),
+            resumed_from: from_session.and_then(FromSession::resumed).cloned(),
             unsaved_session_store,
             launch_mode,
             billing: Some(invocation.billing()),

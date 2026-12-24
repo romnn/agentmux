@@ -96,6 +96,7 @@ mod continue_fresh;
 mod error;
 mod executable;
 mod follow_up_queue;
+mod fork;
 mod id;
 mod label;
 pub(crate) mod layout;
@@ -119,7 +120,6 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 
-use crate::accounting::Accounting;
 use crate::delegate::{AccountChoice, Billing, SessionRef, Vendor};
 use crate::launch::{Launched, Launcher, Liveness};
 use crate::stream::TurnInput;
@@ -144,7 +144,7 @@ pub use follow_up_queue::{
 pub use id::{RunId, RunIdError};
 pub use label::{RunLabel, RunLabelError};
 pub use quota::QuotaReport;
-pub use records::{LaunchMode, Meta, SettledTurn};
+pub use records::{ForkedFrom, LaunchMode, Meta, SettledTurn};
 pub use retention::Retention;
 pub(crate) use spawn::plain;
 pub use spawn::{StartRequest, TURN_END_NOTICE};
@@ -571,7 +571,7 @@ impl RunStore {
         let delegate_stderr = failure_stderr(&outcome, state.newest.as_ref(), &turn);
 
         let newest_index = state.newest.as_ref().map(|newest| newest.index);
-        let spend = Accounting::of(meta.delegate.vendor(), &state.transcript.turns);
+        let spend = meta.spend(&state.transcript.turns);
         let delegate = self.current_delegate(&meta, newest_index)?;
         // The configuration and the vendor's store are read only for a session the cheap
         // conditions admit, and only a refusal past those is worth naming: the rest follow from
@@ -644,6 +644,7 @@ impl RunStore {
             },
             content_flagged_in_a_row: state.transcript.content_flagged_in_a_row(),
             continues: meta.continues.clone(),
+            forked_from: meta.forked_from.clone(),
             continued_by: read_json::<ContinuedBy>(&self.continued_by_path(run_id))?
                 .map(|record| record.run_id),
             outcome,
@@ -718,7 +719,7 @@ impl RunStore {
         let newest_index = newest.map(|turn| turn.index);
         let outcome = newest.map_or(Outcome::Running, |turn| turn.outcome.clone());
         let billing = newest.and_then(|turn| turn.billing);
-        let spend = Accounting::of(meta.delegate.vendor(), &state.transcript.turns);
+        let spend = meta.spend(&state.transcript.turns);
         // As the newest turn ran, as `status` describes it.
         let current = self.current_delegate(&meta, newest_index).ok()?;
         let label = match newest_index {

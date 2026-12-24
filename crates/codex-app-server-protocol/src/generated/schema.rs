@@ -4,10 +4,10 @@
 //
 // - degrade: unsupported-construct at /definitions/v2/ReasoningEffort: `minLength` narrows which values are valid in a way no Rust type expresses; the generated type accepts more than the document allows
 // - degrade: unsupported-construct at /definitions/v2/AdditionalFileSystemPermissions/properties/globScanMaxDepth: `minimum` narrows which values are valid in a way no Rust type expresses; the generated type accepts more than the document allows
-// - warn: unsatisfiable-derive at /definitions/v2/PlanType: the configuration asks every type to derive `Default`; this one cannot, so it was left off (139 occurrences) (and 5 more locations)
-// - degrade: presence-collapse at /definitions/v2/RateLimitSnapshot/properties/credits: the property may be absent and may be null, and the document says those are different; both become `None`. The type is reached from a root the caller receives, so a caller cannot tell an explicit null from an absent member (210 occurrences) (and 5 more locations)
+// - warn: unsatisfiable-derive at /definitions/v2/PlanType: the configuration asks every type to derive `Default`; this one cannot, so it was left off (140 occurrences) (and 5 more locations)
+// - degrade: presence-collapse at /definitions/v2/RateLimitSnapshot/properties/credits: the property may be absent and may be null, and the document says those are different; both become `None`. The type is reached from a root the caller receives, so a caller cannot tell an explicit null from an absent member (212 occurrences) (and 5 more locations)
 // - degrade: presence-collapse at /definitions/v2/AdditionalFileSystemPermissions/properties/entries: the property may be absent and may be null, and the document says those are different; both become `None`. The type is reached from a root the caller sends and one it receives, so a caller cannot send an explicit null, which is how a request says `clear this` rather than `leave it alone` (11 occurrences) (and 5 more locations)
-// - degrade: presence-collapse at /definitions/ClientInfo/properties/title: the property may be absent and may be null, and the document says those are different; both become `None`. The type is reached from a root the caller sends, so a caller cannot send an explicit null, which is how a request says `clear this` rather than `leave it alone` (55 occurrences) (and 5 more locations)
+// - degrade: presence-collapse at /definitions/ClientInfo/properties/title: the property may be absent and may be null, and the document says those are different; both become `None`. The type is reached from a root the caller sends, so a caller cannot send an explicit null, which is how a request says `clear this` rather than `leave it alone` (67 occurrences) (and 5 more locations)
 // - degrade: presence-collapse at /definitions/v2/GetAccountRateLimitsResponse/properties/rateLimitUpsell: the property may be absent, and its type also holds `null`; an explicit `null` is written out but read back as `None`, the same as absent. The type is reached from a root the caller receives, so a caller cannot tell an explicit null from an absent member (7 occurrences) (and 5 more locations)
 // - degrade: presence-collapse at /definitions/McpServerElicitationRequestResponse/properties/_meta: the property may be absent, and its type also holds `null`; an explicit `null` is written out but read back as `None`, the same as absent. The type is reached from a root the caller sends, so a request read through the generated type cannot tell an explicit null from an absent member (3 occurrences) (see also /definitions/McpServerElicitationRequestResponse/properties/content, /definitions/v2/TurnStartParams/properties/outputSchema)
 
@@ -14861,6 +14861,347 @@ pub mod types {
             S: serde::Serializer,
         {
             serializer.serialize_str(self.as_str())
+        }
+    }
+    /// ThreadForkParams
+    ///
+    /// There are two ways to fork a thread: 1. By thread_id: load the thread from disk by thread_id and fork it into a new thread. 2. By path: load the thread from disk by path and fork it into a new thread.
+    ///
+    /// If using a non-empty path, the thread_id param will be ignored. Empty string path values are treated as absent.
+    ///
+    /// Prefer using thread_id whenever possible.
+    #[derive(Clone, Debug, PartialEq, Default)]
+    pub struct ThreadForkParams {
+        pub approval_policy: Option<AskForApproval>,
+        /// Override where approval requests are routed for review on this thread and subsequent turns.
+        pub approvals_reviewer: Option<ApprovalsReviewer>,
+        pub base_instructions: Option<String>,
+        pub config: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+        pub cwd: Option<String>,
+        pub developer_instructions: Option<String>,
+        pub ephemeral: Option<bool>,
+        /// When true, return only thread metadata and live fork state without populating `thread.turns`. This is useful when the client plans to call `thread/turns/list` immediately after forking. Full-history hydration is deprecated for paginated threads; use this with `thread/turns/list` and `thread/items/list` instead.
+        pub exclude_turns: Option<bool>,
+        /// Optional last turn id to fork through, inclusive.
+        ///
+        /// When specified, turns after `last_turn_id` are omitted from the fork. The referenced turn cannot be in progress.
+        pub last_turn_id: Option<String>,
+        /// Configuration overrides for the forked thread, if any.
+        pub model: Option<String>,
+        pub model_provider: Option<String>,
+        pub sandbox: Option<SandboxMode>,
+        pub service_tier: Option<String>,
+        pub thread_id: String,
+        /// Optional client-supplied analytics source classification for this forked thread.
+        pub thread_source: Option<ThreadSource>,
+    }
+    impl<'de> super::support::Assemble<'de> for ThreadForkParams {
+        const NAME: &'static str = "ThreadForkParams";
+        const FIELDS: &'static [&'static str] = &[
+            "approvalPolicy",
+            "approvalsReviewer",
+            "baseInstructions",
+            "config",
+            "cwd",
+            "developerInstructions",
+            "ephemeral",
+            "excludeTurns",
+            "lastTurnId",
+            "model",
+            "modelProvider",
+            "sandbox",
+            "serviceTier",
+            "threadId",
+            "threadSource",
+        ];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                approval_policy: buffer.take("approvalPolicy")?,
+                approvals_reviewer: buffer.take("approvalsReviewer")?,
+                base_instructions: buffer.take("baseInstructions")?,
+                config: buffer.take("config")?,
+                cwd: buffer.take("cwd")?,
+                developer_instructions: buffer.take("developerInstructions")?,
+                ephemeral: buffer.take("ephemeral")?,
+                exclude_turns: buffer.take("excludeTurns")?,
+                last_turn_id: buffer.take("lastTurnId")?,
+                model: buffer.take("model")?,
+                model_provider: buffer.take("modelProvider")?,
+                sandbox: buffer.take("sandbox")?,
+                service_tier: buffer.take("serviceTier")?,
+                thread_id: buffer.take("threadId")?,
+                thread_source: buffer.take("threadSource")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for ThreadForkParams {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for ThreadForkParams {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let mut count = 1usize;
+            if self.approval_policy.is_some() {
+                count += 1;
+            }
+            if self.approvals_reviewer.is_some() {
+                count += 1;
+            }
+            if self.base_instructions.is_some() {
+                count += 1;
+            }
+            if self.config.is_some() {
+                count += 1;
+            }
+            if self.cwd.is_some() {
+                count += 1;
+            }
+            if self.developer_instructions.is_some() {
+                count += 1;
+            }
+            if self.ephemeral.is_some() {
+                count += 1;
+            }
+            if self.exclude_turns.is_some() {
+                count += 1;
+            }
+            if self.last_turn_id.is_some() {
+                count += 1;
+            }
+            if self.model.is_some() {
+                count += 1;
+            }
+            if self.model_provider.is_some() {
+                count += 1;
+            }
+            if self.sandbox.is_some() {
+                count += 1;
+            }
+            if self.service_tier.is_some() {
+                count += 1;
+            }
+            if self.thread_source.is_some() {
+                count += 1;
+            }
+            let mut state = serializer.serialize_struct("ThreadForkParams", count)?;
+            if self.approval_policy.is_some() {
+                state.serialize_field("approvalPolicy", &self.approval_policy)?;
+            } else {
+                state.skip_field("approvalPolicy")?;
+            }
+            if self.approvals_reviewer.is_some() {
+                state.serialize_field("approvalsReviewer", &self.approvals_reviewer)?;
+            } else {
+                state.skip_field("approvalsReviewer")?;
+            }
+            if self.base_instructions.is_some() {
+                state.serialize_field("baseInstructions", &self.base_instructions)?;
+            } else {
+                state.skip_field("baseInstructions")?;
+            }
+            if self.config.is_some() {
+                state.serialize_field("config", &self.config)?;
+            } else {
+                state.skip_field("config")?;
+            }
+            if self.cwd.is_some() {
+                state.serialize_field("cwd", &self.cwd)?;
+            } else {
+                state.skip_field("cwd")?;
+            }
+            if self.developer_instructions.is_some() {
+                state
+                    .serialize_field(
+                        "developerInstructions",
+                        &self.developer_instructions,
+                    )?;
+            } else {
+                state.skip_field("developerInstructions")?;
+            }
+            if self.ephemeral.is_some() {
+                state.serialize_field("ephemeral", &self.ephemeral)?;
+            } else {
+                state.skip_field("ephemeral")?;
+            }
+            if self.exclude_turns.is_some() {
+                state.serialize_field("excludeTurns", &self.exclude_turns)?;
+            } else {
+                state.skip_field("excludeTurns")?;
+            }
+            if self.last_turn_id.is_some() {
+                state.serialize_field("lastTurnId", &self.last_turn_id)?;
+            } else {
+                state.skip_field("lastTurnId")?;
+            }
+            if self.model.is_some() {
+                state.serialize_field("model", &self.model)?;
+            } else {
+                state.skip_field("model")?;
+            }
+            if self.model_provider.is_some() {
+                state.serialize_field("modelProvider", &self.model_provider)?;
+            } else {
+                state.skip_field("modelProvider")?;
+            }
+            if self.sandbox.is_some() {
+                state.serialize_field("sandbox", &self.sandbox)?;
+            } else {
+                state.skip_field("sandbox")?;
+            }
+            if self.service_tier.is_some() {
+                state.serialize_field("serviceTier", &self.service_tier)?;
+            } else {
+                state.skip_field("serviceTier")?;
+            }
+            state.serialize_field("threadId", &self.thread_id)?;
+            if self.thread_source.is_some() {
+                state.serialize_field("threadSource", &self.thread_source)?;
+            } else {
+                state.skip_field("threadSource")?;
+            }
+            state.end()
+        }
+    }
+    /// ThreadForkResponse
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ThreadForkResponse {
+        pub approval_policy: AskForApproval,
+        /// Reviewer currently used for approval requests on this thread.
+        pub approvals_reviewer: ApprovalsReviewer,
+        pub cwd: AbsolutePathBuf,
+        /// Saved list of disabled plugin IDs. Does not yet filter plugin capabilities.
+        ///
+        /// The server assumes `[]` when this member is absent.
+        pub disabled_plugin_ids: Option<Vec<String>>,
+        /// Environment-native paths to instruction source files currently loaded for this thread.
+        ///
+        /// The server assumes `[]` when this member is absent.
+        pub instruction_sources: Option<Vec<LegacyAppPathString>>,
+        pub model: String,
+        pub model_provider: String,
+        pub reasoning_effort: Option<ReasoningEffort>,
+        /// Legacy sandbox policy retained for compatibility. Experimental clients should prefer `activePermissionProfile` for profile provenance.
+        pub sandbox: SandboxPolicy,
+        pub service_tier: Option<String>,
+        pub thread: Thread,
+    }
+    impl<'de> super::support::Assemble<'de> for ThreadForkResponse {
+        const NAME: &'static str = "ThreadForkResponse";
+        const FIELDS: &'static [&'static str] = &[
+            "approvalPolicy",
+            "approvalsReviewer",
+            "cwd",
+            "disabledPluginIds",
+            "instructionSources",
+            "model",
+            "modelProvider",
+            "reasoningEffort",
+            "sandbox",
+            "serviceTier",
+            "thread",
+        ];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                approval_policy: buffer.take("approvalPolicy")?,
+                approvals_reviewer: buffer.take("approvalsReviewer")?,
+                cwd: buffer.take("cwd")?,
+                disabled_plugin_ids: buffer.take("disabledPluginIds")?,
+                instruction_sources: buffer.take("instructionSources")?,
+                model: buffer.take("model")?,
+                model_provider: buffer.take("modelProvider")?,
+                reasoning_effort: buffer.take("reasoningEffort")?,
+                sandbox: buffer.take("sandbox")?,
+                service_tier: buffer.take("serviceTier")?,
+                thread: buffer.take("thread")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for ThreadForkResponse {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for ThreadForkResponse {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let mut count = 7usize;
+            if self.disabled_plugin_ids.is_some() {
+                count += 1;
+            }
+            if self.instruction_sources.is_some() {
+                count += 1;
+            }
+            if self.reasoning_effort.is_some() {
+                count += 1;
+            }
+            if self.service_tier.is_some() {
+                count += 1;
+            }
+            let mut state = serializer.serialize_struct("ThreadForkResponse", count)?;
+            state.serialize_field("approvalPolicy", &self.approval_policy)?;
+            state.serialize_field("approvalsReviewer", &self.approvals_reviewer)?;
+            state.serialize_field("cwd", &self.cwd)?;
+            if self.disabled_plugin_ids.is_some() {
+                state.serialize_field("disabledPluginIds", &self.disabled_plugin_ids)?;
+            } else {
+                state.skip_field("disabledPluginIds")?;
+            }
+            if self.instruction_sources.is_some() {
+                state.serialize_field("instructionSources", &self.instruction_sources)?;
+            } else {
+                state.skip_field("instructionSources")?;
+            }
+            state.serialize_field("model", &self.model)?;
+            state.serialize_field("modelProvider", &self.model_provider)?;
+            if self.reasoning_effort.is_some() {
+                state.serialize_field("reasoningEffort", &self.reasoning_effort)?;
+            } else {
+                state.skip_field("reasoningEffort")?;
+            }
+            state.serialize_field("sandbox", &self.sandbox)?;
+            if self.service_tier.is_some() {
+                state.serialize_field("serviceTier", &self.service_tier)?;
+            } else {
+                state.skip_field("serviceTier")?;
+            }
+            state.serialize_field("thread", &self.thread)?;
+            state.end()
         }
     }
     /// ThreadResumeParams

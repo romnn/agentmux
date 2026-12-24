@@ -94,6 +94,9 @@ pub(crate) fn configure_home(
     Ok(())
 }
 
+/// Where the consultation's directory holds pi's session.
+pub(crate) const SESSION_DIR: &str = "pi";
+
 /// How a run store launches `invocation`, pi's own command for one turn of `delegate`: always
 /// through the driver, which saves the session in `pi/session.jsonl` of the consultation's
 /// directory.
@@ -113,8 +116,8 @@ pub(crate) fn prepare(
         model: delegate.model.clone(),
         effort: delegate.effort.clone(),
         session: PiSession {
-            file: request.run_dir.join("pi").join("session.jsonl"),
-            expect_id: request.resume.cloned(),
+            file: request.run_dir.join(SESSION_DIR).join("session.jsonl"),
+            expect_id: request.from_session.map(|from| from.session().clone()),
         },
         cwd: request.cwd.to_path_buf(),
         billing: invocation.billing(),

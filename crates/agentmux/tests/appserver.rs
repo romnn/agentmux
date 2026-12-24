@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 
 use agentmux::appserver::{DriverOutcome, DriverPlan, DriverTimeouts, drive_with};
 use agentmux::delegate::SandboxMode;
-use agentmux::delegate::{AccountChoice, Billing, ModelId, Permissions, SessionRef, Vendor};
+use agentmux::delegate::{
+    AccountChoice, Billing, FromSession, ModelId, Permissions, SessionRef, Vendor,
+};
 use agentmux::driver::mailbox::{Mailbox, SteerId, SteerReply};
 use agentmux::stream::{self, Fold};
 use agentmux::transcript::{MessageSource, Outcome, UnrecognisedEvents, render_turn};
@@ -94,7 +96,11 @@ fn plan(dir: &Path, billing: Billing, resume: Option<&str>) -> Result<DriverPlan
             sandbox: SandboxMode::ReadOnly,
         },
         cwd: dir.to_path_buf(),
-        resume_thread_id: resume.map(SessionRef::parse).transpose().or_fail()?,
+        from_session: resume
+            .map(SessionRef::parse)
+            .transpose()
+            .or_fail()?
+            .map(FromSession::Resume),
         billing,
         turn_dir: dir.to_path_buf(),
     })

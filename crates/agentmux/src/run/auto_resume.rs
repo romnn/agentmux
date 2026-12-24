@@ -30,7 +30,7 @@ use std::time::Duration;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::delegate::{Isolation, Vendor};
+use crate::delegate::{FromSession, Isolation, Vendor};
 use crate::transcript::{FailureKind, Outcome, ResumeAttempt, ResumeReason, Turn};
 use crate::vendor::opencode::driver::OpencodePlan;
 
@@ -385,7 +385,7 @@ impl RunStore {
             index: next_index,
             question: CONTINUE,
             images: &[],
-            resume: Some(&session),
+            from_session: Some(&FromSession::Resume(session)),
             label: None,
         };
         run.launch_turn(

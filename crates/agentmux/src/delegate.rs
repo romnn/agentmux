@@ -196,6 +196,13 @@ pub enum DelegateError {
     )]
     PiUndriven,
 
+    /// A session was to be forked by a CLI that cannot do so as the turn launches it.
+    #[error(
+        "{0} cannot fork a session the way this turn runs it. `start` with `continues` hands the \
+         consultation over to a new session instead, which reads its transcript"
+    )]
+    NoFork(Vendor),
+
     /// An image was attached to a question that is launched in a way that carries text alone.
     #[error(
         "{vendor} was not asked: images are attached to the question, and {reason}. Ask without \
@@ -912,6 +919,16 @@ impl Vendor {
         }
     }
 
+    /// The directory within a consultation's own where this vendor's CLI keeps its session, for
+    /// one that agentmux gives a place there.
+    pub(crate) const fn sessions_in_run_dir(self) -> Option<&'static str> {
+        match self {
+            Self::Pi => Some(pi::SESSION_DIR),
+            Self::Opencode => Some(opencode::SESSION_DIR),
+            Self::Claude | Self::Codex | Self::Agy => None,
+        }
+    }
+
     /// How this vendor's CLI reads its question on stdin: the encoder that turns it into the
     /// record the CLI reads in its place, or `None` for a CLI that reads the question as asked.
     ///
@@ -1281,8 +1298,8 @@ pub struct TurnPlan<'a> {
     /// Where Codex should drop its closing message.
     /// Ignored by the Claude delegate.
     pub last_message_path: &'a Path,
-    /// The delegate's own session identifier, when continuing a consultation.
-    pub resume: Option<&'a SessionRef>,
+    /// The delegate's own session, when the turn takes one up.
+    pub from_session: Option<&'a FromSession>,
     /// Environment the caller asked for on this consultation.
     ///
     /// Applied last, over the machine and account layers, so a one-off can override a standing
@@ -1305,6 +1322,34 @@ pub struct TurnPlan<'a> {
     /// The directory the delegate runs in, which an agy delegate that may write is allowed to
     /// write.
     pub cwd: &'a Path,
+}
+
+/// How a turn takes up a session the delegate's CLI saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FromSession {
+    /// Go on with it, as every follow-up does.
+    Resume(SessionRef),
+    /// Begin a session of its own with that one's history, and leave that one as it is.
+    Fork(SessionRef),
+}
+
+impl FromSession {
+    /// The saved session.
+    #[must_use]
+    pub const fn session(&self) -> &SessionRef {
+        match self {
+            Self::Resume(session) | Self::Fork(session) => session,
+        }
+    }
+
+    /// The saved session, when the turn goes on with it, and so announces no other.
+    pub(crate) const fn resumed(&self) -> Option<&SessionRef> {
+        match self {
+            Self::Resume(session) => Some(session),
+            Self::Fork(_) => None,
+        }
+    }
 }
 
 /// The delegate CLI's own handle on a conversation, so a later turn can continue it.
@@ -1847,7 +1892,7 @@ impl Delegate {
                     agy::acp::prepare(self, invocation, request, *sandbox)?
                 }
                 crate::config::AgyLaunch::Acp | crate::config::AgyLaunch::Headless => {
-                    agy::prepare(invocation)
+                    agy::prepare(invocation, request)?
                 }
             },
             Permissions::Pi { .. } => pi::prepare(self, invocation, request)?,
@@ -1888,8 +1933,8 @@ pub(crate) struct LaunchRequest<'a> {
     pub(crate) cwd: &'a Path,
     /// Directories outside `cwd` the delegate must be able to read, as [`TurnPlan::read_dirs`].
     pub(crate) read_dirs: &'a [PathBuf],
-    /// The delegate's own session the turn continues, for a follow-up.
-    pub(crate) resume: Option<&'a SessionRef>,
+    /// The delegate's own session the turn takes up, when it does.
+    pub(crate) from_session: Option<&'a FromSession>,
     /// The isolation the turn runs under.
     pub(crate) isolation: Isolation,
     /// The CLI's version, as it printed it, or `None` when it could not say.

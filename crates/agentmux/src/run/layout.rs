@@ -163,6 +163,9 @@ impl TurnDir {
     }
 }
 
+/// A fork's copy of the transcript it forked, beside its own.
+pub(super) const FORKED_FROM: &str = "forked-from.md";
+
 impl RunStore {
     pub(super) fn runs_dir(&self) -> PathBuf {
         self.root.join("runs")
