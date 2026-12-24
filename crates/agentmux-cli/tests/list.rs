@@ -34,6 +34,7 @@ fn one_consultation(state_dir: &Path) -> Result<RunStatus> {
                 }),
             },
             question: "Review it.".to_owned(),
+            attachments: Vec::new(),
             cwd: PathBuf::from("/work/project"),
             retention: Retention::Ttl,
             env: BTreeMap::new(),

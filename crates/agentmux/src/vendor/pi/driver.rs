@@ -680,6 +680,14 @@ impl TurnDriver<'_> {
                 offered()
             )));
         };
+        let images = question_images(&self.plan.turn())
+            .map_err(|error| SetupExit::Failed(format!("cannot read the attachments: {error}")))?;
+        if !images.is_empty() && !takes_images(model) {
+            return Err(SetupExit::Failed(format!(
+                "the model `{wanted}` takes no images, so it would not see the attached ones; ask \
+                 without them, or another model"
+            )));
+        }
         self.call(json!({
             "type": "set_model",
             "provider": text(model, "provider"),
@@ -705,7 +713,7 @@ impl TurnDriver<'_> {
         if self.notice_cancellation() {
             return Err(SetupExit::Cancelled);
         }
-        self.send(json!({"type": "prompt", "message": question}))
+        self.send(json!({"type": "prompt", "message": question, "images": images}))
             .map_err(SetupExit::Failed)
     }
 
@@ -870,6 +878,31 @@ impl TurnDriver<'_> {
             eprintln!("agentmux: cannot answer a steered message: {err}");
         }
     }
+}
+
+/// The images kept with `turn`'s question, as pi's `prompt` command takes them.
+fn question_images(turn: &TurnDir) -> std::io::Result<Vec<Value>> {
+    crate::attachment::kept(turn)?
+        .iter()
+        .map(|image| {
+            Ok(json!({
+                "type": "image",
+                "data": image.base64()?,
+                "mimeType": image.media_type.media_type(),
+            }))
+        })
+        .collect()
+}
+
+/// Whether pi lists `model` as one that takes images.
+///
+/// Asked because pi puts a placeholder in an image's place for one that does not, and the model
+/// answers without having seen it.
+fn takes_images(model: &Value) -> bool {
+    model
+        .get("input")
+        .and_then(Value::as_array)
+        .is_some_and(|input| input.iter().any(|kind| kind == "image"))
 }
 
 /// The string at `key` of `value`, or nothing.

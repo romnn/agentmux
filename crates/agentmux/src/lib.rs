@@ -60,6 +60,7 @@
 //!         permissions: Permissions::Claude(ClaudePermissions::default()),
 //!     },
 //!     question: "Review the merge-base diff for correctness bugs.".to_owned(),
+//!     attachments: Vec::new(),
 //!     cwd: std::env::current_dir()?,
 //!     retention: Retention::Ttl,
 //!     env: Default::default(),
@@ -76,6 +77,7 @@
 pub mod accounting;
 pub mod appserver;
 mod atomic_file;
+pub mod attachment;
 pub mod config;
 pub mod delegate;
 pub mod driver;

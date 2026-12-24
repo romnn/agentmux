@@ -168,6 +168,7 @@ impl BillingTestEnvironment {
                 permissions: Permissions::Claude(ClaudePermissions::default()),
             },
             question: "q".to_owned(),
+            attachments: Vec::new(),
             cwd: cwd.to_path_buf(),
             retention: Retention::Ttl,
             env: BTreeMap::new(),

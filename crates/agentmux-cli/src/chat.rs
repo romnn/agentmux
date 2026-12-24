@@ -37,6 +37,7 @@ pub(super) async fn run(store: RunStore, args: ChatArgs, json: bool) -> Result<(
         Session::New(Box::new(StartRequest {
             delegate: delegate.build()?,
             question: String::new(),
+            attachments: Vec::new(),
             cwd,
             retention: Retention::Ttl,
             env: BTreeMap::new(),

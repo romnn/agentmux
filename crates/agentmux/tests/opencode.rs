@@ -296,6 +296,7 @@ fn running_in_a_store(
         )
         .or_fail()?,
         question: "q".to_owned(),
+        attachments: Vec::new(),
         cwd: dir.path().to_path_buf(),
         retention: Retention::Ttl,
         env: std::collections::BTreeMap::new(),
@@ -958,6 +959,7 @@ fn start_opencode(
         .start(&StartRequest {
             delegate,
             question: "q".to_owned(),
+            attachments: Vec::new(),
             cwd: dir.to_path_buf(),
             retention: Retention::Ttl,
             env: env

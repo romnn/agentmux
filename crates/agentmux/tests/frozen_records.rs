@@ -121,6 +121,7 @@ impl Machine {
             .start(&StartRequest {
                 delegate,
                 question: "q".to_owned(),
+                attachments: Vec::new(),
                 cwd,
                 retention: Retention::Ttl,
                 env: BTreeMap::new(),
@@ -293,6 +294,7 @@ fn a_frozen_codex_record_continues_as_its_newest_turn_ran() -> Result<()> {
     machine.store.follow_up_with(
         &run_id,
         "write it out",
+        &[],
         PermissionOptions {
             sandbox: Some(SandboxMode::WorkspaceWrite),
             ..PermissionOptions::default()

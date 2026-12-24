@@ -12,6 +12,8 @@
 //! So the wire shape is flat and [`DelegateParams::build`] is the parse step: one place, one error
 //! message, and the enum's guarantee intact everywhere behind it.
 
+use std::path::PathBuf;
+
 use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{Billing, Delegate, DelegateError, Isolation, PermissionOptions, Vendor};
 use agentmux::run::{Retention, RunId, RunLabel};
@@ -316,6 +318,27 @@ impl DelegateParams {
     }
 }
 
+/// The files a call attaches to its question.
+///
+/// # Errors
+///
+/// Returns an invalid-params error for a relative path, which would name a file under agentmux's
+/// own directory rather than the caller's.
+pub fn attachments(paths: Option<&[PathBuf]>) -> Result<Vec<PathBuf>, ErrorData> {
+    let paths = paths.unwrap_or_default();
+    match paths.iter().find(|path| !path.is_absolute()) {
+        Some(relative) => Err(ErrorData::invalid_params(
+            format!(
+                "`attachments` takes absolute paths; you passed {}. A relative one would name a \
+                 file under agentmux's own directory rather than yours.",
+                relative.display()
+            ),
+            None,
+        )),
+        None => Ok(paths.to_vec()),
+    }
+}
+
 /// What to ask, and where the delegate reads the project from.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct QuestionParams {
@@ -326,6 +349,19 @@ pub struct QuestionParams {
     /// With `continues` it reads the old consultation first, so say only what to do next.
     /// A one-line question gets a one-line answer.
     pub question: String,
+
+    /// Images the question is asked with, in this order: absolute paths of PNG or JPEG files on
+    /// this machine, up to 10 MiB together, such as `["/home/me/shot.png"]`.
+    ///
+    /// A copy goes with the question, so the delegate sees them whatever it may read, and the
+    /// question names them.
+    /// Put text, such as a log excerpt, in the question instead.
+    /// Refused where they are known not to reach the delegate: `opencode`, `agy` with
+    /// `workspace_write`, and a model that `pi`, or `codex` over its app-server, lists as taking
+    /// none.
+    #[serde(default)]
+    #[schemars(with = "Vec<String>")]
+    pub attachments: Option<Vec<PathBuf>>,
 
     /// The id of a settled consultation this one takes over from, such as one whose account ran
     /// out of quota: the delegate named here first reads its transcript and working tree.
@@ -437,6 +473,15 @@ impl QuestionParams {
     #[must_use]
     pub fn environment(&self) -> std::collections::BTreeMap<String, String> {
         self.env.clone().unwrap_or_default()
+    }
+
+    /// The files to attach.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of [`attachments`].
+    pub fn attachments(&self) -> Result<Vec<PathBuf>, ErrorData> {
+        attachments(self.attachments.as_deref())
     }
 
     /// The working directory, defaulting to `continued`, that of the consultation this one takes

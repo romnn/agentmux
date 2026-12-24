@@ -74,6 +74,7 @@ impl Machine {
         let started = self.store()?.start(&StartRequest {
             delegate,
             question: "q".to_owned(),
+            attachments: Vec::new(),
             cwd: self.path("project"),
             retention: Retention::Ttl,
             env: BTreeMap::new(),

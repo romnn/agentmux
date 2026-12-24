@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::attachment::KeptImage;
 use crate::driver::QUESTION_REPLY_TIMEOUT;
 use crate::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply, SteerRequest};
 use crate::vendor::claude::questions::{ControlLifetime, Question, control_reply, decline};
@@ -83,11 +84,11 @@ enum Writing {
 }
 
 impl ClaudeInput {
-    /// Start writing `question` to Claude's input under `question_id`, through a writer thread
-    /// that holds `pipe`, Claude's stdin.
+    /// Start writing `question`, the content of a user message, to Claude's input under
+    /// `question_id`, through a writer thread that holds `pipe`, Claude's stdin.
     pub(super) fn start(
         pipe: std::io::PipeWriter,
-        question: &str,
+        question: &[Value],
         question_id: Uuid,
         turn: &TurnDir,
     ) -> Self {
@@ -171,7 +172,10 @@ impl ClaudeInput {
         };
         match (claim.uuid(), &claim.request) {
             (Some(id), SteerRequest::Message { text }) => {
-                self.hand_over(input_line(id, text, Some("next")), Writing::Steer(claim));
+                self.hand_over(
+                    input_line(id, &[text_content(text)], Some("next")),
+                    Writing::Steer(claim),
+                );
             }
             (_, SteerRequest::Answer { .. }) => self.answer_question(claim),
             (None, SteerRequest::Message { .. }) => self.reject(&claim, "its id is not a UUID"),
@@ -365,14 +369,38 @@ fn encode(line: &Value) -> Vec<u8> {
     bytes
 }
 
-/// One input line: a user message with `text`, sent under `id`, at `priority` when one is given.
+/// The content of the message that asks `question`, with the images that go with it ahead of the
+/// text, as Anthropic advises.
+pub(super) fn question_content(
+    question: &str,
+    images: &[KeptImage],
+) -> std::io::Result<Vec<Value>> {
+    let mut content = images
+        .iter()
+        .map(|image| {
+            Ok(serde_json::json!({"type": "image", "source": {
+                "type": "base64",
+                "media_type": image.media_type.media_type(),
+                "data": image.base64()?,
+            }}))
+        })
+        .collect::<std::io::Result<Vec<Value>>>()?;
+    content.push(text_content(question));
+    Ok(content)
+}
+
+fn text_content(text: &str) -> Value {
+    serde_json::json!({"type": "text", "text": text})
+}
+
+/// One input line: a user message with `content`, sent under `id`, at `priority` when one is given.
 ///
 /// A steer goes `next`, which Claude takes once the tool it is running has finished, before its
 /// next model call; never `now`, which would end the CLI turn under way.
-fn input_line(id: Uuid, text: &str, priority: Option<&str>) -> Vec<u8> {
+fn input_line(id: Uuid, content: &[Value], priority: Option<&str>) -> Vec<u8> {
     let mut line = serde_json::json!({
         "type": "user",
-        "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+        "message": {"role": "user", "content": content},
         "parent_tool_use_id": null,
         "uuid": id.hyphenated().to_string(),
     });
@@ -390,7 +418,7 @@ mod tests {
 
     use googletest::prelude::*;
 
-    use super::{ClaudeInput, EXITED, Writing, input_line};
+    use super::{ClaudeInput, EXITED, Writing, input_line, text_content};
     use crate::driver::mailbox::{
         QuestionAnswer, QuestionReply, SteerId, SteerReply, SteerRequest,
     };
@@ -411,7 +439,12 @@ mod tests {
         let (_claude_stdin, pipe) = std::io::pipe().or_fail()?;
 
         let began = Instant::now();
-        let mut input = ClaudeInput::start(pipe, &"q".repeat(4 << 20), uuid::Uuid::new_v4(), &turn);
+        let mut input = ClaudeInput::start(
+            pipe,
+            &[text_content(&"q".repeat(4 << 20))],
+            uuid::Uuid::new_v4(),
+            &turn,
+        );
         input.collect_written();
         assert_that!(began.elapsed() < Duration::from_secs(1), eq(true));
         assert_that!(matches!(input.writing, Some(Writing::Question)), eq(true));
@@ -675,7 +708,8 @@ mod tests {
     fn a_steer_goes_next_under_its_own_id() -> Result<()> {
         let id = uuid::Uuid::new_v4();
         let line: serde_json::Value =
-            serde_json::from_slice(&input_line(id, "narrow it", Some("next"))).or_fail()?;
+            serde_json::from_slice(&input_line(id, &[text_content("narrow it")], Some("next")))
+                .or_fail()?;
         assert_that!(line.get("priority"), some(eq(&serde_json::json!("next"))));
         assert_that!(
             line.get("uuid"),

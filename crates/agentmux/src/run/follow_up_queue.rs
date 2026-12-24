@@ -347,6 +347,7 @@ impl LockedRun<'_> {
             delegate: &delegate,
             index: index.saturating_add(1),
             question: &entry.question,
+            images: &[],
             resume: Some(&session),
             label: None,
         };

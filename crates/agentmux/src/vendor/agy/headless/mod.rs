@@ -36,6 +36,11 @@ pub(crate) fn prepare(invocation: Invocation) -> PreparedLaunch {
         invocation,
         mode: LaunchMode::DirectCli,
         driver_plan: None,
+        text_only: Some(
+            "agy takes them over ACP alone, which this turn runs without: it is a \
+             `workspace_write` one, the machine file asks for `headless`, or agy is too old for ACP \
+             or did not say its version in time",
+        ),
     }
 }
 

@@ -1080,6 +1080,7 @@ fn an_agy_builder_runs_headless_where_others_run_over_acp() -> Result<()> {
         store.start(&StartRequest {
             delegate: agy(sandbox)?,
             question: "q".to_owned(),
+            attachments: Vec::new(),
             cwd: home.path().join("project"),
             retention: Retention::Ttl,
             env: BTreeMap::new(),
@@ -1205,6 +1206,7 @@ fn a_running_consultation_is_refused_before_a_foreign_option() -> Result<()> {
     let refused = machine.store.follow_up_with(
         &started.run_id,
         "again",
+        &[],
         PermissionOptions {
             network_access: Some(false),
             ..PermissionOptions::default()
@@ -1263,6 +1265,7 @@ fn a_writer_is_refused_a_working_directory_holding_agentmuxs_policy() -> Result<
     let refused = machine.store.follow_up_with(
         &reader.run_id,
         "now write it",
+        &[],
         PermissionOptions {
             sandbox: Some(SandboxMode::WorkspaceWrite),
             ..PermissionOptions::default()
@@ -1323,6 +1326,7 @@ fn a_writer_is_refused_a_checkout_holding_a_link_to_the_machine_file() -> Result
         let started = store.start(&StartRequest {
             delegate: codex(Some(SandboxMode::WorkspaceWrite), None)?,
             question: "q".to_owned(),
+            attachments: Vec::new(),
             cwd: checkout.path().to_path_buf(),
             retention: Retention::Ttl,
             env: BTreeMap::new(),
@@ -1392,6 +1396,7 @@ fn a_codex_builder_cannot_write_a_temporary_directory_overlapping_agentmuxs_stat
         store.start(&StartRequest {
             delegate: codex(Some(SandboxMode::WorkspaceWrite), None)?,
             question: "q".to_owned(),
+            attachments: Vec::new(),
             cwd: PathBuf::from("/work/project"),
             retention: Retention::Ttl,
             env: BTreeMap::new(),
@@ -1436,6 +1441,7 @@ fn driver_plan(delegate: Delegate) -> Result<DriverPlan> {
     let started = store.start(&StartRequest {
         delegate,
         question: "q".to_owned(),
+        attachments: Vec::new(),
         cwd: PathBuf::from("/work/project"),
         retention: Retention::Ttl,
         env: BTreeMap::new(),
@@ -1554,6 +1560,7 @@ impl Machine {
         StartRequest {
             delegate,
             question: "q".to_owned(),
+            attachments: Vec::new(),
             cwd: self.home.path().join("project"),
             retention: Retention::Ttl,
             env: BTreeMap::new(),
@@ -1691,6 +1698,7 @@ fn a_follow_up_override_becomes_the_recorded_choice() -> Result<()> {
     machine.store.follow_up_with(
         &started.run_id,
         "write it out",
+        &[],
         PermissionOptions {
             isolation: Some(Isolation::Isolated),
             sandbox: Some(SandboxMode::WorkspaceWrite),
@@ -1764,6 +1772,7 @@ fn a_tightened_limit_refuses_the_next_turn() -> Result<()> {
     machine.store.follow_up_with(
         &started.run_id,
         "again, offline",
+        &[],
         PermissionOptions {
             network_access: Some(false),
             ..PermissionOptions::default()
@@ -1914,6 +1923,7 @@ fn a_permission_change_leaves_the_rendered_transcript_in_place() -> Result<()> {
     machine.store.follow_up_with(
         &started.run_id,
         "again, read-only",
+        &[],
         PermissionOptions {
             sandbox: Some(SandboxMode::ReadOnly),
             ..PermissionOptions::default()
@@ -1963,6 +1973,7 @@ fn a_reopened_turn_is_judged_by_its_own_isolation() -> Result<()> {
     machine.store.follow_up_with(
         &started.run_id,
         "again, isolated",
+        &[],
         PermissionOptions {
             isolation: Some(Isolation::Isolated),
             ..PermissionOptions::default()
@@ -1994,6 +2005,7 @@ fn list_and_status_agree_after_an_override() -> Result<()> {
     machine.store.follow_up_with(
         &started.run_id,
         "again, offline and read-only",
+        &[],
         PermissionOptions {
             sandbox: Some(SandboxMode::ReadOnly),
             network_access: Some(false),
@@ -2031,6 +2043,7 @@ async fn a_steer_refusal_names_the_running_turns_isolation() -> Result<()> {
     machine.store.follow_up_with(
         &started.run_id,
         "again, isolated",
+        &[],
         PermissionOptions {
             isolation: Some(Isolation::Isolated),
             ..PermissionOptions::default()

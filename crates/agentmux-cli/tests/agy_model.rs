@@ -389,6 +389,7 @@ async fn consult_scripted(
             permissions: Permissions::Agy { sandbox },
         },
         question: question.to_owned(),
+        attachments: Vec::new(),
         cwd: checkout.to_path_buf(),
         retention: Retention::UntilReleased,
         env: BTreeMap::new(),
@@ -764,6 +765,26 @@ async fn an_agy_consultation_runs_through_the_commands() -> Result<()> {
             harness(&root.path().join(launch), launch, Gate::default())?;
         lifecycle::run_through_the_commands(&agentmux, &endpoint, &checkout, &DELEGATE, mode)
             .await?;
+    }
+    Ok(())
+}
+
+/// agy is shown the images attached to a question over ACP, and still is by a follow-up, whether
+/// over ACP too or headless, as one that may write runs; see [`lifecycle::attach_an_image`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs agy installed; CI's agy job runs it"]
+async fn an_agy_question_carries_its_images() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    for (name, then) in [
+        ("acp", [].as_slice()),
+        ("headless", &["--sandbox", "workspace-write"]),
+    ] {
+        // Names the follow-up a failure below belongs to.
+        eprintln!("then {name}");
+        let (agentmux, endpoint, checkout) =
+            harness(&root.path().join(name), "acp", Gate::default())?;
+        lifecycle::attach_an_image(&agentmux, &endpoint, &checkout, &DELEGATE, then).await?;
     }
     Ok(())
 }

@@ -56,6 +56,7 @@ pub enum Reply {
 pub struct Endpoint<S> {
     pub address: String,
     seen: Arc<Mutex<Vec<S>>>,
+    bodies: Arc<Mutex<Vec<String>>>,
 }
 
 impl<S: Clone + Send + 'static> Endpoint<S> {
@@ -70,14 +71,22 @@ impl<S: Clone + Send + 'static> Endpoint<S> {
         let listener = TcpListener::bind("127.0.0.1:0").or_fail()?;
         let address = format!("http://{}", listener.local_addr().or_fail()?);
         let seen = Arc::new(Mutex::new(Vec::new()));
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let received = Arc::clone(&bodies);
         let (log, script) = (Arc::clone(&seen), Arc::new(script));
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let (log, script, unreadable) =
                     (Arc::clone(&log), Arc::clone(&script), unreadable.clone());
+                let received = Arc::clone(&received);
                 std::thread::spawn(move || {
                     let (step, reply) = match read_request(&stream) {
-                        Some(request) => script(&request),
+                        Some(request) => {
+                            if let Ok(mut received) = received.lock() {
+                                received.push(request.body.to_string());
+                            }
+                            script(&request)
+                        }
                         None => (Some(unreadable), Reply::Refused),
                     };
                     if let Some(step) = step
@@ -89,7 +98,19 @@ impl<S: Clone + Send + 'static> Endpoint<S> {
                 });
             }
         });
-        Ok(Self { address, seen })
+        Ok(Self {
+            address,
+            seen,
+            bodies,
+        })
+    }
+
+    /// How many requests so far held `text` anywhere in their bodies.
+    pub fn requests_with(&self, text: &str) -> usize {
+        self.bodies
+            .lock()
+            .map(|bodies| bodies.iter().filter(|body| body.contains(text)).count())
+            .unwrap_or_default()
     }
 
     pub fn seen(&self) -> Vec<S> {

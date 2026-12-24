@@ -66,6 +66,7 @@ fn request(question: &str) -> Result<StartRequest> {
     Ok(StartRequest {
         delegate: codex()?,
         question: question.to_owned(),
+        attachments: Vec::new(),
         cwd: PathBuf::from("/work/project"),
         retention: Retention::Ttl,
         env: BTreeMap::new(),

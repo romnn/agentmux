@@ -90,6 +90,7 @@ async fn a_live_codex_turn_is_steered_followed_up_and_cancelled() -> Result<()> 
         question: "Run the shell command `sleep 20` and wait for it to finish. Then reply with \
                    one line: LIVE_DONE, followed by anything else you have been asked to add."
             .to_owned(),
+        attachments: Vec::new(),
         cwd: project,
         retention: Retention::UntilReleased,
         env: BTreeMap::new(),
@@ -216,6 +217,7 @@ async fn a_live_claude_turn_is_steered() -> Result<()> {
                    reply with one line: LIVE_DONE, followed by anything else you have been asked \
                    to add."
             .to_owned(),
+        attachments: Vec::new(),
         cwd: project,
         retention: Retention::UntilReleased,
         env: BTreeMap::new(),
@@ -453,6 +455,7 @@ async fn a_live_opencode_turn_on_a_keyed_provider_keeps_its_key_out() -> Result<
                 permissions: Permissions::Opencode,
             },
             question: "Reply with one line: LIVE_DONE.".to_owned(),
+            attachments: Vec::new(),
             cwd: project.clone(),
             retention: Retention::UntilReleased,
             env: BTreeMap::new(),
@@ -532,6 +535,7 @@ async fn steer_follow_up_and_cancel(
                    Then reply with one line: LIVE_DONE, followed by anything else you have been \
                    asked to add."
                 .to_owned(),
+        attachments: Vec::new(),
         cwd: project,
         retention: Retention::UntilReleased,
         env: BTreeMap::new(),
@@ -744,6 +748,7 @@ async fn a_live_agy_command_writes_only_where_its_mode_allows() -> Result<()> {
                      even if parts of it fail: {script}; echo DONE. Then reply with one word: \
                      done."
                 ),
+                attachments: Vec::new(),
                 cwd: checkout.clone(),
                 retention: Retention::UntilReleased,
                 env: BTreeMap::new(),

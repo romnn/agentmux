@@ -34,6 +34,8 @@ pub(crate) const SUBCOMMAND: &str = "agy-acp";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Plan {
     turn_dir: PathBuf,
+    /// The consultation's directory, which holds the turn's.
+    run_dir: PathBuf,
     cwd: PathBuf,
     profile: PathBuf,
     settings: String,
@@ -74,6 +76,7 @@ pub(crate) fn prepare(
         .ok_or_else(|| DelegateError::Environment("the agy invocation has no settings".into()))?;
     let plan = Plan {
         turn_dir: request.turn.root.clone(),
+        run_dir: request.run_dir.to_path_buf(),
         cwd: request.cwd.to_path_buf(),
         profile: request.cwd.join(profile),
         settings: settings.clone(),
@@ -88,7 +91,24 @@ pub(crate) fn prepare(
         invocation,
         mode: LaunchMode::Driven,
         driver_plan: Some(DriverPlan::Agy(plan)),
+        text_only: None,
     })
+}
+
+/// What `turn` asks: the images kept with its question, and then its text.
+fn question_content(turn: &TurnDir) -> std::io::Result<Vec<wire::ContentBlock>> {
+    let mut content = crate::attachment::kept(turn)?
+        .iter()
+        .map(|image| {
+            let media_type = image.media_type.media_type();
+            Ok(wire::ContentBlock::Image(wire::ImageContent::new(
+                image.base64()?,
+                media_type,
+            )))
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
+    content.push(std::fs::read_to_string(turn.question())?.into());
+    Ok(content)
 }
 
 /// Run the AGY ACP driver for the turn named in its plan.
@@ -97,7 +117,7 @@ pub async fn drive(plan_path: &Path) -> i32 {
     let result = async {
         let plan: Plan = serde_json::from_reader(std::fs::File::open(plan_path)?)?;
         confirm_launch(&plan.turn(), LAUNCH_RECORD_WAIT)?;
-        let question = std::fs::read_to_string(plan.turn().question())?;
+        let question = question_content(&plan.turn())?;
         let profile = profile::Profile::open(&plan)?;
         let adopting = adopt_orphans();
         contain_descendants();
@@ -146,7 +166,7 @@ pub async fn drive(plan_path: &Path) -> i32 {
 async fn connect(
     transport: impl agent_client_protocol::ConnectTo<Client>,
     plan: &Plan,
-    question: String,
+    question: Vec<wire::ContentBlock>,
 ) -> agent_client_protocol::Result<(DriverOutcome, Vec<RunningCommand>)> {
     let (traffic, receiver) = unbounded_channel();
     let notifications = traffic.clone();
@@ -247,6 +267,15 @@ async fn setup(
     if response.protocol_version != ProtocolVersion::V1 {
         return Err(wire_error("agy did not negotiate ACP v1"));
     }
+    if !response.agent_capabilities.prompt_capabilities.image
+        && !crate::attachment::kept(&plan.turn())
+            .map_err(agent_client_protocol::Error::into_internal_error)?
+            .is_empty()
+    {
+        return Err(wire_error(
+            "this agy takes no images; ask without the attached ones",
+        ));
+    }
     let (session, options) = if let Some(resume) = &plan.resume {
         let session = wire::SessionId::new(resume.as_str());
         let response = connection
@@ -318,13 +347,13 @@ enum Traffic {
 fn send_prompt(
     connection: &ConnectionTo<Agent>,
     session: &wire::SessionId,
-    text: String,
+    content: Vec<wire::ContentBlock>,
     prompt: u64,
     traffic: &UnboundedSender<Traffic>,
 ) -> agent_client_protocol::Result<()> {
     let traffic = traffic.clone();
     connection
-        .prepare_request(wire::PromptRequest::new(session.clone(), vec![text.into()]))
+        .prepare_request(wire::PromptRequest::new(session.clone(), content))
         .on_receiving_result(async move |result| {
             let _ = traffic.send(Traffic::Finished {
                 prompt,
@@ -434,7 +463,7 @@ impl Prompting {
 async fn run_turn(
     connection: &ConnectionTo<Agent>,
     plan: &Plan,
-    question: String,
+    question: Vec<wire::ContentBlock>,
     traffic: UnboundedSender<Traffic>,
     mut receiver: UnboundedReceiver<Traffic>,
 ) -> agent_client_protocol::Result<(DriverOutcome, Vec<RunningCommand>)> {
@@ -494,7 +523,7 @@ async fn run_turn(
                 }
                 prompting.questions.expire()?;
                 if let Some((prompt, text)) = prompting.serve_mailbox()? {
-                    send_prompt(connection, &prompting.session, text, prompt, &traffic)?;
+                    send_prompt(connection, &prompting.session, vec![text.into()], prompt, &traffic)?;
                 }
             }
         }

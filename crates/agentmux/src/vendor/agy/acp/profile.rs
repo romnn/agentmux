@@ -1,21 +1,53 @@
 use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::delegate::SandboxMode;
 
 use super::Plan;
 
-pub(super) struct Profile(tempfile::TempDir);
+/// The profile agy runs a turn on.
+///
+/// Its path is the same for every turn of a consultation, because agy records what it keeps in
+/// `brain`, an attached image included, by its path through here.
+/// The turns after read it back from there, the ones that run without ACP and this profile too, so
+/// the link to `brain` stays when the turn ends, and everything else goes.
+pub(super) struct Profile {
+    directory: PathBuf,
+    /// The user's or the isolated home's, which holds what agy keeps.
+    brain: PathBuf,
+}
 
 impl Profile {
+    /// Leave the profile holding the link to `brain` alone, whatever an earlier turn left there.
+    ///
+    /// The link is there afterwards even when something else could not be removed.
+    fn reset(&self) -> io::Result<()> {
+        let removed = match std::fs::remove_dir_all(&self.directory) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        };
+        std::fs::create_dir_all(self.config())?;
+        let link = self.config().join("brain");
+        if !link.exists() {
+            link_dir(&self.brain, &link)?;
+        }
+        removed
+    }
+
+    fn config(&self) -> PathBuf {
+        self.directory.join("antigravity-cli")
+    }
+
     pub(super) fn open(plan: &Plan) -> io::Result<Self> {
-        let directory = tempfile::Builder::new()
-            .prefix("acp-")
-            .tempdir_in(&plan.turn_dir)?;
-        let config = directory.path().join("antigravity-cli");
-        std::fs::create_dir(&config)?;
-        std::fs::create_dir(directory.path().join("tmp"))?;
+        let profile = Self {
+            directory: plan.run_dir.join("agy-profile"),
+            brain: plan.profile.join("brain"),
+        };
+        std::fs::create_dir_all(&profile.brain)?;
+        profile.reset()?;
+        let config = profile.config();
+        std::fs::create_dir(profile.directory.join("tmp"))?;
 
         // ACP reads settings from disk, including when a headless flag supplied an override.
         let mut settings = super::super::read_settings(&plan.profile.join("settings.json"))?;
@@ -29,24 +61,22 @@ impl Profile {
         super::super::carry_login(&plan.profile, &config).map_err(io::Error::other)?;
 
         // Use the same native conversations for ACP and headless resumes.
-        for name in ["conversations", "brain"] {
-            let directory = plan.profile.join(name);
-            std::fs::create_dir_all(&directory)?;
-            link_dir(&directory, &config.join(name))?;
-        }
+        let conversations = plan.profile.join("conversations");
+        std::fs::create_dir_all(&conversations)?;
+        link_dir(&conversations, &config.join("conversations"))?;
         if let Some(parent) = plan.profile.parent() {
             let shared = parent.join("config");
             if shared.is_dir() {
-                link_dir(&shared, &directory.path().join("config"))?;
+                link_dir(&shared, &profile.directory.join("config"))?;
             }
         }
-        Ok(Self(directory))
+        Ok(profile)
     }
 
     pub(super) fn environment(&self) -> BTreeMap<String, String> {
         // AGY can write directly into its temporary directory without asking.
         // Keep that directory private to the turn, away from checkouts under the host's temp root.
-        let scratch = self.0.path().join("tmp");
+        let scratch = self.directory.join("tmp");
         ["TMPDIR", "TMP", "TEMP"]
             .map(|name| (name.to_owned(), scratch.to_string_lossy().into_owned()))
             .into()
@@ -56,12 +86,21 @@ impl Profile {
         let mut args = vec![
             "acp".to_owned(),
             "--gemini-dir".to_owned(),
-            self.0.path().to_string_lossy().into_owned(),
+            self.directory.to_string_lossy().into_owned(),
         ];
         if sandbox != SandboxMode::DangerFullAccess {
             args.push("--sandbox".to_owned());
         }
         args
+    }
+}
+
+impl Drop for Profile {
+    /// Remove the turn's settings, its copy of the login and its scratch directory.
+    fn drop(&mut self) {
+        if let Err(error) = self.reset() {
+            eprintln!("agentmux: cannot clear agy's profile: {error}");
+        }
     }
 }
 

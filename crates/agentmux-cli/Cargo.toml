@@ -41,6 +41,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 codex-app-server-mock.workspace = true
 escargot.workspace = true
 googletest.workspace = true

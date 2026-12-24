@@ -119,6 +119,7 @@ async fn a_pi_turn_on_an_account_directory_reads_its_file() -> Result<()> {
             },
         },
         question: QUESTION.to_owned(),
+        attachments: Vec::new(),
         cwd: checkout.clone(),
         retention: Retention::UntilReleased,
         env: BTreeMap::new(),
@@ -179,7 +180,7 @@ fn harness(dir: &Path, gate: Gate) -> Result<(Agentmux, Endpoint<Heard>, PathBuf
         "baseUrl": format!("{}/v1", endpoint.address),
         "api": "openai-completions",
         "apiKey": "scripted-key",
-        "models": [{"id": "scripted-model"}],
+        "models": [{"id": "scripted-model", "input": ["text", "image"]}],
     }}});
     std::fs::write(agent_dir.join("models.json"), models.to_string()).or_fail()?;
     let agentmux = Agentmux::new(
@@ -203,6 +204,16 @@ async fn a_pi_consultation_runs_through_the_commands() -> Result<()> {
     let root = tempfile::tempdir().or_fail()?;
     let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
     lifecycle::run_through_the_commands(&agentmux, &endpoint, &checkout, &DELEGATE, MODE).await
+}
+
+/// pi is shown the images attached to a question; see [`lifecycle::attach_an_image`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs pi installed; CI's pi job runs it"]
+async fn a_pi_question_carries_its_images() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
+    lifecycle::attach_an_image(&agentmux, &endpoint, &checkout, &DELEGATE, &[]).await
 }
 
 /// A pi consultation continues in a fresh one that reads its transcript; see

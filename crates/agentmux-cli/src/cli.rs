@@ -490,6 +490,15 @@ pub struct QuestionArgs {
     #[arg(long, short = 'f', conflicts_with = "question")]
     pub file: Option<PathBuf>,
 
+    /// Ask the question with this PNG or JPEG image, such as a screenshot; repeat it for more, up
+    /// to 10 MiB together.
+    ///
+    /// Refused where it is known not to reach the delegate: `opencode`, `agy` with
+    /// `--sandbox workspace-write`, and a model that `pi`, or `codex` over its app-server, lists as
+    /// taking none.
+    #[arg(long, value_name = "PATH")]
+    pub attach: Vec<PathBuf>,
+
     /// A settled consultation this one takes over from, such as one whose account ran out of
     /// quota: the delegate named here first reads its transcript and working tree.
     /// Each one's `status` names the other, and nothing else is taken over.
@@ -711,6 +720,11 @@ pub struct FollowUpArgs {
     /// Read the follow-up question from a file instead.
     #[arg(long, short = 'f', conflicts_with = "question")]
     pub file: Option<PathBuf>,
+
+    /// Ask with this PNG or JPEG image too, as on `start`; repeat it for more.
+    /// The delegate still has those of the earlier turns.
+    #[arg(long, value_name = "PATH")]
+    pub attach: Vec<PathBuf>,
 
     /// How long to wait for the answer, in seconds.
     #[arg(long, default_value_t = 600)]

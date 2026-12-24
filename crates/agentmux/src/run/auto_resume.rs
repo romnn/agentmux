@@ -384,6 +384,7 @@ impl RunStore {
             delegate: &delegate,
             index: next_index,
             question: CONTINUE,
+            images: &[],
             resume: Some(&session),
             label: None,
         };

@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
+use crate::attachment::KeptImage;
 use crate::config::{Account, ChosenBy, Config, NamedProvider, Secret};
 use crate::run::LaunchMode;
 use crate::run::layout::TurnDir;
@@ -194,6 +195,18 @@ pub enum DelegateError {
          store has no driver; run it through the agentmux command or its MCP server"
     )]
     PiUndriven,
+
+    /// An image was attached to a question that is launched in a way that carries text alone.
+    #[error(
+        "{vendor} was not asked: images are attached to the question, and {reason}. Ask without \
+         them, or another delegate"
+    )]
+    TextOnly {
+        /// Who would have been asked.
+        vendor: Vendor,
+        /// Why the images would not reach it.
+        reason: &'static str,
+    },
 
     /// An opencode delegate was launched by a run store without the driver every opencode turn
     /// runs under.
@@ -1812,16 +1825,17 @@ impl Delegate {
     ///
     /// Returns [`DelegateError::Permission`] for a `codex exec` turn that needs a permission
     /// profile from a codex not verified to honour one, and [`DelegateError::PiUndriven`] or
-    /// [`DelegateError::OpencodeUndriven`] for a pi or opencode turn of a store without a driver.
+    /// [`DelegateError::OpencodeUndriven`] for a pi or opencode turn of a store without a driver,
+    /// and [`DelegateError::TextOnly`] for one asked with images its launch cannot carry.
     pub(crate) fn prepare(
         &self,
         invocation: Invocation,
         request: &LaunchRequest<'_>,
     ) -> Result<PreparedLaunch, DelegateError> {
-        match &self.permissions {
-            Permissions::Claude(_) => Ok(claude::prepare(invocation, request)),
+        let prepared = match &self.permissions {
+            Permissions::Claude(_) => claude::prepare(invocation, request),
             Permissions::Codex(permissions) => {
-                codex::prepare(self, *permissions, invocation, request)
+                codex::prepare(self, *permissions, invocation, request)?
             }
             Permissions::Agy { sandbox } => match request.agy_launch {
                 // Over ACP agy 1.5.23 leaves a sandboxed command's working directory read-only and
@@ -1830,14 +1844,21 @@ impl Delegate {
                     if *sandbox != SandboxMode::WorkspaceWrite
                         && agy::supports_acp(request.cli_version) =>
                 {
-                    agy::acp::prepare(self, invocation, request, *sandbox)
+                    agy::acp::prepare(self, invocation, request, *sandbox)?
                 }
                 crate::config::AgyLaunch::Acp | crate::config::AgyLaunch::Headless => {
-                    Ok(agy::prepare(invocation))
+                    agy::prepare(invocation)
                 }
             },
-            Permissions::Pi { .. } => pi::prepare(self, invocation, request),
-            Permissions::Opencode => opencode::prepare(self, invocation, request),
+            Permissions::Pi { .. } => pi::prepare(self, invocation, request)?,
+            Permissions::Opencode => opencode::prepare(self, invocation, request)?,
+        };
+        match prepared.text_only {
+            Some(reason) if !request.images.is_empty() => Err(DelegateError::TextOnly {
+                vendor: self.vendor(),
+                reason,
+            }),
+            _ => Ok(prepared),
         }
     }
 }
@@ -1890,6 +1911,8 @@ pub(crate) struct LaunchRequest<'a> {
     /// Which of the temporary directories a Codex `workspace_write` delegate would also write
     /// must stay unwritable, decided from the child's own environment.
     pub(crate) codex_temp: codex::CodexTempRoots,
+    /// The images kept with the turn's question, which a CLI that takes files gets as arguments.
+    pub(crate) images: &'a [KeptImage],
 }
 
 /// One turn's launch, as its vendor prepared it.
@@ -1901,6 +1924,11 @@ pub(crate) struct PreparedLaunch {
     /// The plan the driver that stands in for the CLI runs under, which the store writes into
     /// the turn's directory.
     pub(crate) driver_plan: Option<DriverPlan>,
+    /// Why the turn cannot carry the images [kept](crate::attachment) with its question, or
+    /// `None` when it hands them over with it.
+    ///
+    /// Every way to launch a delegate answers this, so none can lose an image without saying so.
+    pub(crate) text_only: Option<&'static str>,
 }
 
 /// The plan of a driver that stands in for a vendor's CLI, by the driver that reads it.

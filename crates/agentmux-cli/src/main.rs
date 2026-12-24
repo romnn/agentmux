@@ -40,6 +40,7 @@ fn begin(store: &RunStore, delegate: &DelegateArgs, question: &QuestionArgs) -> 
     let request = StartRequest {
         delegate: delegate.build()?,
         question: question.text()?,
+        attachments: question.attach.clone(),
         cwd: cli::working_dir(question.cwd.as_deref(), old.map(|meta| meta.cwd))?,
         retention: question.retention(),
         env: question.environment()?,
@@ -194,6 +195,7 @@ async fn run_command(cli: Cli, store: RunStore) -> Result<()> {
             let status = store.follow_up_with(
                 args.run_id.id(),
                 &args.text()?,
+                &args.attach,
                 args.permissions.options()?,
                 args.label.as_ref(),
             )?;

@@ -125,6 +125,7 @@ pub(crate) fn prepare(
         invocation,
         mode: LaunchMode::Driven,
         driver_plan: Some(DriverPlan::Pi(plan)),
+        text_only: None,
     })
 }
 

@@ -99,6 +99,7 @@ impl Harness {
         StartRequest {
             delegate,
             question: "Review the auth module.".to_owned(),
+            attachments: Vec::new(),
             cwd: PathBuf::from("/work/project"),
             retention: Retention::Ttl,
             env: BTreeMap::new(),
@@ -228,6 +229,7 @@ async fn a_consultation_started_without_a_driver_stays_on_exec() -> Result<()> {
     let started = exec_only.start(&StartRequest {
         delegate: codex(Isolation::Inherit)?,
         question: "q".to_owned(),
+        attachments: Vec::new(),
         cwd: PathBuf::from("/work/project"),
         retention: Retention::Ttl,
         env: BTreeMap::new(),
@@ -275,6 +277,7 @@ async fn a_consultation_started_by_an_exec_store_with_a_driver_stays_on_exec() -
     let started = exec_store.start(&StartRequest {
         delegate: codex(Isolation::Inherit)?,
         question: "q".to_owned(),
+        attachments: Vec::new(),
         cwd: PathBuf::from("/work/project"),
         retention: Retention::Ttl,
         env: BTreeMap::new(),
@@ -835,6 +838,7 @@ async fn a_store_without_a_driver_launches_codex_over_exec() -> Result<()> {
     let started = store.start(&StartRequest {
         delegate: codex(Isolation::Inherit)?,
         question: "q".to_owned(),
+        attachments: Vec::new(),
         cwd: PathBuf::from("/work/project"),
         retention: Retention::Ttl,
         env: BTreeMap::new(),
@@ -1053,6 +1057,7 @@ fn launched_claude(store: &RunStore) -> Result<serde_json::Value> {
     let started = store.start(&StartRequest {
         delegate: claude()?,
         question: "q".to_owned(),
+        attachments: Vec::new(),
         cwd: PathBuf::from("/work/project"),
         retention: Retention::Ttl,
         env: BTreeMap::new(),
