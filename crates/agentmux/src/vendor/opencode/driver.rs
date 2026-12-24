@@ -904,17 +904,21 @@ impl TurnDriver<'_> {
     /// the event stream says whether it took the question.
     fn prompt(&mut self, question: &str) -> Result<(), Stop> {
         let path = format!("/api/session/{}/prompt", self.plan.session.id.as_str());
-        let mut prompt = json!({"id": self.question_id, "text": question});
+        let mut prompt = serde_json::Map::new();
+        prompt.insert("id".to_owned(), json!(self.question_id));
+        prompt.insert("text".to_owned(), json!(question));
         let images = self.images()?;
         if !images.is_empty() {
             let files = images.iter().map(|image| {
                 let media_type = image.media_type.media_type();
                 Ok(json!({"uri": format!("data:{media_type};base64,{}", image.base64()?)}))
             });
-            prompt["files"] = files
-                .collect::<std::io::Result<Value>>()
+            let files = files
+                .collect::<std::io::Result<Vec<_>>>()
                 .map_err(|error| unreadable_images(&error))?;
+            prompt.insert("files".to_owned(), json!(files));
         }
+        let prompt = Value::Object(prompt);
         // A question the setup left no time for is not sent, so there is nothing to wait for.
         if self.deadline_passed() && !self.notice_cancellation() {
             return Err(Stop::Failed(format!(
