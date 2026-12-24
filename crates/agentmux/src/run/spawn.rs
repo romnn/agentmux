@@ -369,7 +369,9 @@ impl RunStore {
         };
         let question = match admission.continuation() {
             None => Ok(request.question.clone()),
-            Some(continuation) => continuation.brief_in(&self.continuation_dir(&run_id), &meta.cwd),
+            Some(continuation) => {
+                continuation.brief_in(&self.continuation_dir(&run_id), &request.question)
+            }
         };
         let started = question.and_then(|question| {
             let question = with_turn_end_notice(&question);

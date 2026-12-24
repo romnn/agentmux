@@ -323,12 +323,12 @@ pub struct QuestionParams {
     /// The delegate starts with **no** conversation context and cannot see anything you have said,
     /// so restate everything it needs: the goal, the files or diff to read, the scope, and the
     /// output format you want back.
+    /// With `continues` it reads the old consultation first, so say only what to do next.
     /// A one-line question gets a one-line answer.
     pub question: String,
 
     /// The id of a settled consultation this one takes over from, such as one whose account ran
-    /// out of quota: the delegate named here first reads its transcript and working tree, so
-    /// `question` need only say what to do next.
+    /// out of quota: the delegate named here first reads its transcript and working tree.
     /// Each one's `status` names the other.
     /// Nothing else is taken over: delegate, account and permissions are this call's.
     /// `cancel` a pending automatic resume of the old one first.

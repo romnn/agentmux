@@ -343,7 +343,6 @@ fn text(body: String) -> CallToolResult {
     CallToolResult::success(vec![ContentBlock::text(body)])
 }
 
-/// The consultation `ask` and `start` begin.
 fn wait(seconds: Option<u64>, default: u64) -> Duration {
     Duration::from_secs(seconds.unwrap_or(default).min(MAX_WAIT_SECONDS))
 }
@@ -1788,7 +1787,7 @@ mod tests {
         let settled = || Script::completed(agentmux::testing::fixtures::CLAUDE_HAPPY);
         let launcher = Arc::new(ScriptedLauncher::new([settled(), settled(), settled()]));
         let env = [("PATH".to_owned(), "/usr/bin".to_owned())].into();
-        let store = Arc::new(RunStore::open(state.path(), launcher, env).or_fail()?);
+        let store = Arc::new(RunStore::open(state.path(), launcher.clone(), env).or_fail()?);
         let server = AgentMux::new(Arc::clone(&store));
         let start = |more: serde_json::Value| -> Result<_> {
             let mut arguments = serde_json::json!({
@@ -1809,6 +1808,13 @@ mod tests {
 
         let elsewhere = start(serde_json::json!({"continues": old.run_id, "cwd": other.path()}))?;
         assert_that!(elsewhere.cwd, not(eq(&old.cwd)));
+        // The old one's work is where that one ran, whichever directory the new one runs in.
+        for launch in launcher.launches().iter().skip(1) {
+            assert_that!(
+                launch.question,
+                contains_substring(format!("worked in {}, which", old.cwd.display()))
+            );
+        }
         Ok(())
     }
 
