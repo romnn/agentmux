@@ -794,8 +794,7 @@ pub fn quota_block(quota: &[AccountQuota], delegate: &Delegate) -> Vec<String> {
 /// One delegate's models, a line each: what to pass as `model`, what it runs when that differs, its
 /// name and its efforts, or what `start` would answer one it refuses.
 ///
-/// The first line says so when the CLI could not be asked, since the list is then only what the
-/// machine file defines, and an empty one does not say that there is nothing to run.
+/// The first line says so when the CLI's own models, or some of them, may be missing.
 #[must_use]
 pub fn model_catalog(catalog: &ModelCatalog) -> Vec<String> {
     let ModelCatalog {
@@ -808,9 +807,9 @@ pub fn model_catalog(catalog: &ModelCatalog) -> Vec<String> {
         || "the CLI's own login".to_owned(),
         |account| format!("account {account}"),
     );
-    let incomplete = incomplete.as_ref().map_or_else(String::new, |reason| {
-        format!(", without the CLI's own: {reason}")
-    });
+    let incomplete = incomplete
+        .as_ref()
+        .map_or_else(String::new, |reason| format!(", maybe more: {reason}"));
     let mut lines = vec![format!(
         "{vendor} on {account}: {} model(s){incomplete}",
         models.len()

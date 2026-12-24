@@ -206,7 +206,8 @@ fn opencode_lists_each_name_as_start_treats_it() -> Result<()> {
     )?;
 
     let catalog = machine.models(Vendor::Opencode, None)?;
-    assert_that!(catalog.incomplete, none());
+    // opencode may still have been loading a provider when it answered.
+    assert_that!(catalog.incomplete, some(contains_substring("ask again")));
     let outcomes: Vec<String> = catalog
         .models
         .iter()
@@ -273,19 +274,18 @@ fn opencode_lists_each_name_as_start_treats_it() -> Result<()> {
     Ok(())
 }
 
-/// What the machine file defines is listed whether or not opencode can be asked, and the list says
-/// when it holds nothing else.
+/// What the machine file defines is listed whether or not the CLI can be asked, and the list says
+/// that more may be missing.
 #[gtest]
 fn a_list_without_the_clis_own_models_says_so() -> Result<()> {
     let machine = Machine::new(OPENCODE_PROVIDERS)?;
-    machine.cli("opencode", "exit 0\n")?;
+    machine.cli("opencode", "echo 'no home' >&2; exit 3\n")?;
 
     let mut catalog = machine.models(Vendor::Opencode, None)?;
-    assert_that!(catalog.incomplete, some(contains_substring("ask again")));
     assert_that!(
         agentmux::report::model_catalog(&catalog).first(),
         some(contains_substring(
-            "7 model(s), without the CLI's own: opencode listed none"
+            "7 model(s), maybe more: `opencode` failed: no home"
         ))
     );
 
@@ -301,7 +301,8 @@ fn a_list_without_the_clis_own_models_says_so() -> Result<()> {
 }
 
 /// A name the machine file rewrites is described by the model that runs, not by what the CLI lists
-/// under that name, and a blocked model says what to use instead.
+/// under that name, which leaves that model its full identifier, and a blocked model says what to
+/// use instead.
 #[gtest]
 fn claude_lists_an_alias_as_the_model_it_runs() -> Result<()> {
     let machine = Machine::new(indoc::indoc! {r#"
@@ -328,7 +329,9 @@ fn claude_lists_an_alias_as_the_model_it_runs() -> Result<()> {
             "models": [
                 {"model": "deep", "runs": "claude-deep-9", "name": "Deep 9", "efforts": ["high"]},
                 {"model": "new", "runs": "claude-unlisted"},
+                {"model": "claude-deep-9-1", "name": "Deep 9.1"},
                 {"model": "steady", "name": "Deep 9", "efforts": ["high"]},
+                {"model": "claude-deep-9", "name": "Deep 9", "efforts": ["high"]},
                 {"model": "tiny", "refused": "claude model \"tiny\" is blocked by this machine's \
                     agentmux configuration; use model \"deep\" instead. No delegate was launched."},
             ],
@@ -357,12 +360,6 @@ fn a_cli_that_cannot_be_asked_is_not_one_without_models() -> Result<()> {
     assert_that!(
         machine.models(Vendor::Codex, None)?.incomplete,
         some(contains_substring("ended without listing its models"))
-    );
-
-    machine.cli("opencode", "exit 0\n")?;
-    assert_that!(
-        machine.models(Vendor::Opencode, None)?.incomplete,
-        some(contains_substring("ask again"))
     );
     Ok(())
 }

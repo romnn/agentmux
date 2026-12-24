@@ -525,6 +525,33 @@ pub struct QuestionArgs {
     pub label: Option<RunLabel>,
 }
 
+/// The directory a delegate reads from, made absolute: `cwd`, a command's `--cwd`, or else
+/// `continued`, that of the consultation a new one takes over from, or else the current directory.
+///
+/// Absolute because the consultation outlives this process: a follow-up from another directory
+/// must read the same checkout, and a path recorded relative to this one would silently resolve
+/// elsewhere.
+///
+/// # Errors
+///
+/// Returns an error when the current directory cannot be determined, or the directory is not one.
+pub fn working_dir(cwd: Option<&Path>, continued: Option<PathBuf>) -> Result<PathBuf> {
+    let dir = match (cwd, continued) {
+        (Some(dir), _) => std::path::absolute(dir)
+            .wrap_err_with(|| format!("resolving --cwd {}", dir.display()))?,
+        (None, Some(continued)) => continued,
+        (None, None) => std::env::current_dir().wrap_err("determining the working directory")?,
+    };
+    if !dir.is_dir() {
+        bail!(
+            "--cwd {} is not a directory. Pass the path of the checkout the delegate should \
+             read.",
+            dir.display()
+        );
+    }
+    Ok(dir)
+}
+
 impl QuestionArgs {
     /// Read the question from wherever it was supplied.
     ///
@@ -534,36 +561,6 @@ impl QuestionArgs {
     /// empty — a delegate given an empty brief burns money to say nothing.
     pub fn text(&self) -> Result<String> {
         supplied_text(self.question.as_deref(), self.file.as_deref())
-    }
-
-    /// The directory the delegate reads from, made absolute: `--cwd`, or else `continued`, that
-    /// of the consultation this one takes over from, or else the current directory.
-    ///
-    /// Absolute because the consultation outlives this process: a follow-up from another
-    /// directory must read the same checkout, and a path recorded relative to this one would
-    /// silently resolve elsewhere.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the current directory cannot be determined, or `--cwd` is not a
-    /// directory.
-    pub fn working_dir(&self, continued: Option<PathBuf>) -> Result<PathBuf> {
-        let dir = match (&self.cwd, continued) {
-            (Some(dir), _) => std::path::absolute(dir)
-                .wrap_err_with(|| format!("resolving --cwd {}", dir.display()))?,
-            (None, Some(continued)) => continued,
-            (None, None) => {
-                std::env::current_dir().wrap_err("determining the working directory")?
-            }
-        };
-        if !dir.is_dir() {
-            bail!(
-                "--cwd {} is not a directory. Pass the path of the checkout the delegate should \
-                 read.",
-                dir.display()
-            );
-        }
-        Ok(dir)
     }
 
     /// The extra environment, parsed from `KEY=VALUE` pairs.

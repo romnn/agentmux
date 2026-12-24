@@ -39,9 +39,8 @@ pub struct ModelCatalog {
     /// The machine file's aliases, the models it declares, and then what the CLI listed, in its
     /// order.
     pub models: Vec<ListedModel>,
-    /// Why the CLI's own models are not among them, when it could not be asked.
-    ///
-    /// That says nothing about what it can run.
+    /// Why the CLI's own models, or some of them, may not be among them: it could not be asked, or
+    /// it does not say whether it listed all.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub incomplete: Option<String>,
 }
@@ -130,22 +129,19 @@ pub(crate) struct Query<'a> {
 }
 
 impl Query<'_> {
-    /// The models the machine file declares for the vendor, then the ones its CLI lists, and why
-    /// the CLI's are missing when it could not be asked.
+    /// The models the vendor's module finds, and why any may be missing.
     pub(crate) fn known(self) -> (Vec<NativeModel>, Option<String>) {
-        let mut known = Vec::new();
         let listed = match self.admitted.delegate.vendor() {
             Vendor::Claude => claude::models::list(&self),
             Vendor::Codex => codex::models::list(&self),
             Vendor::Agy => agy::models::list(self),
             Vendor::Pi => pi::models::list(self),
-            Vendor::Opencode => {
-                known.extend(opencode::models::declared(&self.config.opencode));
-                opencode::models::list(self)
-            }
+            Vendor::Opencode => return opencode::models::known(self),
         };
-        let incomplete = listed.map(|listed| known.extend(listed)).err();
-        (known, incomplete)
+        match listed {
+            Ok(models) => (models, None),
+            Err(reason) => (Vec::new(), Some(reason)),
+        }
     }
 
     /// The lines the CLI prints for `args` in `env`, once it has exited without a failure.

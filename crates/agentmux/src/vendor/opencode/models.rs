@@ -4,8 +4,24 @@
 use crate::config::OpencodeConfig;
 use crate::models::{NativeModel, Query};
 
+/// The models of both kinds, and why one of opencode's own may be missing, which is never ruled
+/// out: `opencode models` prints what its providers had loaded by the time it looked.
+pub(crate) fn known(query: Query<'_>) -> (Vec<NativeModel>, Option<String>) {
+    let mut models: Vec<NativeModel> = declared(&query.config.opencode).collect();
+    let missing = match list(query) {
+        Ok(own) => {
+            models.extend(own);
+            "opencode lists only what its providers have loaded by then, so ask again for a model \
+             that is not here"
+                .to_owned()
+        }
+        Err(reason) => reason,
+    };
+    (models, Some(missing))
+}
+
 /// The models `config` declares, each under its provider's id, with the efforts it names.
-pub(crate) fn declared(config: &OpencodeConfig) -> impl Iterator<Item = NativeModel> {
+fn declared(config: &OpencodeConfig) -> impl Iterator<Item = NativeModel> {
     config.providers.iter().flat_map(|(id, provider)| {
         provider
             .models
@@ -20,7 +36,7 @@ pub(crate) fn declared(config: &OpencodeConfig) -> impl Iterator<Item = NativeMo
 }
 
 /// The models `opencode models` prints, in a home of its own as a consultation has.
-pub(crate) fn list(mut query: Query<'_>) -> Result<Vec<NativeModel>, String> {
+fn list(mut query: Query<'_>) -> Result<Vec<NativeModel>, String> {
     let home =
         tempfile::tempdir().map_err(|error| format!("cannot make a home for opencode: {error}"))?;
     let mut env = std::mem::take(&mut query.admitted.env);
@@ -35,14 +51,8 @@ pub(crate) fn list(mut query: Query<'_>) -> Result<Vec<NativeModel>, String> {
     env.extend(super::driver::home_env(home.path(), user_config.as_deref()));
     // Without `--standalone` opencode starts a service that every opencode on the machine shares.
     let args = ["models", "--standalone"].map(str::to_owned);
-    let lines = query.output(&args, &env)?;
-    if lines.is_empty() {
-        return Err(
-            "opencode listed none, which it can do before its providers have loaded; ask again"
-                .to_owned(),
-        );
-    }
-    Ok(lines
+    Ok(query
+        .output(&args, &env)?
         .into_iter()
         .filter(|line| line.contains('/'))
         .map(|id| NativeModel {

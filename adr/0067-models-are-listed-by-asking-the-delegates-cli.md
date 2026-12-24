@@ -25,12 +25,13 @@ That holds for an alias as for the name it stands for, since both are resolved b
 
 **A CLI that could not be asked is reported as that, never as one without models.**
 That covers a CLI that is missing, fails or does not answer, and an account that names its own endpoint for Claude or Codex, whose CLI would list the vendor's models instead of the endpoint's.
-opencode can exit successfully with an empty list before its providers have loaded, so an empty list of its own is reported the same way.
 The catalog then holds only the names the machine file defines and says why it is `incomplete`, which is how a caller tells a partial list from a complete one.
+opencode prints what its providers had loaded by the time it looked, even nothing, and does not say whether that was all, so its catalog always says so.
 
 ## Consequences
 
-- A listed model can still be refused by its provider when a turn runs.
+- A listed model can still be refused by its provider when a turn runs, and an alias can still name one the CLI no longer offers.
+  Neither is marked, since a CLI may take an identifier it does not list, as Claude Code does.
 - `opencode models` runs with `--standalone`, since it would otherwise start a service that every opencode on the machine shares.
 - An isolated Codex consultation runs over `codex exec`, while its list comes from the app-server, which cannot ignore the user's configuration.
   The query names Codex's own provider, as such a consultation uses, so the two differ only for a user whose configuration names a catalog of its own, with `model_catalog_json` or `model_providers.openai.model_catalog_url`: the app-server honours either, and an isolated `codex exec` skips both.

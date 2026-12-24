@@ -309,7 +309,8 @@ providers, then the CLI's own. Each name is put to the checks `start` makes, so 
 would refuse is listed as `refused` with the same answer: a blocked model, or a model of an opencode
 provider whose key is not set. When the CLI cannot be asked, the list holds only the names the
 machine file defines and says why it is `incomplete`, which does not mean that there are no other
-models. Why is in [ADR 0067](adr/0067-models-are-listed-by-asking-the-delegates-cli.md).
+models. An opencode list always says so, because opencode lists only the providers it has loaded by
+then: ask again for a model that is missing. Why is in [ADR 0067](adr/0067-models-are-listed-by-asking-the-delegates-cli.md).
 
 ### Model rewrites
 

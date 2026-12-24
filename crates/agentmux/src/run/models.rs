@@ -63,7 +63,13 @@ impl RunStore {
         let mut names: Vec<String> = Vec::new();
         for name in aliases
             .map(|(alias, _)| alias.to_string())
-            .chain(known.iter().map(|model| model.id.clone()))
+            // A CLI takes the full identifier it gives for a name as well as the name.
+            .chain(known.iter().flat_map(|model| {
+                [Some(&model.id), model.resolved.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+            }))
         {
             if !names.contains(&name) {
                 names.push(name);
