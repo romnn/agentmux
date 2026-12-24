@@ -582,7 +582,7 @@ fn images_go_only_to_a_model_that_takes_them() -> Result<()> {
         )
     };
 
-    let asked = run_with(json!(["text", "image"]))?;
+    let asked = run_with(json!(["text", "image/png"]))?;
     expect_that!(asked.outcome, eq(&DriverOutcome::TurnEnded));
     expect_that!(
         asked.requests.last().map(|prompt| &prompt.body["files"]),

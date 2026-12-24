@@ -23,7 +23,7 @@ A new way to launch a delegate does not compile until it answers.
 Those that refuse today are a Claude without a supervisor and agy without ACP, which every `workspace_write` turn is.
 
 **pi, Codex and opencode are asked whether the model takes images.**
-The first two put a line of text in an image's place for a model that takes none, opencode leaves the image out, and the model answers without having seen it, so their drivers refuse the turn instead.
+All three put a line of text in an image's place for a model that takes none, and the model answers without having seen it, so their drivers refuse the turn instead.
 opencode lists every model of a provider `agentmux.toml` defines as one that takes images, so there the endpoint's own refusal stands.
 For the other CLIs the vendor's own refusal stands.
 
@@ -43,3 +43,4 @@ Their MCP tools, and `continue_fresh`, refuse `attachments`, which would otherwi
   Neither is one on a model Codex does not list, such as a versioned name it resolves by prefix to an entry of a custom catalog.
 - A file is checked by its first bytes alone; one cut short is the vendor's to refuse.
 - A CLI that echoes its input writes the images into the turn's capture.
+- Once the images of an opencode session pass about 25 MiB, opencode sends the newest and puts a note in the place of the older ones.
