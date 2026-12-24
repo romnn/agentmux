@@ -132,7 +132,7 @@ fn run_with<W: std::io::Write + Send + 'static, R: Send + 'static>(
     let (from_server, server_out) = std::io::pipe().or_fail()?;
     let script: Script<R> = Box::new(script);
     let server = std::thread::spawn(move || {
-        let mut peer = Peer::new(BufReader::new(server_in), server_out);
+        let mut peer = Peer::new(server_in, server_out);
         let script_outcome = script(&mut peer);
         let drained = match &script_outcome {
             Ok(_) => peer.drain_until_closed(),
@@ -1213,7 +1213,7 @@ fn a_server_that_stops_reading_cannot_stall_the_turn() -> Result<()> {
 
     // Answers setup, then reads nothing more until the test has seen the driver finish.
     let server = std::thread::spawn(move || -> std::result::Result<(), PeerError> {
-        let mut peer = Peer::new(BufReader::new(server_in), server_out);
+        let mut peer = Peer::new(server_in, server_out);
         peer.open_thread(THREAD_ID)?;
         peer.start_turn(THREAD_ID, TURN_ID)?;
         signal(&started_tx);

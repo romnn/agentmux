@@ -1,6 +1,6 @@
 //! The server's end of one conversation, driven step by step by a test.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead as _, BufReader, Read, Write};
 use std::marker::PhantomData;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
@@ -174,13 +174,13 @@ impl Peer {
     /// The reading happens on a thread of its own, one line whenever the script waits for one,
     /// and ends when the client closes its output.
     pub fn new(
-        from_client: impl BufRead + Send + 'static,
+        from_client: impl Read + Send + 'static,
         to_client: impl Write + Send + 'static,
     ) -> Self {
         let (read_requests_sender, read_requests_receiver) = channel::<()>();
         let (read_results_sender, read_results_receiver) = channel();
         std::thread::spawn(move || {
-            let mut from_client = from_client;
+            let mut from_client = BufReader::new(from_client);
             for () in read_requests_receiver {
                 let mut line = String::new();
                 let read = match from_client.read_line(&mut line) {
@@ -548,8 +548,7 @@ mod tests {
     fn test_connection() -> Result<Connection> {
         let (from_client, to_peer) = std::io::pipe().or_fail()?;
         let (from_peer, to_client) = std::io::pipe().or_fail()?;
-        let peer =
-            Peer::new(BufReader::new(from_client), to_client).with_timeout(Duration::from_secs(5));
+        let peer = Peer::new(from_client, to_client).with_timeout(Duration::from_secs(5));
         Ok(Connection {
             peer,
             client_writer: to_peer,
