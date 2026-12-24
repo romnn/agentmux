@@ -187,6 +187,33 @@ pub(super) fn thread_resume_params(
     }
 }
 
+/// `thread/fork`'s parameters, for the first turn of a fork: `thread/resume`'s, for a new thread
+/// that begins with `session`'s history.
+pub(super) fn thread_fork_params(
+    session: &SessionRef,
+    model: &str,
+    cwd: &str,
+    sandbox: SandboxMode,
+) -> wire::ThreadForkParams {
+    wire::ThreadForkParams {
+        thread_id: session.as_str().to_owned(),
+        model: Some(model.to_owned()),
+        cwd: Some(cwd.to_owned()),
+        sandbox: Some(sandbox_mode(sandbox)),
+        approval_policy: Some(never_ask()),
+        ephemeral: Some(false),
+        exclude_turns: Some(true),
+        approvals_reviewer: Some(user_reviews()),
+        base_instructions: None,
+        config: None,
+        developer_instructions: None,
+        last_turn_id: None,
+        model_provider: None,
+        service_tier: None,
+        thread_source: None,
+    }
+}
+
 /// The single text input both `turn/start` and `turn/steer` carry.
 fn text_input(text: &str) -> Vec<wire::UserInput> {
     vec![wire::UserInput::Text(Box::new(wire::TextUserInput {

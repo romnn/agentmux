@@ -1038,6 +1038,14 @@ impl Method for ThreadFork {
     const METHOD: &'static str = "thread/fork";
 }
 
+impl TypedParams for ThreadFork {
+    type Params = types::ThreadForkParams;
+}
+
+impl TypedResponse for ThreadFork {
+    type Response = types::ThreadForkResponse;
+}
+
 impl Request for ThreadFork {}
 
 impl ClientRequest for ThreadFork {}
@@ -2854,8 +2862,8 @@ pub enum AnyClientRequest<'a> {
     ThreadCompactStart,
     /// `thread/delete`, which agentmux does not decode.
     ThreadDelete,
-    /// `thread/fork`, which agentmux does not decode.
-    ThreadFork,
+    /// `thread/fork`.
+    ThreadFork(RawParams<'a, ThreadFork>),
     /// `thread/goal/clear`, which agentmux does not decode.
     ThreadGoalClear,
     /// `thread/goal/get`, which agentmux does not decode.
@@ -3000,7 +3008,7 @@ impl<'a> AnyClientRequest<'a> {
             ThreadAttachmentOwnerList::METHOD => Self::ThreadAttachmentOwnerList,
             ThreadCompactStart::METHOD => Self::ThreadCompactStart,
             ThreadDelete::METHOD => Self::ThreadDelete,
-            ThreadFork::METHOD => Self::ThreadFork,
+            ThreadFork::METHOD => Self::ThreadFork(RawParams::new(params)),
             ThreadGoalClear::METHOD => Self::ThreadGoalClear,
             ThreadGoalGet::METHOD => Self::ThreadGoalGet,
             ThreadGoalSet::METHOD => Self::ThreadGoalSet,
@@ -3118,7 +3126,7 @@ impl<'a> AnyClientRequest<'a> {
             Self::ThreadAttachmentOwnerList => ThreadAttachmentOwnerList::METHOD,
             Self::ThreadCompactStart => ThreadCompactStart::METHOD,
             Self::ThreadDelete => ThreadDelete::METHOD,
-            Self::ThreadFork => ThreadFork::METHOD,
+            Self::ThreadFork(_) => ThreadFork::METHOD,
             Self::ThreadGoalClear => ThreadGoalClear::METHOD,
             Self::ThreadGoalGet => ThreadGoalGet::METHOD,
             Self::ThreadGoalSet => ThreadGoalSet::METHOD,

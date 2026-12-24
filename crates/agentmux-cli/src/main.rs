@@ -20,8 +20,8 @@ use color_eyre::eyre::{Result, WrapErr as _, bail};
 use strum::VariantArray as _;
 
 use crate::cli::{
-    Cli, CodexLaunchArg, Command, ContinueFreshArgs, DelegateArgs, McpArgs, QuestionArgs, RunIdArg,
-    SteerArgs,
+    Cli, CodexLaunchArg, Command, ContinueFreshArgs, DelegateArgs, FollowUpArgs, McpArgs,
+    NextQuestionArgs, QuestionArgs, RunIdArg, SteerArgs,
 };
 
 /// musl's allocator serialises enough under the multi-threaded runtime to show up in wall-clock
@@ -52,6 +52,33 @@ fn begin(store: &RunStore, delegate: &DelegateArgs, question: &QuestionArgs) -> 
         Some(id) => store.start_continuing(id, &request)?,
         None => store.start(&request)?,
     })
+}
+
+async fn follow_up(store: &RunStore, args: &FollowUpArgs, json: bool) -> Result<()> {
+    let FollowUpArgs { next, wait } = args;
+    let status = store.follow_up_with(
+        next.run_id.id(),
+        &next.text()?,
+        &next.attach,
+        next.permissions.options()?,
+        next.label.as_ref(),
+    )?;
+    let waited = store
+        .wait_until_terminal(&status.run_id, Duration::from_secs(*wait))
+        .await?;
+    report::answer(store, &status.run_id, json)?;
+    exit_as(report::WaitStatus::of_turn(waited))
+}
+
+fn fork(store: &RunStore, args: &NextQuestionArgs, json: bool) -> Result<()> {
+    let status = store.fork(
+        args.run_id.id(),
+        &args.text()?,
+        &args.attach,
+        args.permissions.options()?,
+        args.label.as_ref(),
+    )?;
+    report::status(&status, json)
 }
 
 fn continue_fresh(store: &RunStore, args: &ContinueFreshArgs, json: bool) -> Result<()> {
@@ -191,20 +218,8 @@ async fn run_command(cli: Cli, store: RunStore) -> Result<()> {
             let (status, page) = store.view(args.run_id.id(), args.offset, args.max_bytes)?;
             report::transcript(&status, &page, cli.json)
         }
-        Command::FollowUp(args) => {
-            let status = store.follow_up_with(
-                args.run_id.id(),
-                &args.text()?,
-                &args.attach,
-                args.permissions.options()?,
-                args.label.as_ref(),
-            )?;
-            let waited = store
-                .wait_until_terminal(&status.run_id, Duration::from_secs(args.wait))
-                .await?;
-            report::answer(&store, &status.run_id, cli.json)?;
-            exit_as(report::WaitStatus::of_turn(waited))
-        }
+        Command::FollowUp(args) => follow_up(&store, &args, cli.json).await,
+        Command::Fork(args) => fork(&store, &args, cli.json),
         Command::ContinueFresh(args) => continue_fresh(&store, &args, cli.json),
         Command::QueueFollowUp(args) => {
             let entry = store.queue_follow_up(args.run_id.id(), &args.text()?)?;

@@ -15,6 +15,9 @@
 - **A question can be asked with images,** PNG or JPEG: `--attach` on `start`, `ask` and `follow-up`,
   and `attachments` on their MCP tools, for `claude`, `codex`, `agy` and `pi` delegates.
 
+- **A finished consultation can be forked:** `agentmux fork` and the `fork` tool ask it something in a
+  new consultation whose delegate remembers everything, and leave the old one as it is.
+
 - **agy still finds the files it kept in earlier turns of a consultation,** such as its artifacts,
   where it recorded them under a path that was gone by the next turn.
 

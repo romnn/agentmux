@@ -1481,3 +1481,96 @@ fn cancel_stops_a_pending_automatic_resume() -> Result<()> {
     );
     Ok(())
 }
+
+/// The session `fixtures::CLAUDE_HAPPY` announces.
+const HAPPY_SESSION: &str = "85ff2d6a-ec24-47cf-a4f8-486a5bb06814";
+
+impl Machine {
+    /// Have the fake answer at once, but its second run, the fork's, as a CLI that takes its time to
+    /// read the session it forks: it says nothing until it is released, and then answers in a
+    /// session of its own.
+    fn forked_late(&self) -> Result<()> {
+        let fork = serde_json::json!({
+            "release_path": self.release,
+            "stdout_on_release": fixtures::CLAUDE_HAPPY
+                .replace(HAPPY_SESSION, "9f1c21f8-1b3d-4a7e-9a0c-2d6f4b8e5c10"),
+        });
+        let answer = serde_json::json!({ "stdout": fixtures::CLAUDE_HAPPY });
+        let config = serde_json::json!({
+            "stdout": fixtures::CLAUDE_HAPPY,
+            "sessions_in": self.root.path(),
+            "later": [fork, answer],
+        });
+        std::fs::write(self.bin.join("fake-delegate.json"), config.to_string()).or_fail()
+    }
+
+    /// Start a consultation and wait until its first turn has settled.
+    fn start_and_settle(&self) -> Result<String> {
+        let run_id = self.start()?;
+        verify_that!(
+            until_exists(&self.marker(&run_id), Duration::from_secs(20)),
+            eq(true)
+        )?;
+        Ok(run_id)
+    }
+
+    /// Fork the consultation, and return the fork's id once its CLI has been started.
+    fn fork_and_start(&self, run_id: &str) -> Result<String> {
+        let forked = run_in_background(self.agentmux(&["fork", "--json", run_id, "And fast?"]))?;
+        let fork = started_run(&forked.finish(COMMAND_LIMIT)?)?;
+        let launch = self.run_dir(&fork).join("turns/0001/launch.json");
+        verify_that!(until_exists(&launch, Duration::from_secs(20)), eq(true))?;
+        Ok(fork)
+    }
+}
+
+/// Whether a fork has read the session is told by the fork's own turn, so one whose supervisor
+/// died is waited for all the same.
+#[gtest]
+fn a_fork_whose_supervisor_died_is_still_waited_for() -> Result<()> {
+    let machine = machine(&FakeRun {
+        stdout: fixtures::CLAUDE_HAPPY,
+        stderr: "",
+        exit_code: 0,
+    })?;
+    machine.forked_late()?;
+    let run_id = machine.start_and_settle()?;
+    let fork = machine.fork_and_start(&run_id)?;
+
+    let supervisor = supervisor_pid(&machine, &fork)?;
+    let mut system = sysinfo::System::new().or_fail()?;
+    let pid = sysinfo::Pid::from_u32(supervisor);
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+    assert_that!(
+        system.process(pid).is_some_and(sysinfo::Process::kill),
+        eq(true)
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while is_running(supervisor) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_that!(is_running(supervisor), eq(false));
+
+    let following =
+        run_in_background(machine.agentmux(&["follow-up", &run_id, "--wait", "50", "And again."]))?;
+    // The supervisor of that turn says so once it has asked, and has started no delegate.
+    let turn = machine.run_dir(&run_id).join("turns/0002");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let waits = || {
+        std::fs::read_to_string(turn.join("supervisor.log")).is_ok_and(|log| log.contains(&fork))
+    };
+    while !waits() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_that!(waits(), eq(true));
+    assert_that!(turn.join("launch.json").exists(), eq(false));
+
+    machine.release()?;
+    let followed = following.finish(COMMAND_LIMIT)?;
+    assert_that!(followed.status.code(), some(eq(0)), "{}", followed.stderr);
+    // The fork's turn is left to its next reader, as any turn whose supervisor died.
+    let waited = machine.spawn_wait(&fork, &[])?;
+    let waited = waited.finish(Duration::from_secs(20))?;
+    assert_that!(waited.status.code(), some(eq(0)));
+    Ok(())
+}

@@ -31,6 +31,9 @@
 //! the end of its supervisor's work: it waits, and resumes the consultation as the next turn,
 //! which gets a supervisor of its own.
 //!
+//! A turn of a consultation that was forked starts its delegate once the fork's CLI has read the
+//! session that delegate goes on with ([`super::fork`]).
+//!
 //! A Claude turn reading stream-json input has its supervisor hold its input too: the write end
 //! of the pipe that is Claude's stdin, through which it writes the question and each steer
 //! ([`super::claude_input`]).
@@ -51,6 +54,7 @@ use crate::launch::{LaunchInput, LaunchSpec, Launched, ProcessLauncher};
 use super::auto_resume::Resumption;
 use super::claude_input::{self, ClaudeInput, question_content};
 use super::error::RunError;
+use super::id::RunId;
 use super::layout::TurnDir;
 use super::records::{
     ExitRecord, InvocationRecord, LaunchMode, LaunchRecord, SupervisorPhase, SupervisorPlan,
@@ -209,6 +213,9 @@ enum Admission {
     Recorded,
     /// The turn is not this supervisor's.
     Refused(String),
+    /// Nothing was started, because the CLI of this fork of the consultation has yet to read the
+    /// session the delegate would change.
+    BeingForked(RunId),
 }
 
 impl RunStore {
@@ -235,10 +242,24 @@ impl RunStore {
 
     async fn supervise_turn(&self, plan: &SupervisorPlan) -> Result<Supervised, RunError> {
         let turn = self.turn_dir(&plan.run_id, plan.turn_index);
-        let (delegate, mut input) = match self.admit(plan, &turn)? {
-            Admission::Running { delegate, input } => (delegate, input),
-            Admission::Recorded => return self.settle_supervised(plan),
-            Admission::Refused(reason) => return Ok(Supervised::Refused(reason)),
+        let mut waited_for = None;
+        let (delegate, mut input) = loop {
+            match self.admit(plan, &turn)? {
+                Admission::Running { delegate, input } => break (delegate, input),
+                Admission::Recorded => return self.settle_supervised(plan),
+                Admission::Refused(reason) => return Ok(Supervised::Refused(reason)),
+                // Asked again without the run's lock held meanwhile, so the consultation can be
+                // read and the turn cancelled.
+                Admission::BeingForked(fork) => {
+                    if waited_for.as_ref() != Some(&fork) {
+                        eprintln!(
+                            "agentmux: the delegate starts once the fork {fork} has read the session"
+                        );
+                        waited_for = Some(fork);
+                    }
+                    tokio::time::sleep(POLL).await;
+                }
+            }
         };
 
         // Watch until the delegate has gone, or a cancellation has been carried out, serving its
@@ -280,8 +301,10 @@ impl RunStore {
     /// record is there, or that caller died before writing it and the turn is not this one's.
     /// The delegate is spawned and recorded under one hold, so no observer that takes the lock
     /// ever finds it spawned and unrecorded.
+    ///
+    /// None is started while a fork's CLI has yet to read the session ([`super::fork`]).
     fn admit(&self, plan: &SupervisorPlan, turn: &TurnDir) -> Result<Admission, RunError> {
-        let _run = self.lock(&plan.run_id)?;
+        let run = self.lock(&plan.run_id)?;
         let Some(mut record) =
             read_json::<SupervisorRecord>(&turn.supervisor())?.filter(|record| {
                 record.launch_id == plan.launch_id && is_this_process(record.launched)
@@ -306,6 +329,9 @@ impl RunStore {
             let (_, events_len) = read_complete_records(&turn.events(), None)?;
             write_json_once(&turn.exit(), &ExitRecord::Cancelled { events_len })?;
             return Ok(Admission::Recorded);
+        }
+        if let Some(fork) = run.fork_reading()? {
+            return Ok(Admission::BeingForked(fork));
         }
 
         // A Claude turn reading stream-json input is given its input through a pipe this
@@ -472,6 +498,93 @@ mod tests {
             some(eq(SupervisorPhase::Prepared))
         );
         assert_that!(launcher.launches(), is_empty());
+        Ok(())
+    }
+
+    /// Run the supervisor of `run_id`'s turn `index` in this process, until the turn is settled.
+    async fn supervise_here(store: &RunStore, run_id: &RunId, index: u32) -> Result<()> {
+        let turn = store.turn_dir(run_id, index);
+        let plan = read_json::<SupervisorPlan>(&turn.supervisor_plan_path())?.or_fail()?;
+        let mut record = read_json::<SupervisorRecord>(&turn.supervisor())?.or_fail()?;
+        record.launched.pid = std::process::id();
+        write_json(&turn.supervisor(), &record)?;
+        let supervised = store.supervise_turn(&plan).await?;
+        verify_that!(matches!(supervised, super::Supervised::Settled), eq(true))
+    }
+
+    /// A turn's delegate goes on with the consultation's session, so it is started only once the
+    /// CLI of a fork of that session has one of its own, however long that takes.
+    #[gtest]
+    #[tokio::test(start_paused = true)]
+    async fn a_delegate_starts_once_a_fork_has_read_its_session() -> Result<()> {
+        let dir = tempfile::tempdir().or_fail()?;
+        let dir = dir.path();
+        let answer = Script::completed(indoc::indoc! {r#"
+            {"type":"thread.started","thread_id":"t-1"}
+            {"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Yes."}}
+            {"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}
+        "#});
+        // A scripted supervisor starts nothing, so a turn takes two launches: its supervisor's,
+        // and its delegate's once the test has run that supervisor in its place.
+        let launcher = Arc::new(
+            ScriptedLauncher::new([
+                Script::running(""),
+                answer.clone(),
+                // The fork's supervisor, which nothing runs, so its CLI announces nothing.
+                Script::running(""),
+                Script::running(""),
+                answer,
+            ])
+            .saving_sessions_in(dir),
+        );
+        let env = BTreeMap::from([
+            ("PATH".to_owned(), "/usr/bin".to_owned()),
+            ("HOME".to_owned(), dir.join("home").display().to_string()),
+        ]);
+        let store = RunStore::open(dir.join("state"), Arc::clone(&launcher) as Arc<_>, env)?
+            .with_supervisor("/opt/agentmux");
+        let source = store
+            .start(&StartRequest {
+                delegate: Delegate {
+                    model: ModelId::parse("gpt-6-astra").or_fail()?,
+                    effort: None,
+                    account: AccountChoice::Default,
+                    isolation: Some(Isolation::Inherit),
+                    permissions: Permissions::Codex(CodexPermissions::default()),
+                },
+                question: "Is it sound?".to_owned(),
+                attachments: Vec::new(),
+                cwd: dir.join("project"),
+                retention: Retention::Ttl,
+                env: BTreeMap::new(),
+                billing: None,
+                force_codex_exec: false,
+                label: None,
+            })?
+            .run_id;
+        supervise_here(&store, &source, 0).await?;
+        let same = crate::delegate::PermissionOptions::default();
+        let fork = store.fork(&source, "And fast?", &[], same, None)?.run_id;
+        store.follow_up(&source, "And now?")?;
+        let launched = launcher.launches().len();
+
+        let waiting = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            supervise_here(&store, &source, 1),
+        );
+        assert_that!(waiting.await.is_err(), eq(true));
+        assert_that!(launcher.launches(), len(eq(launched)));
+
+        let session = indoc::indoc! {r#"
+            {"type":"thread.started","thread_id":"t-2"}
+        "#};
+        std::fs::write(store.turn_dir(&fork, 0).events(), session).or_fail()?;
+        supervise_here(&store, &source, 1).await?;
+        assert_that!(launcher.launches(), len(eq(launched + 1)));
+        assert_that!(
+            store.status(&source)?.outcome,
+            matches_pattern!(Outcome::Completed { .. })
+        );
         Ok(())
     }
 

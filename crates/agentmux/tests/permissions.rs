@@ -13,8 +13,8 @@ use agentmux::appserver::DriverPlan;
 use agentmux::config::{Config, ConfigError, PermissionRefusal};
 use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{
-    AccountAlias, AccountChoice, Delegate, DelegateError, Effort, Invocation, Isolation, ModelId,
-    PermissionOptions, Permissions, SessionRef, TurnPlan, Vendor,
+    AccountAlias, AccountChoice, Delegate, DelegateError, Effort, FromSession, Invocation,
+    Isolation, ModelId, PermissionOptions, Permissions, SessionRef, TurnPlan, Vendor,
 };
 use agentmux::run::{ListFilter, NotResumable, Retention, RunError, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher, fixtures};
@@ -87,17 +87,17 @@ fn host_env() -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Build one turn of `delegate` under `config`, resuming `resume` when given.
+/// Build one turn of `delegate` under `config`, taking up `from_session` when given.
 fn build(
     delegate: &Delegate,
     config: &Config,
-    resume: Option<&SessionRef>,
+    from_session: Option<&FromSession>,
 ) -> std::result::Result<Invocation, DelegateError> {
     let extra_env = BTreeMap::new();
     let plan = TurnPlan {
         question_path: Path::new("/runs/r/turns/0001/question.md"),
         last_message_path: Path::new("/runs/r/turns/0001/last-message.md"),
-        resume,
+        from_session,
         extra_env: &extra_env,
         billing: None,
         read_dirs: &[],
@@ -583,14 +583,21 @@ fn an_opencode_delegate_loads_the_users_configuration_only_when_asked() -> Resul
 }
 
 /// Each Codex sandbox and network choice reaches `codex exec` in the spelling that release takes,
-/// on a new session and on a resume, which refuses `--sandbox`.
+/// on a new session and on a resume or a fork, which refuse `--sandbox`.
 #[gtest]
 fn codex_sandbox_and_network_reach_exec_on_start_and_resume() -> Result<()> {
     let config = Config::default();
     let session = SessionRef::parse("01a0784a-915b-7d92-a381-b53d765296c4").or_fail()?;
 
-    for resume in [None, Some(&session)] {
-        let label = if resume.is_some() { "resume" } else { "start" };
+    let (resume, fork) = (
+        FromSession::Resume(session.clone()),
+        FromSession::Fork(session),
+    );
+    for (label, resume) in [
+        ("start", None),
+        ("resume", Some(&resume)),
+        ("fork", Some(&fork)),
+    ] {
         let sandbox_flag = |args: &[String], mode: &str| {
             if resume.is_some() {
                 has_pair(args, "--config", &format!(r#"sandbox_mode="{mode}""#))
@@ -690,7 +697,8 @@ fn codex_sandbox_and_network_reach_exec_on_start_and_resume() -> Result<()> {
 #[gtest]
 fn every_launch_names_its_own_permission_profile() -> Result<()> {
     let delegate = codex(Some(SandboxMode::ReadOnly), Some(true))?;
-    let session = SessionRef::parse("01a0784a-915b-7d92-a381-b53d765296c4").or_fail()?;
+    let session =
+        FromSession::Resume(SessionRef::parse("01a0784a-915b-7d92-a381-b53d765296c4").or_fail()?);
     let names = [
         profile_of(build(&delegate, &Config::default(), None).or_fail()?.args()).or_fail()?,
         profile_of(build(&delegate, &Config::default(), None).or_fail()?.args()).or_fail()?,
@@ -716,7 +724,8 @@ fn every_launch_names_its_own_permission_profile() -> Result<()> {
 /// `auto_review` reviewer, and an approval would let a command out of the sandbox.
 #[gtest]
 fn every_exec_turn_pins_unattended_approval() -> Result<()> {
-    let session = SessionRef::parse("01a0784a-915b-7d92-a381-b53d765296c4").or_fail()?;
+    let session =
+        FromSession::Resume(SessionRef::parse("01a0784a-915b-7d92-a381-b53d765296c4").or_fail()?);
     for resume in [None, Some(&session)] {
         for isolation in [Isolation::Inherit, Isolation::Isolated] {
             for network in [None, Some(true)] {

@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::delegate::{Billing, Invocation, PermissionOptions};
+use crate::delegate::{Billing, FromSession, Invocation, PermissionOptions};
 use crate::launch::{LaunchInput, LaunchSpec, Launched, ProcessLauncher};
 use crate::transcript::Outcome;
 
@@ -216,7 +216,7 @@ impl RunStore {
         }
         self.refuse_continued(run_id)?;
         let state = run.fold_run(&meta)?;
-        match RunStore::resumable_session(run_id, &state) {
+        match RunStore::resumable_session(&meta, &state) {
             Ok(_)
             | Err(
                 super::NotResumable::StillRunning { .. }
@@ -332,7 +332,7 @@ impl LockedRun<'_> {
             queue.held = Some(format!("turn {} failed", index.saturating_add(1)));
             return Ok(Dispatch::Settled);
         }
-        let session = match RunStore::resumable_session(&self.run_id, &state) {
+        let session = match RunStore::resumable_session(meta, &state) {
             Ok(session) => session,
             Err(super::NotResumable::AwaitingDelegateExit { .. }) => return Ok(Dispatch::Wait),
             Err(err) => return Err(err.into()),
@@ -348,7 +348,7 @@ impl LockedRun<'_> {
             index: index.saturating_add(1),
             question: &entry.question,
             images: &[],
-            resume: Some(&session),
+            from_session: Some(&FromSession::Resume(session)),
             label: None,
         };
         // The turn records its queue ID before anything can launch. An observer can recover a

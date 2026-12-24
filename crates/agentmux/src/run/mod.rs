@@ -6,13 +6,16 @@
 //!
 //! ```text
 //! runs/<run_id>.lock           held while the run is folded, its render published and its turns
-//!                              settled, a turn is claimed or its delegate started, a steer is
-//!                              submitted, the follow-up queue changes, a cancellation is marked
-//!                              or recorded, or the run is removed
+//!                              settled, a turn is claimed or its delegate started, a fork of it
+//!                              is launched, a steer is submitted, the follow-up queue changes, a
+//!                              cancellation is marked or recorded, or the run is removed
 //! runs/<run_id>/
 //!   meta.json                  delegate, cwd, retention, created_at, and the consultation this
 //!                              one continues
 //!   continued-by.json          the consultation that continued this one in a fresh session
+//!   forked-from.md             the transcript of the consultation this one forked, as it was then
+//!   forking/<run_id>           present from a fork's launch until its CLI is seen to have read
+//!                              this consultation's session
 //!   transcript.md              the rendered transcript, a cache of the fold below
 //!   follow-ups.json            pending questions, their dispatch claim, and the worker identity
 //!   follow-up-worker.json      what the queue worker runs, with no environment in it
@@ -59,6 +62,8 @@
 //! `agentmux supervise`, which starts the delegate itself and settles the turn the moment the
 //! delegate has gone; one opened without launches the delegate directly, and its turns settle
 //! when they are next read.
+//! Only a supervisor holds a turn's delegate back while a fork reads the consultation's session
+//! ([`RunStore::fork`]).
 //!
 //! A supervised turn that fails because the model was overloaded, or because the usage window ran
 //! out and the vendor said when it reopens, is resumed by its own supervisor, which waits and then
@@ -96,6 +101,7 @@ mod continue_fresh;
 mod error;
 mod executable;
 mod follow_up_queue;
+mod fork;
 mod id;
 mod label;
 pub(crate) mod layout;
@@ -119,7 +125,6 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 
-use crate::accounting::Accounting;
 use crate::delegate::{AccountChoice, Billing, SessionRef, Vendor};
 use crate::launch::{Launched, Launcher, Liveness};
 use crate::stream::TurnInput;
@@ -571,12 +576,12 @@ impl RunStore {
         let delegate_stderr = failure_stderr(&outcome, state.newest.as_ref(), &turn);
 
         let newest_index = state.newest.as_ref().map(|newest| newest.index);
-        let spend = Accounting::of(meta.delegate.vendor(), &state.transcript.turns);
+        let spend = meta.spend(&state.transcript.turns);
         let delegate = self.current_delegate(&meta, newest_index)?;
         // The configuration and the vendor's store are read only for a session the cheap
         // conditions admit, and only a refusal past those is worth naming: the rest follow from
         // the turn's state, which status already reports.
-        let follow_up = Self::resumable_session(run_id, &state)
+        let follow_up = Self::resumable_session(&meta, &state)
             .ok()
             .map(|session| self.refuse_follow_up(&meta, delegate.clone(), &session, newest_index));
         let steerable = state
@@ -644,6 +649,7 @@ impl RunStore {
             },
             content_flagged_in_a_row: state.transcript.content_flagged_in_a_row(),
             continues: meta.continues.clone(),
+            forked_from: meta.forked_from.as_ref().map(|from| from.turn.clone()),
             continued_by: read_json::<ContinuedBy>(&self.continued_by_path(run_id))?
                 .map(|record| record.run_id),
             outcome,
@@ -718,7 +724,7 @@ impl RunStore {
         let newest_index = newest.map(|turn| turn.index);
         let outcome = newest.map_or(Outcome::Running, |turn| turn.outcome.clone());
         let billing = newest.and_then(|turn| turn.billing);
-        let spend = Accounting::of(meta.delegate.vendor(), &state.transcript.turns);
+        let spend = meta.spend(&state.transcript.turns);
         // As the newest turn ran, as `status` describes it.
         let current = self.current_delegate(&meta, newest_index).ok()?;
         let label = match newest_index {

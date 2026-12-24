@@ -28,6 +28,7 @@ fn the_server_offers_exactly_the_documented_tools() {
         "queue_follow_up",
         "withdraw_follow_up",
         "resume_follow_up_queue",
+        "fork",
         "continue_fresh",
         "steer",
         "wait",

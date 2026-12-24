@@ -490,6 +490,22 @@ async fn a_codex_question_carries_its_images() -> Result<()> {
     Ok(())
 }
 
+/// A Codex consultation, over the app-server and with `codex exec` alike, is forked, and both go on
+/// alone; see [`lifecycle::fork`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Codex installed; CI's codex job runs it"]
+async fn a_codex_consultation_is_forked() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    for (settings, mode, _) in LAUNCHES {
+        // Names the launch a failure below belongs to.
+        eprintln!("launch {mode}");
+        let (agentmux, endpoint, checkout) = harness(&root.path().join(mode), Gate::default())?;
+        lifecycle::fork(&agentmux, &endpoint, &checkout, &delegate(settings), mode).await?;
+    }
+    Ok(())
+}
+
 /// A Codex consultation, over the app-server and with `codex exec` alike, continues in a fresh
 /// one that reads its transcript; see [`lifecycle::continue_fresh`].
 #[gtest]

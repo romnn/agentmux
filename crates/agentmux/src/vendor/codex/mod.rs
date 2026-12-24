@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use crate::accounting::{ReadSpend, Scope, Tokens};
 use crate::config::PermissionRefusal;
 use crate::delegate::{
-    CredentialVars, Delegate, DelegateError, DriverPlan, Effort, Invocation, Isolation,
-    LaunchRequest, ModelId, PreparedLaunch, SandboxMode, TurnPlan, Vendor, release_of,
+    CredentialVars, Delegate, DelegateError, DriverPlan, Effort, FromSession, Invocation,
+    Isolation, LaunchRequest, ModelId, PreparedLaunch, SandboxMode, TurnPlan, Vendor, release_of,
     reroutes_within,
 };
 use crate::run::LaunchMode;
@@ -48,7 +48,7 @@ pub(crate) fn prepare(
     let &LaunchRequest {
         turn,
         cwd,
-        resume,
+        from_session,
         isolation,
         cli_version,
         driver,
@@ -75,7 +75,7 @@ pub(crate) fn prepare(
                 network_access: permissions.network_access,
             },
             cwd: cwd.to_path_buf(),
-            resume_thread_id: resume.cloned(),
+            from_session: from_session.cloned(),
             billing: invocation.billing(),
             turn_dir: turn.root.clone(),
         };
@@ -361,9 +361,13 @@ pub(crate) fn codex_args(
 ) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     args.push("exec".to_owned());
-    if let Some(session) = plan.resume {
-        args.push("resume".to_owned());
-        args.push(session.as_str().to_owned());
+    if let Some(from) = plan.from_session {
+        let command = match from {
+            FromSession::Resume(_) => "resume",
+            FromSession::Fork(_) => "fork",
+        };
+        args.push(command.to_owned());
+        args.push(from.session().as_str().to_owned());
     }
     args.push("--json".to_owned());
     args.push("--skip-git-repo-check".to_owned());
@@ -406,7 +410,7 @@ fn codex_sandbox_args(permissions: CodexPermissions, plan: &TurnPlan<'_>) -> Vec
         ];
     }
     let sandbox = permissions.sandbox();
-    let mut args = if plan.resume.is_some() {
+    let mut args = if plan.from_session.is_some() {
         vec![
             "--config".to_owned(),
             format!(r#"sandbox_mode="{}""#, sandbox.as_str()),

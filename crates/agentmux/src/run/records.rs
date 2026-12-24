@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::accounting::{Accounting, SessionTotals};
 use crate::config::NamedProvider;
 use crate::delegate::{Billing, Delegate, ModelId, SessionRef};
 use crate::launch::{ExitStatus, Launched};
+use crate::transcript::Turn;
 use crate::transcript::{Outcome, ResumeAttempt, turn_index_of_number, turn_number};
 
 use super::SettledBy;
@@ -20,6 +22,7 @@ use super::id::RunId;
 use super::label::RunLabel;
 use super::layout::TurnDir;
 use super::retention::Retention;
+use super::wait::TurnRef;
 
 /// How a turn's delegate was launched.
 ///
@@ -103,6 +106,27 @@ pub struct Meta {
     /// Every turn's delegate may read that consultation's directory, where its transcript is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues: Option<RunId>,
+    /// The consultation whose session this one's began as a fork of, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) forked_from: Option<ForkedFrom>,
+}
+
+/// Where a consultation forked another.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct ForkedFrom {
+    /// The other consultation, and its newest turn then.
+    #[serde(flatten)]
+    pub(super) turn: TurnRef,
+    /// Where its session's running totals stood, which the fork's go on from.
+    pub(super) session_totals: SessionTotals,
+}
+
+impl Meta {
+    /// What `turns`, the consultation's, spent.
+    pub(super) fn spend(&self, turns: &[Turn]) -> Accounting {
+        let forked_at = self.forked_from.as_ref().map(|from| &from.session_totals);
+        Accounting::of(self.delegate.vendor(), turns, forked_at)
+    }
 }
 
 /// `continued-by.json`: the consultation that continued this one in a fresh session, the most

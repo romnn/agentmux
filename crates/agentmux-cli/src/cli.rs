@@ -102,6 +102,12 @@ pub enum Command {
     /// Resume dispatch of pending follow-ups.
     ResumeFollowUpQueue(RunArgs),
 
+    /// Ask a finished consultation a question in a new one, whose delegate begins with everything
+    /// this one's has seen and said, and leave this one as it is.
+    ///
+    /// Prints the new consultation at once, like `start`.
+    Fork(NextQuestionArgs),
+
     /// Continue a consultation whose session cannot go on in a new one, which reads its
     /// transcript and the working tree first.
     ///
@@ -703,21 +709,33 @@ pub struct ResultArgs {
 }
 
 /// Arguments for `agentmux follow-up`: which consultation to continue, and with what.
+#[derive(Debug, Args)]
+pub struct FollowUpArgs {
+    /// The question and what it changes.
+    #[command(flatten)]
+    pub next: NextQuestionArgs,
+
+    /// How long to wait for the answer, in seconds.
+    #[arg(long, default_value_t = 600)]
+    pub wait: u64,
+}
+
+/// What `agentmux follow-up` and `agentmux fork` ask of a consultation next.
 ///
 /// Deliberately does not take `--cwd` or `--keep`.
-/// A follow-up continues the delegate's own session, so the working directory and the retention
+/// The question goes to the delegate's own session, so the working directory and the retention
 /// were both fixed when the consultation started.
 /// It does take the isolation and permission flags, as changes to what was recorded.
 #[derive(Debug, Args)]
-pub struct FollowUpArgs {
+pub struct NextQuestionArgs {
     /// The consultation id.
     pub run_id: RunIdArg,
 
-    /// The follow-up question.
+    /// The question.
     /// Omit it to read from stdin.
     pub question: Option<String>,
 
-    /// Read the follow-up question from a file instead.
+    /// Read the question from a file instead.
     #[arg(long, short = 'f', conflicts_with = "question")]
     pub file: Option<PathBuf>,
 
@@ -725,10 +743,6 @@ pub struct FollowUpArgs {
     /// The delegate still has those of the earlier turns.
     #[arg(long, value_name = "PATH")]
     pub attach: Vec<PathBuf>,
-
-    /// How long to wait for the answer, in seconds.
-    #[arg(long, default_value_t = 600)]
-    pub wait: u64,
 
     /// A new short purpose for this turn and the ones after it, one line of up to 120
     /// characters; omitted, the turn keeps the consultation's current label.
@@ -741,8 +755,8 @@ pub struct FollowUpArgs {
     pub permissions: PermissionArgs,
 }
 
-impl FollowUpArgs {
-    /// Read the follow-up question from wherever it was supplied.
+impl NextQuestionArgs {
+    /// Read the question from wherever it was supplied.
     ///
     /// # Errors
     ///
@@ -1025,7 +1039,7 @@ mod tests {
             _ => None,
         }
         .or_fail()?;
-        Ok(follow_up.permissions)
+        Ok(follow_up.next.permissions)
     }
 
     /// The permission options `agentmux follow-up <id> q <flags>` parses to.

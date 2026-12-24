@@ -151,7 +151,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::delegate::{Billing, SessionRef};
+use crate::delegate::{Billing, FromSession};
 use crate::run::layout::TurnDir;
 use crate::vendor::codex::AppServerSettings;
 
@@ -183,9 +183,12 @@ pub struct DriverPlan {
     pub settings: AppServerSettings,
     /// The directory the delegate reads the project from.
     pub cwd: PathBuf,
-    /// The thread to continue, for a follow-up.
+    /// The thread to take up, for a follow-up or a fork.
+    ///
+    /// Written as `resume`, which held a bare id before a thread could be forked, so a driver of
+    /// another version fails on it rather than overlooks it and begins a new thread.
     #[serde(rename = "resume", default, skip_serializing_if = "Option::is_none")]
-    pub resume_thread_id: Option<SessionRef>,
+    pub from_session: Option<FromSession>,
     /// The pricing the turn may run on.
     ///
     /// Under [`Billing::Subscription`] the driver scrubs the server's environment again.

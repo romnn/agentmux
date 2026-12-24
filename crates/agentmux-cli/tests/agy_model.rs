@@ -789,6 +789,16 @@ async fn an_agy_question_carries_its_images() -> Result<()> {
     Ok(())
 }
 
+/// An agy consultation is forked over ACP, and both go on alone; see [`lifecycle::fork`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs agy installed; CI's agy job runs it"]
+async fn an_agy_consultation_is_forked() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    let (agentmux, endpoint, checkout) = harness(root.path(), "acp", Gate::default())?;
+    lifecycle::fork(&agentmux, &endpoint, &checkout, &DELEGATE, "app_server").await
+}
+
 /// An agy consultation, over ACP and headless alike, continues in a fresh one that reads its
 /// transcript; see [`lifecycle::continue_fresh`].
 #[gtest]

@@ -1,5 +1,6 @@
 //! Rendering a consultation and publishing the render.
 
+use super::layout;
 use crate::transcript::render_turn;
 
 use super::error::RunError;
@@ -74,6 +75,15 @@ fn header(meta: &Meta) -> String {
     // byte as it did.
     if let Some(continues) = &meta.continues {
         let _ = writeln!(text, "- continues: {continues}");
+    }
+    if let Some(from) = &meta.forked_from {
+        let _ = writeln!(
+            text,
+            "- forked from: {} after turn {}, whose transcript until then is in `{}`",
+            from.turn.run_id(),
+            from.turn.turn_number(),
+            layout::FORKED_FROM
+        );
     }
     text
 }

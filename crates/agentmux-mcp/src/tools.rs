@@ -230,6 +230,38 @@ pub struct FollowUpParams {
     pub permissions: PermissionParams,
 }
 
+/// Arguments for `fork`: which consultation to fork, and what to ask the fork.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ForkParams {
+    /// The consultation id to fork.
+    /// Its newest turn must have settled, and it stays as it is.
+    pub run_id: String,
+
+    /// The fork's first question.
+    /// Its delegate has every turn of the old consultation, so ask only the new thing.
+    pub question: String,
+
+    /// Images this question is asked with, as on `start`: absolute paths of PNG or JPEG files, up
+    /// to 10 MiB together.
+    /// The delegate still has those of the old consultation.
+    #[serde(default)]
+    #[schemars(with = "Vec<String>")]
+    pub attachments: Option<Vec<PathBuf>>,
+
+    /// A short purpose for the fork, such as `"REVIEW without the cache"`: one line of up to 120
+    /// characters.
+    /// Omitted, it takes the old consultation's current label.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub label: Option<String>,
+
+    /// Changes to the isolation or permissions the fork runs with; whatever is omitted keeps what
+    /// the old consultation's newest turn ran with.
+    #[serde(flatten)]
+    #[schemars(flatten)]
+    pub permissions: PermissionParams,
+}
+
 /// Refuse `attachments` on a tool that takes text alone, which would otherwise drop the argument
 /// and ask without the images.
 fn text_only<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
@@ -670,6 +702,42 @@ impl AgentMux {
             params.offset.unwrap_or(before),
             slice(params.max_bytes, DEFAULT_RESULT_BYTES),
         )
+    }
+
+    #[tool(
+        description = "Ask a finished consultation a question in a new one, and leave the old one \
+                       as it is. The new delegate begins with everything the old one has seen and \
+                       said, in a session of its own, so ask several forks of one consultation \
+                       different things, or try a question you may want to take back. Everything \
+                       else is as for `follow_up`: the delegate, account, permissions and working \
+                       directory carry over, so two delegates that may write share one working \
+                       tree. Returns the new consultation's id at once; collect it with `wait`. \
+                       Whatever you ask the old consultation next is no part of the fork: that \
+                       turn's delegate starts once the fork has read the session, usually within \
+                       seconds. An `agy` delegate that may write runs without ACP and cannot \
+                       fork."
+    )]
+    fn fork(
+        &self,
+        Parameters(params): Parameters<ForkParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if params.question.trim().is_empty() {
+            return Err(ErrorData::invalid_params(
+                "`question` is empty. A fork needs something to ask.".to_owned(),
+                None,
+            ));
+        }
+        let status = self
+            .store
+            .fork(
+                &run_id(&params.run_id)?,
+                &params.question,
+                &attachments(params.attachments.as_deref())?,
+                params.permissions.options()?,
+                label(params.label.as_deref())?.as_ref(),
+            )
+            .map_err(|error| run_error(&error))?;
+        Ok(text(render::status(&status)))
     }
 
     #[tool(
@@ -1356,7 +1424,8 @@ const INSTRUCTIONS: &str = indoc::indoc! {r#"
     plus a 45-second wait, for a question you expect answered quickly; a review is not that. `list` recovers an id you did not keep,
     and with `label` and `state` finds the consultations you gave a `label` on `start` or `follow_up`;
     `since` keeps only those started at or after an instant.
-    `follow_up` continues the delegate's own session, so ask only the new thing. When that session
+    `follow_up` continues the delegate's own session, so ask only the new thing. `fork` asks it in a
+    copy of that session, as a new consultation, and leaves the old one as it is. When a session
     itself cannot go on — a content filter refusing turn after turn however you rephrase —
     `continue_fresh` starts a new consultation that reads the old transcript and working tree. `steer` adds an
     instruction to a turn that is still running, which the delegate sees before its next model call;

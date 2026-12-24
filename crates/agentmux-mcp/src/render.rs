@@ -74,6 +74,14 @@ pub fn header(status: &RunStatus, caller: Caller, page: Option<&TranscriptPage>)
             "continues:  {continues}, whose session could not go on; its transcript is in the brief"
         );
     }
+    if let Some(from) = &status.forked_from {
+        let _ = writeln!(
+            out,
+            "forked:     from {} after turn {}, everything until then in its session",
+            from.run_id(),
+            from.turn_number()
+        );
+    }
     let _ = writeln!(out, "state:      {}", outcome_line(&status.outcome));
     if !status.earlier_failures.is_empty() {
         // On a line of its own, beside the state rather than inside it: the state reports the

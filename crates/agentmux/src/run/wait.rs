@@ -12,12 +12,12 @@
 
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::delegate::Vendor;
 use crate::left_running::LeftRunning;
 use crate::stream::Fold;
-use crate::transcript::{Turn, turn_number};
+use crate::transcript::{Turn, turn_index_of_number, turn_number};
 use crate::vendor::agy::questions as agy_questions;
 
 use super::RunStore;
@@ -34,11 +34,15 @@ use super::status::{TranscriptPage, TurnQuestion, page_of};
 ///
 /// A wait holds on to the turn it was asked about, so a follow-up that begins while it waits is
 /// never handed out in its place.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnRef {
-    run_id: RunId,
-    #[serde(rename = "turn", serialize_with = "turn_number")]
-    turn_index: u32,
+    pub(super) run_id: RunId,
+    #[serde(
+        rename = "turn",
+        serialize_with = "turn_number",
+        deserialize_with = "turn_index_of_number"
+    )]
+    pub(super) turn_index: u32,
 }
 
 impl TurnRef {

@@ -37,6 +37,7 @@ macro_rules! surface {
                 "initialize" = Initialize(InitializeParams) => InitializeResponse,
                 "thread/start" = ThreadStart(ThreadStartParams) => ThreadStartResponse,
                 "thread/resume" = ThreadResume(ThreadResumeParams) => ThreadResumeResponse,
+                "thread/fork" = ThreadFork(ThreadForkParams) => ThreadForkResponse,
                 "turn/start" = TurnStart(TurnStartParams) => TurnStartResponse,
                 "turn/steer" = TurnSteer(TurnSteerParams) => TurnSteerResponse,
                 "turn/interrupt" = TurnInterrupt(TurnInterruptParams) => TurnInterruptResponse,

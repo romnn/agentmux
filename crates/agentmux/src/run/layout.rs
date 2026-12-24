@@ -163,6 +163,9 @@ impl TurnDir {
     }
 }
 
+/// A fork's copy of the transcript it forked, beside its own.
+pub(super) const FORKED_FROM: &str = "forked-from.md";
+
 impl RunStore {
     pub(super) fn runs_dir(&self) -> PathBuf {
         self.root.join("runs")
@@ -206,6 +209,12 @@ impl RunStore {
 
     pub(super) fn continued_by_path(&self, run_id: &RunId) -> PathBuf {
         self.run_dir(run_id).join("continued-by.json")
+    }
+
+    /// Where a consultation keeps a note of each fork whose CLI has yet to read its session, named
+    /// by the fork's id.
+    pub(super) fn forking_dir(&self, run_id: &RunId) -> PathBuf {
+        self.run_dir(run_id).join("forking")
     }
 
     /// Every turn directory of a run, in order, ending at the first index that has none.

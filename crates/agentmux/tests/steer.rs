@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use agentmux::appserver::DriverPlan;
 use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{
-    AccountChoice, Billing, Delegate, Effort, Invocation, Isolation, ModelId, Permissions,
+    AccountChoice, Billing, Delegate, Effort, FromSession, Invocation, Isolation, ModelId,
+    Permissions, SessionRef,
 };
 use agentmux::driver::STOP_BUDGET;
 use agentmux::driver::mailbox::{ClaimedSteer, Mailbox, QuestionAnswer, QuestionReply, SteerReply};
@@ -192,7 +193,7 @@ fn an_inheriting_codex_turn_is_launched_through_the_driver() -> Result<()> {
         contains(eq(r#"model_reasoning_effort="high""#))
     );
     assert_that!(plan.settings.sandbox, eq(SandboxMode::WorkspaceWrite));
-    assert_that!(plan.resume_thread_id, none());
+    assert_that!(plan.from_session, none());
     assert_that!(plan.billing, eq(Billing::Subscription));
     assert_that!(plan.cwd, eq(&started.cwd));
     // The status reports the pricing the turn runs on.
@@ -203,11 +204,10 @@ fn an_inheriting_codex_turn_is_launched_through_the_driver() -> Result<()> {
         .store
         .follow_up(&started.run_id, "And the session code?")?;
     assert_that!(
-        harness
-            .plan(1)?
-            .resume_thread_id
-            .map(|session| session.to_string()),
-        some(eq("th-fake"))
+        harness.plan(1)?.from_session,
+        some(eq(&FromSession::Resume(
+            SessionRef::parse("th-fake").or_fail()?
+        )))
     );
     // The running follow-up is the one place `steer` would be offered.
     assert_that!(followed.steerable, eq(true));

@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::delegate::{
-    Billing, Delegate, DelegateError, DriverPlan, Effort, Invocation, LaunchRequest, ModelId,
-    PreparedLaunch, SandboxMode, SessionRef,
+    Billing, Delegate, DelegateError, DriverPlan, Effort, FromSession, Invocation, LaunchRequest,
+    ModelId, PreparedLaunch, SandboxMode,
 };
 use crate::driver::mailbox::Mailbox;
 use crate::driver::{
@@ -42,7 +42,9 @@ pub(crate) struct Plan {
     sandbox: SandboxMode,
     model: ModelId,
     effort: Option<Effort>,
-    resume: Option<SessionRef>,
+    /// Written as `resume` for the reason [`crate::appserver::DriverPlan::from_session`] is.
+    #[serde(rename = "resume")]
+    from_session: Option<FromSession>,
     billing: Billing,
 }
 
@@ -65,10 +67,10 @@ pub(crate) fn prepare(
     sandbox: SandboxMode,
 ) -> Result<PreparedLaunch, DelegateError> {
     let Some(driver) = request.driver else {
-        return Ok(super::headless::prepare(invocation));
+        return super::headless::prepare(invocation, request);
     };
     let Some(profile) = super::config_dir(invocation.env()) else {
-        return Ok(super::headless::prepare(invocation));
+        return super::headless::prepare(invocation, request);
     };
     let settings = invocation
         .args()
@@ -83,7 +85,7 @@ pub(crate) fn prepare(
         sandbox,
         model: delegate.model.clone(),
         effort: delegate.effort.clone(),
-        resume: request.resume.cloned(),
+        from_session: request.from_session.cloned(),
         billing: invocation.billing(),
     };
     invocation.set_driver_command(driver, SUBCOMMAND, &request.turn.agy_plan_path());
@@ -249,10 +251,11 @@ fn permission_answer(
         })
 }
 
-async fn setup(
+/// Agree on ACP v1 with agy, and refuse a turn that needs what this agy cannot do.
+async fn negotiate(
     connection: &ConnectionTo<Agent>,
     plan: &Plan,
-) -> agent_client_protocol::Result<(wire::SessionId, String)> {
+) -> agent_client_protocol::Result<()> {
     let response = connection
         .send_request(
             wire::InitializeRequest::new(ProtocolVersion::V1).client_capabilities(
@@ -267,7 +270,8 @@ async fn setup(
     if response.protocol_version != ProtocolVersion::V1 {
         return Err(wire_error("agy did not negotiate ACP v1"));
     }
-    if !response.agent_capabilities.prompt_capabilities.image
+    let agy = response.agent_capabilities;
+    if !agy.prompt_capabilities.image
         && !crate::attachment::kept(&plan.turn())
             .map_err(agent_client_protocol::Error::into_internal_error)?
             .is_empty()
@@ -276,22 +280,48 @@ async fn setup(
             "this agy takes no images; ask without the attached ones",
         ));
     }
-    let (session, options) = if let Some(resume) = &plan.resume {
-        let session = wire::SessionId::new(resume.as_str());
-        let response = connection
-            .send_request(wire::ResumeSessionRequest::new(
-                session.clone(),
-                plan.cwd.clone(),
-            ))
-            .block_task()
-            .await?;
-        (session, response.config_options)
-    } else {
-        let response = connection
-            .send_request(wire::NewSessionRequest::new(plan.cwd.clone()))
-            .block_task()
-            .await?;
-        (response.session_id, response.config_options)
+    if matches!(plan.from_session, Some(FromSession::Fork(_)))
+        && agy.session_capabilities.fork.is_none()
+    {
+        return Err(wire_error("this agy cannot fork a session; update it"));
+    }
+    Ok(())
+}
+
+async fn setup(
+    connection: &ConnectionTo<Agent>,
+    plan: &Plan,
+) -> agent_client_protocol::Result<(wire::SessionId, String)> {
+    negotiate(connection, plan).await?;
+    let (session, options) = match &plan.from_session {
+        Some(FromSession::Resume(session)) => {
+            let session = wire::SessionId::new(session.as_str());
+            let response = connection
+                .send_request(wire::ResumeSessionRequest::new(
+                    session.clone(),
+                    plan.cwd.clone(),
+                ))
+                .block_task()
+                .await?;
+            (session, response.config_options)
+        }
+        Some(FromSession::Fork(session)) => {
+            let response = connection
+                .send_request(wire::ForkSessionRequest::new(
+                    session.as_str().to_owned(),
+                    plan.cwd.clone(),
+                ))
+                .block_task()
+                .await?;
+            (response.session_id, response.config_options)
+        }
+        None => {
+            let response = connection
+                .send_request(wire::NewSessionRequest::new(plan.cwd.clone()))
+                .block_task()
+                .await?;
+            (response.session_id, response.config_options)
+        }
     };
     let requested = plan.model.as_str();
     let (model, bundled_effort) = requested

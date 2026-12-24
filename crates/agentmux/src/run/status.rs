@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
+use super::wait::TurnRef;
 use crate::accounting::{Accounting, Tokens, Totals};
 use crate::delegate::{Billing, Delegate, Effort, Isolation, ModelId, Vendor};
 use crate::left_running::LeftRunning;
@@ -205,6 +206,9 @@ pub struct RunStatus {
     /// The consultation this one continues in a fresh session, when it does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub continues: Option<RunId>,
+    /// The consultation this one is a fork of, when it is, and the turn it was forked after.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<TurnRef>,
     /// The consultation that continued this one in a fresh session, the most recent when there
     /// were several.
     #[serde(skip_serializing_if = "Option::is_none")]

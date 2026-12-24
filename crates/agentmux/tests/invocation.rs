@@ -12,8 +12,8 @@ use agentmux::appserver::DriverPlan;
 use agentmux::config::{Account, Config, Defaults, Secret};
 use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{
-    AccountAlias, AccountChoice, Billing, Delegate, DelegateError, Effort, Invocation, Isolation,
-    ModelId, Permissions, SessionRef, TurnPlan, Vendor,
+    AccountAlias, AccountChoice, Billing, Delegate, DelegateError, Effort, FromSession, Invocation,
+    Isolation, ModelId, Permissions, SessionRef, TurnPlan, Vendor,
 };
 use agentmux::run::{Retention, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher};
@@ -126,8 +126,8 @@ fn host_session_env() -> BTreeMap<String, String> {
     .collect()
 }
 
-fn build(delegate: &Delegate, resume: Option<&SessionRef>) -> Result<Invocation> {
-    build_with(delegate, resume, &Config::default())
+fn build(delegate: &Delegate, from_session: Option<&FromSession>) -> Result<Invocation> {
+    build_with(delegate, from_session, &Config::default())
 }
 
 /// Build against a specific machine configuration.
@@ -136,13 +136,13 @@ fn build(delegate: &Delegate, resume: Option<&SessionRef>) -> Result<Invocation>
 /// configuration affects; the account tests are the ones that need a populated alias map.
 fn build_with(
     delegate: &Delegate,
-    resume: Option<&SessionRef>,
+    from_session: Option<&FromSession>,
     config: &Config,
 ) -> Result<Invocation> {
     let plan = TurnPlan {
         question_path: Path::new("/runs/r/turns/0001/question.md"),
         last_message_path: Path::new("/runs/r/turns/0001/last-message.md"),
-        resume,
+        from_session,
         extra_env: &BTreeMap::new(),
         billing: None,
         read_dirs: &[],
@@ -470,7 +470,7 @@ fn an_unknown_alias_lists_the_configured_ones() -> Result<()> {
     let plan = TurnPlan {
         question_path: Path::new("/runs/r/turns/0001/question.md"),
         last_message_path: Path::new("/runs/r/turns/0001/last-message.md"),
-        resume: None,
+        from_session: None,
         extra_env: &BTreeMap::new(),
         billing: None,
         read_dirs: &[],
@@ -515,7 +515,7 @@ fn a_recorded_default_that_is_not_defined_names_the_file_that_chose_it() -> Resu
     let plan = TurnPlan {
         question_path: Path::new("/runs/r/turns/0001/question.md"),
         last_message_path: Path::new("/runs/r/turns/0001/last-message.md"),
-        resume: None,
+        from_session: None,
         extra_env: &BTreeMap::new(),
         billing: None,
         read_dirs: &[],
@@ -551,7 +551,7 @@ fn an_account_directory_that_is_missing_is_refused_before_launch() -> Result<()>
     let plan = TurnPlan {
         question_path: Path::new("/runs/r/turns/0001/question.md"),
         last_message_path: Path::new("/runs/r/turns/0001/last-message.md"),
-        resume: None,
+        from_session: None,
         extra_env: &BTreeMap::new(),
         billing: None,
         read_dirs: &[],
@@ -601,7 +601,7 @@ fn an_account_can_supply_credentials_instead_of_a_directory() -> Result<()> {
     let plan = TurnPlan {
         question_path: Path::new("/runs/r/turns/0001/question.md"),
         last_message_path: Path::new("/runs/r/turns/0001/last-message.md"),
-        resume: None,
+        from_session: None,
         extra_env: &BTreeMap::new(),
         billing: None,
         read_dirs: &[],
@@ -656,7 +656,7 @@ fn a_codex_resume_passes_its_sandbox_as_config_not_as_a_flag() -> Result<()> {
     let fresh = build(&delegate, None)?;
     assert_that!(has_pair(fresh.args(), "--sandbox", "read-only"), eq(true));
 
-    let resumed = build(&delegate, Some(&session))?;
+    let resumed = build(&delegate, Some(&FromSession::Resume(session)))?;
     assert_that!(resumed.args().contains(&"--sandbox".to_owned()), eq(false));
     assert_that!(
         has_pair(resumed.args(), "--config", r#"sandbox_mode="read-only""#),
@@ -680,7 +680,7 @@ fn a_claude_resume_reopens_the_delegates_session() -> Result<()> {
             isolation: None,
             permissions: Permissions::Claude(ClaudePermissions::default()),
         },
-        Some(&session),
+        Some(&FromSession::Resume(session.clone())),
     )?;
     assert_that!(
         has_pair(resumed.args(), "--resume", session.as_str()),
@@ -792,7 +792,7 @@ fn a_request_may_not_set_anything_that_redirects_the_consultation() -> Result<()
         let plan = TurnPlan {
             question_path: Path::new("/runs/r/turns/0001/question.md"),
             last_message_path: Path::new("/runs/r/turns/0001/last-message.md"),
-            resume: None,
+            from_session: None,
             extra_env: &requested,
             billing: None,
             read_dirs: &[],
@@ -830,7 +830,7 @@ fn a_request_environment_reaches_the_delegate_when_listed() -> Result<()> {
     let plan = TurnPlan {
         question_path: Path::new("/runs/r/turns/0001/question.md"),
         last_message_path: Path::new("/runs/r/turns/0001/last-message.md"),
-        resume: None,
+        from_session: None,
         extra_env: &requested,
         billing: None,
         read_dirs: &[],
@@ -868,7 +868,7 @@ fn a_request_value_with_a_nul_byte_is_refused_as_an_argument() -> Result<()> {
     let plan = TurnPlan {
         question_path: Path::new("/runs/r/turns/0001/question.md"),
         last_message_path: Path::new("/runs/r/turns/0001/last-message.md"),
-        resume: None,
+        from_session: None,
         extra_env: &requested,
         billing: None,
         read_dirs: &[],
@@ -966,7 +966,7 @@ fn the_machine_account_and_request_layers_apply_in_that_order() -> Result<()> {
     let plan = TurnPlan {
         question_path: Path::new("/runs/r/turns/0001/question.md"),
         last_message_path: Path::new("/runs/r/turns/0001/last-message.md"),
-        resume: None,
+        from_session: None,
         extra_env: &requested,
         billing: None,
         read_dirs: &[],
@@ -1060,7 +1060,7 @@ fn a_default_that_cannot_be_resolved_names_the_file_that_selected_it() -> Result
     let plan = TurnPlan {
         question_path: Path::new("/runs/r/turns/0001/question.md"),
         last_message_path: Path::new("/runs/r/turns/0001/last-message.md"),
-        resume: None,
+        from_session: None,
         extra_env: &BTreeMap::new(),
         billing: None,
         read_dirs: &[],
@@ -1305,7 +1305,7 @@ fn a_project_selected_account_does_not_widen_request_env() -> Result<()> {
     let plan = TurnPlan {
         question_path: Path::new("/runs/r/turns/0001/question.md"),
         last_message_path: Path::new("/runs/r/turns/0001/last-message.md"),
-        resume: None,
+        from_session: None,
         extra_env: &requested,
         billing: None,
         read_dirs: &[],
@@ -1347,7 +1347,7 @@ fn build_invocation_with_request_env(
     let plan = TurnPlan {
         question_path: Path::new("/runs/r/turns/0001/question.md"),
         last_message_path: Path::new("/runs/r/turns/0001/last-message.md"),
-        resume: None,
+        from_session: None,
         extra_env: &requested,
         billing: None,
         read_dirs: &[],
@@ -1478,7 +1478,7 @@ fn an_agy_delegate_withholds_cloud_credentials_the_machine_layer_forwarded() -> 
     let plan = TurnPlan {
         question_path: Path::new("/runs/r/turns/0001/question.md"),
         last_message_path: Path::new("/runs/r/turns/0001/last-message.md"),
-        resume: None,
+        from_session: None,
         extra_env: &BTreeMap::new(),
         billing: None,
         read_dirs: &[],
@@ -1509,7 +1509,7 @@ fn an_isolated_agy_delegate_needs_a_run_store() -> Result<()> {
     let plan = TurnPlan {
         question_path: Path::new("/runs/r/turns/0001/question.md"),
         last_message_path: Path::new("/runs/r/turns/0001/last-message.md"),
-        resume: None,
+        from_session: None,
         extra_env: &requested,
         billing: None,
         read_dirs: &[],
@@ -1647,7 +1647,7 @@ fn request_env_cannot_smuggle_a_key_into_a_subscription_delegate() -> Result<()>
     let plan = TurnPlan {
         question_path: Path::new("/runs/r/turns/0001/question.md"),
         last_message_path: Path::new("/runs/r/turns/0001/last-message.md"),
-        resume: None,
+        from_session: None,
         extra_env: &requested,
         billing: None,
         read_dirs: &[],
@@ -1817,7 +1817,7 @@ fn build_invocation_with_billing(
     let plan = TurnPlan {
         question_path: Path::new("/runs/r/turns/0001/question.md"),
         last_message_path: Path::new("/runs/r/turns/0001/last-message.md"),
-        resume: None,
+        from_session: None,
         extra_env: &requested,
         billing,
         read_dirs: &[],
@@ -1942,7 +1942,7 @@ impl AgyMachine {
         &self,
         isolation: Isolation,
         sandbox: SandboxMode,
-        resume: Option<&SessionRef>,
+        from_session: Option<&FromSession>,
         cwd: &Path,
     ) -> Result<std::result::Result<Invocation, DelegateError>> {
         let mut env = host_session_env();
@@ -1950,7 +1950,7 @@ impl AgyMachine {
         let plan = TurnPlan {
             question_path: Path::new("/runs/r/turns/0001/question.md"),
             last_message_path: Path::new("/runs/r/turns/0001/last-message.md"),
-            resume,
+            from_session,
             extra_env: &BTreeMap::new(),
             billing: None,
             read_dirs: &[],
@@ -2077,7 +2077,7 @@ fn an_agy_follow_up_names_its_conversation() -> Result<()> {
         .launch_with(
             Isolation::Inherit,
             SandboxMode::ReadOnly,
-            Some(&session),
+            Some(&FromSession::Resume(session.clone())),
             &agy_workspace(&machine),
         )?
         .or_fail()?;
