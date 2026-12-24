@@ -56,27 +56,20 @@ impl Prompts {
         }
     }
 
-    pub(super) fn next(&mut self) -> Option<(u64, String)> {
-        if self.pending.is_some() {
-            return None;
-        }
-        let claim = self.mailbox.claim_next()?;
-        let Some(text) = claim.request.message().map(str::to_owned) else {
-            self.reply(
-                &claim,
-                &SteerReply::Rejected {
-                    reason: "agy expects an ordinary steer".into(),
-                },
-            );
-            return None;
-        };
+    /// Whether a steer is in flight, which has to be settled before the next.
+    pub(super) fn steering(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Take `claim` as the replacement for the prompt under way, and return its number.
+    pub(super) fn replace(&mut self, claim: ClaimedSteer) -> u64 {
         self.last += 1;
         self.pending = Some(Steer {
             prompt: self.last,
             claim,
             overlap: Overlap::BothRunning,
         });
-        Some((self.last, text))
+        self.last
     }
 
     pub(super) fn observe(
@@ -190,6 +183,7 @@ impl Prompts {
                 output,
                 &capture::Event::Steer {
                     text: text.to_owned(),
+                    answers: None,
                 },
             )?;
         }
@@ -408,8 +402,8 @@ mod tests {
         let dir = tempfile::tempdir().or_fail()?;
         let mailbox = Mailbox::new(dir.path());
         mailbox.submit("Change direction.").or_fail()?;
-        let mut prompts = Prompts::new(mailbox);
-        let (steer, _) = prompts.next().or_fail()?;
+        let mut prompts = Prompts::new(mailbox.clone());
+        let steer = prompts.replace(mailbox.claim_next().or_fail()?);
         let mut capture = Vec::new();
         for update in original {
             prompts.observe(update, &mut capture).or_fail()?;

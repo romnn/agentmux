@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agentmux::delegate::{AccountChoice, Delegate, ModelId, Permissions, SandboxMode};
+use agentmux::driver::mailbox::{QuestionAnswer, QuestionReply};
 use agentmux::launch::ProcessLauncher;
 use agentmux::run::{Retention, RunId, RunStore, StartRequest};
 use agentmux::transcript::{FailureKind, Outcome};
@@ -95,6 +96,21 @@ const AGY: &str = indoc! {r#"
         reply "$original" "$result"
         update '\n⚠ Verification Required\n'
         reply "$steer" "$result"
+        exit 0
+        ;;
+      *"trial with a question"*)
+        session='"sessionId":"2f1c6e0a-7d4b-4e1a-9c3f-5b8a0d2e6f71"'
+        tool() {
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{%s,"update":{"sessionUpdate":"%s","toolCallId":"ask","title":"Run ask_question","status":"%s"}}}\n' "$session" "$1" "$2"
+        }
+        tool tool_call in_progress
+        printf '{"jsonrpc":"2.0","id":77,"method":"elicitation/create","params":{%s,"toolCallId":"ask","mode":"form","message":"The agent has a question.","requestedSchema":{"type":"object","properties":{"q1":{"type":"string","title":"Which direction?","oneOf":[{"const":"1","title":"Left"},{"const":"2","title":"Right"}]},"q1_other":{"type":"string","title":"Other"}}}}}\n' "$session"
+        IFS= read -r answer
+        printf '%s\n' "$answer" > "$HOME/answer"
+        case "$original" in *"whose tool goes on"*) while IFS= read -r line; do case "$line" in *session/cancel*) break;; esac; done;; esac
+        tool tool_call_update completed
+        update 'Thanks'
+        reply "$original" "$result"
         exit 0
         ;;
       *"trial with reversed responses"*)
@@ -260,6 +276,135 @@ async fn the_replacement_sets_the_outcome_in_either_response_order() -> Result<(
             Err(error).or_fail()
         }
     }
+}
+
+/// Start a turn whose agy asks "Which direction?", and wait for the question's reply target.
+async fn start_asking(question: &str) -> Result<(TestRun, String)> {
+    let run = start(question)?;
+    for _ in 0..400 {
+        let status = run.store.status(&run.id)?;
+        let target = status
+            .delegate_questions
+            .first()
+            .and_then(|asked| asked.question.reply_to.clone());
+        if let Some(target) = target {
+            return Ok((run, target));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    run.store.cancel(&run.id).await?;
+    Err("agy's question never showed a reply target").or_fail()
+}
+
+/// What agy was sent as the answer to its question.
+fn answer_agy_got(run: &TestRun) -> Result<serde_json::Value> {
+    let text = std::fs::read_to_string(run.root.path().join("home/answer")).or_fail()?;
+    let response: serde_json::Value = serde_json::from_str(&text).or_fail()?;
+    response.get("result").cloned().or_fail()
+}
+
+fn text(answer: &str) -> Vec<QuestionAnswer> {
+    vec![QuestionAnswer::Text(answer.to_owned())]
+}
+
+/// A caller answers agy's question, or declines it, while the turn runs: agy gets the option's id
+/// or the caller's own words where it takes them, the transcript shows the question and the
+/// answer, and the turn goes on.
+#[gtest]
+#[tokio::test]
+async fn a_question_is_answered_while_the_turn_runs() -> Result<()> {
+    for (answers, sent, shown) in [
+        (
+            Some(text("Right")),
+            serde_json::json!({"action": "accept", "content": {"q1": "2"}}),
+            r#"["Right"]"#,
+        ),
+        (
+            Some(text("Straight on")),
+            serde_json::json!({"action": "accept", "content": {"q1_other": "Straight on"}}),
+            r#"["Straight on"]"#,
+        ),
+        (None, serde_json::json!({"action": "decline"}), "declined"),
+    ] {
+        let (run, reply_to) = start_asking("trial with a question").await?;
+        let TestRun { store, id, .. } = &run;
+
+        // One that does not fit the question is refused, and leaves it waiting.
+        let unfit = QuestionReply {
+            reply_to: reply_to.clone(),
+            answers: Some(Vec::new()),
+        };
+        assert_that!(
+            store.answer_question(id, unfit).await,
+            err(displays_as(contains_substring(
+                "one answer of the requested type"
+            )))
+        );
+
+        let reply = QuestionReply { reply_to, answers };
+        store.answer_question(id, reply.clone()).await?;
+        let settled = tokio::time::timeout(
+            Duration::from_secs(8),
+            store.wait_for_settlement(&store.pin_turn(id, Some(1))?),
+        )
+        .await
+        .or_fail()??;
+        assert_that!(
+            settled.outcome(),
+            matches_pattern!(Outcome::Completed { .. })
+        );
+        assert_that!(answer_agy_got(&run)?, eq(&sent));
+
+        let transcript = store.page(id, 0, usize::MAX)?.text;
+        assert_that!(
+            transcript,
+            all!(
+                contains_substring("Which direction?"),
+                contains_substring("Left")
+            )
+        );
+        assert_that!(
+            transcript,
+            contains_substring(format!("Answer to delegate question: {shown}"))
+        );
+        // Answered once, the question takes no more.
+        assert_that!(store.answer_question(id, reply).await, err(anything()));
+    }
+    Ok(())
+}
+
+/// Once answered or declined, a question's target is gone, though agy's tool call goes on, and a
+/// turn cancelled with a question open cancels the question, so agy is not left waiting on it.
+#[gtest]
+#[tokio::test]
+async fn a_question_closes_with_its_answer_or_its_turn() -> Result<()> {
+    for answers in [Some(text("Left")), None] {
+        let (run, reply_to) = start_asking("trial with a question whose tool goes on").await?;
+        let reply = QuestionReply { reply_to, answers };
+        let status = run.store.answer_question(&run.id, reply.clone()).await?;
+        assert_that!(
+            status
+                .delegate_questions
+                .first()
+                .or_fail()?
+                .question
+                .reply_to,
+            none()
+        );
+        assert_that!(
+            run.store.answer_question(&run.id, reply).await,
+            err(displays_as(contains_substring("1:77")))
+        );
+        run.store.cancel(&run.id).await?;
+    }
+
+    let (run, _) = start_asking("trial with a question").await?;
+    run.store.cancel(&run.id).await?;
+    assert_that!(
+        answer_agy_got(&run)?,
+        eq(&serde_json::json!({"action": "cancel"}))
+    );
+    Ok(())
 }
 
 /// agy's own error, sent as a message, fails a steered turn when it answers the steer, though the

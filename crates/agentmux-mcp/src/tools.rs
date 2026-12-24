@@ -1302,10 +1302,10 @@ const INSTRUCTIONS: &str = indoc::indoc! {r#"
     Delegate questions appear as `### assistant (question)` in the transcript and in `status`.
     Use `or_delegate_question: true` with `wait` to hear a question while the turn is running. Rearm
     the wait with `delegate_questions_seen` set to the last question number it returned.
-    Claude and opencode questions with a `reply_to` target take an addressed `steer` reply
+    Claude, opencode and agy questions with a `reply_to` target take an addressed `steer` reply
     with one answer per prompt. Omit the answers to decline. A request still waiting after two minutes
     is declined. Codex app-server questions take a regular `steer` or `follow_up`. Pi dialogs are
-    reported and declined. AGY questions take a `follow_up`. Headless AGY reports them at settlement.
+    reported and declined. Headless AGY reports its questions at settlement, for a `follow_up`.
 
     A turn that fails because the vendor's model is overloaded is resumed by agentmux itself: after a
     short wait it sends "continue" in the same session as the next turn, waiting longer each time the

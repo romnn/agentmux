@@ -1058,7 +1058,7 @@ agentmux steer <run-id> --reply-to '1:<request-id>' --answers '["Staging"]'
 agentmux wait <run-id> --or-delegate-question --delegate-questions-seen 1
 ```
 
-- **Claude and opencode** can wait for an addressed reply. Use the `reply_to` value from
+- **Claude, opencode and Antigravity over ACP** can wait for an addressed reply. Use the `reply_to` value from
   `status` or `wait` and give one answer per prompt in order. A multiple-choice prompt that
   accepts several selections takes an array of strings. In MCP, send
   `steer {"run_id":"…","reply_to":"…","answers":["…"]}`.
@@ -1066,9 +1066,9 @@ agentmux wait <run-id> --or-delegate-question --delegate-questions-seen 1
   after two minutes. OpenCode enables the question tool on newly created sessions.
 - **Codex over its app-server** can carry on after asking. Reply with an ordinary `steer` while
   it runs or a `follow-up` after settlement.
-- **Pi and Antigravity ACP** decline dialogs automatically and report them as questions.
-  Use a `follow-up` to reply to Antigravity.
-  Headless Antigravity reports questions when the turn settles.
+- **Pi** declines dialogs automatically and reports them as questions.
+- **Headless Antigravity**, which every `workspace_write` turn is, reports questions when the turn
+  settles. Use a `follow-up` to reply.
 
 A wait is pinned to one turn — the newest when it starts, or `--turn N`, counted from 1 — and a
 follow-up started meanwhile is not returned in its place. `ask`, `result` with `wait_seconds`, and
