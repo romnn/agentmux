@@ -40,7 +40,7 @@ fn begin(store: &RunStore, delegate: &DelegateArgs, question: &QuestionArgs) -> 
     let request = StartRequest {
         delegate: delegate.build()?,
         question: question.text()?,
-        cwd: question.working_dir(old.map(|meta| meta.cwd))?,
+        cwd: cli::working_dir(question.cwd.as_deref(), old.map(|meta| meta.cwd))?,
         retention: question.retention(),
         env: question.environment()?,
         billing: delegate.billing,
@@ -154,6 +154,14 @@ async fn run_command(cli: Cli, store: RunStore) -> Result<()> {
             let cwd = std::env::current_dir().wrap_err("locating the working directory")?;
             let config = agentmux::config::Config::load(store.host_env(), &cwd)?;
             report::accounts(&config, store.host_env(), cli.json)
+        }
+        Command::Models(args) => {
+            let cwd = cli::working_dir(args.cwd.as_deref(), None)?;
+            let mut catalog = store.models(args.delegate, args.account.as_ref(), &cwd)?;
+            if let Some(filter) = &args.filter {
+                catalog.retain_matching(filter);
+            }
+            report::models(&catalog, cli.json)
         }
         Command::Quota(args) => report::quota(&store.quota(args.delegate)?, cli.json),
         Command::Mcp(args) => serve(store, &args).await,

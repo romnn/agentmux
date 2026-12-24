@@ -33,6 +33,7 @@ fn the_server_offers_exactly_the_documented_tools() {
         "wait",
         "cancel",
         "list",
+        "models",
         "quota",
     ]
     .into_iter()

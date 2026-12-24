@@ -4,10 +4,10 @@
 //
 // - degrade: unsupported-construct at /definitions/v2/ReasoningEffort: `minLength` narrows which values are valid in a way no Rust type expresses; the generated type accepts more than the document allows
 // - degrade: unsupported-construct at /definitions/v2/AdditionalFileSystemPermissions/properties/globScanMaxDepth: `minimum` narrows which values are valid in a way no Rust type expresses; the generated type accepts more than the document allows
-// - warn: unsatisfiable-derive at /definitions/v2/PlanType: the configuration asks every type to derive `Default`; this one cannot, so it was left off (136 occurrences) (and 5 more locations)
-// - degrade: presence-collapse at /definitions/v2/RateLimitSnapshot/properties/credits: the property may be absent and may be null, and the document says those are different; both become `None`. The type is reached from a root the caller receives, so a caller cannot tell an explicit null from an absent member (198 occurrences) (and 5 more locations)
+// - warn: unsatisfiable-derive at /definitions/v2/PlanType: the configuration asks every type to derive `Default`; this one cannot, so it was left off (139 occurrences) (and 5 more locations)
+// - degrade: presence-collapse at /definitions/v2/RateLimitSnapshot/properties/credits: the property may be absent and may be null, and the document says those are different; both become `None`. The type is reached from a root the caller receives, so a caller cannot tell an explicit null from an absent member (210 occurrences) (and 5 more locations)
 // - degrade: presence-collapse at /definitions/v2/AdditionalFileSystemPermissions/properties/entries: the property may be absent and may be null, and the document says those are different; both become `None`. The type is reached from a root the caller sends and one it receives, so a caller cannot send an explicit null, which is how a request says `clear this` rather than `leave it alone` (11 occurrences) (and 5 more locations)
-// - degrade: presence-collapse at /definitions/ClientInfo/properties/title: the property may be absent and may be null, and the document says those are different; both become `None`. The type is reached from a root the caller sends, so a caller cannot send an explicit null, which is how a request says `clear this` rather than `leave it alone` (51 occurrences) (and 5 more locations)
+// - degrade: presence-collapse at /definitions/ClientInfo/properties/title: the property may be absent and may be null, and the document says those are different; both become `None`. The type is reached from a root the caller sends, so a caller cannot send an explicit null, which is how a request says `clear this` rather than `leave it alone` (55 occurrences) (and 5 more locations)
 // - degrade: presence-collapse at /definitions/v2/GetAccountRateLimitsResponse/properties/rateLimitUpsell: the property may be absent, and its type also holds `null`; an explicit `null` is written out but read back as `None`, the same as absent. The type is reached from a root the caller receives, so a caller cannot tell an explicit null from an absent member (7 occurrences) (and 5 more locations)
 // - degrade: presence-collapse at /definitions/McpServerElicitationRequestResponse/properties/_meta: the property may be absent, and its type also holds `null`; an explicit `null` is written out but read back as `None`, the same as absent. The type is reached from a root the caller sends, so a request read through the generated type cannot tell an explicit null from an absent member (3 occurrences) (see also /definitions/McpServerElicitationRequestResponse/properties/content, /definitions/v2/TurnStartParams/properties/outputSchema)
 
@@ -4623,6 +4623,60 @@ pub mod types {
             state.end()
         }
     }
+    /// Requested cyber treatment for an OpenAI model turn. Authorization and model-tier restrictions remain server-owned.
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum CyberAccessProgram {
+        Standard,
+        DaybreakBlue,
+        DaybreakRed,
+        /// A value the description does not list, kept exactly as it arrived.
+        ///
+        /// Written back unchanged, so a value round-trips whether or not the
+        /// description knows it, and a request can carry one the description has
+        /// not caught up with.
+        Unknown(String),
+    }
+    impl CyberAccessProgram {
+        /// The string this value puts on the wire: the `enum` value the document declares,
+        /// not the Rust variant name — or the unlisted value itself.
+        #[must_use]
+        pub fn as_str(&self) -> &str {
+            match self {
+                Self::Standard => "standard",
+                Self::DaybreakBlue => "daybreakBlue",
+                Self::DaybreakRed => "daybreakRed",
+                Self::Unknown(value) => value,
+            }
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for CyberAccessProgram {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            serde::Deserializer::deserialize_str(
+                deserializer,
+                super::support::OpenVariants::new(
+                    "CyberAccessProgram",
+                    |name| match name {
+                        "standard" => Some(Self::Standard),
+                        "daybreakBlue" => Some(Self::DaybreakBlue),
+                        "daybreakRed" => Some(Self::DaybreakRed),
+                        _ => None,
+                    },
+                    Self::Unknown,
+                ),
+            )
+        }
+    }
+    impl serde::Serialize for CyberAccessProgram {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            serializer.serialize_str(self.as_str())
+        }
+    }
     /// DeprecationNoticeNotification
     #[derive(Clone, Debug, PartialEq, Default)]
     pub struct DeprecationNoticeNotification {
@@ -7284,6 +7338,60 @@ pub mod types {
             state.serialize_field("platformOs", &self.platform_os)?;
             state.serialize_field("userAgent", &self.user_agent)?;
             state.end()
+        }
+    }
+    /// Canonical user-input modality tags advertised by a model.
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum InputModality {
+        Text,
+        Image,
+        Audio,
+        /// A value the description does not list, kept exactly as it arrived.
+        ///
+        /// Written back unchanged, so a value round-trips whether or not the
+        /// description knows it, and a request can carry one the description has
+        /// not caught up with.
+        Unknown(String),
+    }
+    impl InputModality {
+        /// The string this value puts on the wire: the `enum` value the document declares,
+        /// not the Rust variant name — or the unlisted value itself.
+        #[must_use]
+        pub fn as_str(&self) -> &str {
+            match self {
+                Self::Text => "text",
+                Self::Image => "image",
+                Self::Audio => "audio",
+                Self::Unknown(value) => value,
+            }
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for InputModality {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            serde::Deserializer::deserialize_str(
+                deserializer,
+                super::support::OpenVariants::new(
+                    "InputModality",
+                    |name| match name {
+                        "text" => Some(Self::Text),
+                        "image" => Some(Self::Image),
+                        "audio" => Some(Self::Audio),
+                        _ => None,
+                    },
+                    Self::Unknown,
+                ),
+            )
+        }
+    }
+    impl serde::Serialize for InputModality {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            serializer.serialize_str(self.as_str())
         }
     }
     /// ItemCompletedNotification
@@ -12169,6 +12277,721 @@ pub mod types {
                 state.serialize_field("content", &self.content)?;
             } else {
                 state.skip_field("content")?;
+            }
+            state.end()
+        }
+    }
+    /// Generated from `/definitions/v2/Model`.
+    #[derive(Clone, Debug, PartialEq, Default)]
+    pub struct Model {
+        /// Deprecated: use `serviceTiers` instead.
+        ///
+        /// The server assumes `[]` when this member is absent.
+        pub additional_speed_tiers: Option<Vec<String>>,
+        pub availability_nux: Option<ModelAvailabilityNux>,
+        /// Null when the catalog does not provide access-program metadata.
+        ///
+        /// The server assumes `null` when this member is absent.
+        pub available_access_programs: Option<ModelAccessPrograms>,
+        pub default_reasoning_effort: ReasoningEffort,
+        /// Catalog default service tier id for this model, when one is configured.
+        ///
+        /// The server assumes `null` when this member is absent.
+        pub default_service_tier: Option<String>,
+        pub description: String,
+        pub display_name: String,
+        pub hidden: bool,
+        pub id: String,
+        ///
+        /// The server assumes `["text","image"]` when this member is absent.
+        pub input_modalities: Option<Vec<InputModality>>,
+        pub is_default: bool,
+        pub model: String,
+        ///
+        /// The server assumes `null` when this member is absent.
+        pub model_specialty: Option<String>,
+        /// Multi-agent runtime declared by this model, when available.
+        pub multi_agent_version: Option<MultiAgentVersion>,
+        ///
+        /// The server assumes `[]` when this member is absent.
+        pub service_tiers: Option<Vec<ModelServiceTier>>,
+        pub supported_reasoning_efforts: Vec<ReasoningEffortOption>,
+        /// @deprecated Always false; models no longer support personality selection.
+        ///
+        /// The server assumes `false` when this member is absent.
+        pub supports_personality: Option<bool>,
+        pub upgrade: Option<String>,
+        pub upgrade_info: Option<ModelUpgradeInfo>,
+    }
+    impl<'de> super::support::Assemble<'de> for Model {
+        const NAME: &'static str = "Model";
+        const FIELDS: &'static [&'static str] = &[
+            "additionalSpeedTiers",
+            "availabilityNux",
+            "availableAccessPrograms",
+            "defaultReasoningEffort",
+            "defaultServiceTier",
+            "description",
+            "displayName",
+            "hidden",
+            "id",
+            "inputModalities",
+            "isDefault",
+            "model",
+            "modelSpecialty",
+            "multiAgentVersion",
+            "serviceTiers",
+            "supportedReasoningEfforts",
+            "supportsPersonality",
+            "upgrade",
+            "upgradeInfo",
+        ];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                additional_speed_tiers: buffer.take("additionalSpeedTiers")?,
+                availability_nux: buffer.take("availabilityNux")?,
+                available_access_programs: buffer.take("availableAccessPrograms")?,
+                default_reasoning_effort: buffer.take("defaultReasoningEffort")?,
+                default_service_tier: buffer.take("defaultServiceTier")?,
+                description: buffer.take("description")?,
+                display_name: buffer.take("displayName")?,
+                hidden: buffer.take("hidden")?,
+                id: buffer.take("id")?,
+                input_modalities: buffer.take("inputModalities")?,
+                is_default: buffer.take("isDefault")?,
+                model: buffer.take("model")?,
+                model_specialty: buffer.take("modelSpecialty")?,
+                multi_agent_version: buffer.take("multiAgentVersion")?,
+                service_tiers: buffer.take("serviceTiers")?,
+                supported_reasoning_efforts: buffer.take("supportedReasoningEfforts")?,
+                supports_personality: buffer.take("supportsPersonality")?,
+                upgrade: buffer.take("upgrade")?,
+                upgrade_info: buffer.take("upgradeInfo")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for Model {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for Model {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let mut count = 8usize;
+            if self.additional_speed_tiers.is_some() {
+                count += 1;
+            }
+            if self.availability_nux.is_some() {
+                count += 1;
+            }
+            if self.available_access_programs.is_some() {
+                count += 1;
+            }
+            if self.default_service_tier.is_some() {
+                count += 1;
+            }
+            if self.input_modalities.is_some() {
+                count += 1;
+            }
+            if self.model_specialty.is_some() {
+                count += 1;
+            }
+            if self.multi_agent_version.is_some() {
+                count += 1;
+            }
+            if self.service_tiers.is_some() {
+                count += 1;
+            }
+            if self.supports_personality.is_some() {
+                count += 1;
+            }
+            if self.upgrade.is_some() {
+                count += 1;
+            }
+            if self.upgrade_info.is_some() {
+                count += 1;
+            }
+            let mut state = serializer.serialize_struct("Model", count)?;
+            if self.additional_speed_tiers.is_some() {
+                state
+                    .serialize_field(
+                        "additionalSpeedTiers",
+                        &self.additional_speed_tiers,
+                    )?;
+            } else {
+                state.skip_field("additionalSpeedTiers")?;
+            }
+            if self.availability_nux.is_some() {
+                state.serialize_field("availabilityNux", &self.availability_nux)?;
+            } else {
+                state.skip_field("availabilityNux")?;
+            }
+            if self.available_access_programs.is_some() {
+                state
+                    .serialize_field(
+                        "availableAccessPrograms",
+                        &self.available_access_programs,
+                    )?;
+            } else {
+                state.skip_field("availableAccessPrograms")?;
+            }
+            state
+                .serialize_field(
+                    "defaultReasoningEffort",
+                    &self.default_reasoning_effort,
+                )?;
+            if self.default_service_tier.is_some() {
+                state.serialize_field("defaultServiceTier", &self.default_service_tier)?;
+            } else {
+                state.skip_field("defaultServiceTier")?;
+            }
+            state.serialize_field("description", &self.description)?;
+            state.serialize_field("displayName", &self.display_name)?;
+            state.serialize_field("hidden", &self.hidden)?;
+            state.serialize_field("id", &self.id)?;
+            if self.input_modalities.is_some() {
+                state.serialize_field("inputModalities", &self.input_modalities)?;
+            } else {
+                state.skip_field("inputModalities")?;
+            }
+            state.serialize_field("isDefault", &self.is_default)?;
+            state.serialize_field("model", &self.model)?;
+            if self.model_specialty.is_some() {
+                state.serialize_field("modelSpecialty", &self.model_specialty)?;
+            } else {
+                state.skip_field("modelSpecialty")?;
+            }
+            if self.multi_agent_version.is_some() {
+                state.serialize_field("multiAgentVersion", &self.multi_agent_version)?;
+            } else {
+                state.skip_field("multiAgentVersion")?;
+            }
+            if self.service_tiers.is_some() {
+                state.serialize_field("serviceTiers", &self.service_tiers)?;
+            } else {
+                state.skip_field("serviceTiers")?;
+            }
+            state
+                .serialize_field(
+                    "supportedReasoningEfforts",
+                    &self.supported_reasoning_efforts,
+                )?;
+            if self.supports_personality.is_some() {
+                state
+                    .serialize_field("supportsPersonality", &self.supports_personality)?;
+            } else {
+                state.skip_field("supportsPersonality")?;
+            }
+            if self.upgrade.is_some() {
+                state.serialize_field("upgrade", &self.upgrade)?;
+            } else {
+                state.skip_field("upgrade")?;
+            }
+            if self.upgrade_info.is_some() {
+                state.serialize_field("upgradeInfo", &self.upgrade_info)?;
+            } else {
+                state.skip_field("upgradeInfo")?;
+            }
+            state.end()
+        }
+    }
+    /// Generated from `/definitions/v2/ModelAvailabilityNux`.
+    #[derive(Clone, Debug, PartialEq, Default)]
+    pub struct ModelAvailabilityNux {
+        pub message: String,
+    }
+    impl<'de> super::support::Assemble<'de> for ModelAvailabilityNux {
+        const NAME: &'static str = "ModelAvailabilityNux";
+        const FIELDS: &'static [&'static str] = &["message"];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                message: buffer.take("message")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for ModelAvailabilityNux {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for ModelAvailabilityNux {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let count = 1usize;
+            let mut state = serializer.serialize_struct("ModelAvailabilityNux", count)?;
+            state.serialize_field("message", &self.message)?;
+            state.end()
+        }
+    }
+    /// Caller-specific explicit access programs advertised by model discovery.
+    #[derive(Clone, Debug, PartialEq, Default)]
+    pub struct ModelAccessPrograms {
+        /// Accepted explicit selections.
+        pub cyber: Vec<CyberAccessProgram>,
+    }
+    impl<'de> super::support::Assemble<'de> for ModelAccessPrograms {
+        const NAME: &'static str = "ModelAccessPrograms";
+        const FIELDS: &'static [&'static str] = &["cyber"];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                cyber: buffer.take("cyber")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for ModelAccessPrograms {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for ModelAccessPrograms {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let count = 1usize;
+            let mut state = serializer.serialize_struct("ModelAccessPrograms", count)?;
+            state.serialize_field("cyber", &self.cyber)?;
+            state.end()
+        }
+    }
+    /// Multi-agent runtime supported by a model.
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum MultiAgentVersion {
+        Disabled,
+        V1,
+        V2,
+        /// A value the description does not list, kept exactly as it arrived.
+        ///
+        /// Written back unchanged, so a value round-trips whether or not the
+        /// description knows it, and a request can carry one the description has
+        /// not caught up with.
+        Unknown(String),
+    }
+    impl MultiAgentVersion {
+        /// The string this value puts on the wire: the `enum` value the document declares,
+        /// not the Rust variant name — or the unlisted value itself.
+        #[must_use]
+        pub fn as_str(&self) -> &str {
+            match self {
+                Self::Disabled => "disabled",
+                Self::V1 => "v1",
+                Self::V2 => "v2",
+                Self::Unknown(value) => value,
+            }
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for MultiAgentVersion {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            serde::Deserializer::deserialize_str(
+                deserializer,
+                super::support::OpenVariants::new(
+                    "MultiAgentVersion",
+                    |name| match name {
+                        "disabled" => Some(Self::Disabled),
+                        "v1" => Some(Self::V1),
+                        "v2" => Some(Self::V2),
+                        _ => None,
+                    },
+                    Self::Unknown,
+                ),
+            )
+        }
+    }
+    impl serde::Serialize for MultiAgentVersion {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            serializer.serialize_str(self.as_str())
+        }
+    }
+    /// Generated from `/definitions/v2/ModelServiceTier`.
+    #[derive(Clone, Debug, PartialEq, Default)]
+    pub struct ModelServiceTier {
+        pub description: String,
+        pub id: String,
+        pub name: String,
+    }
+    impl<'de> super::support::Assemble<'de> for ModelServiceTier {
+        const NAME: &'static str = "ModelServiceTier";
+        const FIELDS: &'static [&'static str] = &["description", "id", "name"];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                description: buffer.take("description")?,
+                id: buffer.take("id")?,
+                name: buffer.take("name")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for ModelServiceTier {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for ModelServiceTier {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let count = 3usize;
+            let mut state = serializer.serialize_struct("ModelServiceTier", count)?;
+            state.serialize_field("description", &self.description)?;
+            state.serialize_field("id", &self.id)?;
+            state.serialize_field("name", &self.name)?;
+            state.end()
+        }
+    }
+    /// Generated from `/definitions/v2/ReasoningEffortOption`.
+    #[derive(Clone, Debug, PartialEq, Default)]
+    pub struct ReasoningEffortOption {
+        pub description: String,
+        pub reasoning_effort: ReasoningEffort,
+    }
+    impl<'de> super::support::Assemble<'de> for ReasoningEffortOption {
+        const NAME: &'static str = "ReasoningEffortOption";
+        const FIELDS: &'static [&'static str] = &["description", "reasoningEffort"];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                description: buffer.take("description")?,
+                reasoning_effort: buffer.take("reasoningEffort")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for ReasoningEffortOption {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for ReasoningEffortOption {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let count = 2usize;
+            let mut state = serializer.serialize_struct("ReasoningEffortOption", count)?;
+            state.serialize_field("description", &self.description)?;
+            state.serialize_field("reasoningEffort", &self.reasoning_effort)?;
+            state.end()
+        }
+    }
+    /// Generated from `/definitions/v2/ModelUpgradeInfo`.
+    #[derive(Clone, Debug, PartialEq, Default)]
+    pub struct ModelUpgradeInfo {
+        pub migration_markdown: Option<String>,
+        pub model: String,
+        pub model_link: Option<String>,
+        /// Informational Unix timestamp for this upgrade's scheduled retirement, if known.
+        pub retirement_at: Option<i64>,
+        pub upgrade_copy: Option<String>,
+    }
+    impl<'de> super::support::Assemble<'de> for ModelUpgradeInfo {
+        const NAME: &'static str = "ModelUpgradeInfo";
+        const FIELDS: &'static [&'static str] = &[
+            "migrationMarkdown",
+            "model",
+            "modelLink",
+            "retirementAt",
+            "upgradeCopy",
+        ];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                migration_markdown: buffer.take("migrationMarkdown")?,
+                model: buffer.take("model")?,
+                model_link: buffer.take("modelLink")?,
+                retirement_at: buffer.take("retirementAt")?,
+                upgrade_copy: buffer.take("upgradeCopy")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for ModelUpgradeInfo {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for ModelUpgradeInfo {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let mut count = 1usize;
+            if self.migration_markdown.is_some() {
+                count += 1;
+            }
+            if self.model_link.is_some() {
+                count += 1;
+            }
+            if self.retirement_at.is_some() {
+                count += 1;
+            }
+            if self.upgrade_copy.is_some() {
+                count += 1;
+            }
+            let mut state = serializer.serialize_struct("ModelUpgradeInfo", count)?;
+            if self.migration_markdown.is_some() {
+                state.serialize_field("migrationMarkdown", &self.migration_markdown)?;
+            } else {
+                state.skip_field("migrationMarkdown")?;
+            }
+            state.serialize_field("model", &self.model)?;
+            if self.model_link.is_some() {
+                state.serialize_field("modelLink", &self.model_link)?;
+            } else {
+                state.skip_field("modelLink")?;
+            }
+            if self.retirement_at.is_some() {
+                state.serialize_field("retirementAt", &self.retirement_at)?;
+            } else {
+                state.skip_field("retirementAt")?;
+            }
+            if self.upgrade_copy.is_some() {
+                state.serialize_field("upgradeCopy", &self.upgrade_copy)?;
+            } else {
+                state.skip_field("upgradeCopy")?;
+            }
+            state.end()
+        }
+    }
+    /// ModelListParams
+    #[derive(Clone, Debug, PartialEq, Default)]
+    pub struct ModelListParams {
+        /// Opaque pagination cursor returned by a previous call.
+        pub cursor: Option<String>,
+        /// When true, include models that are hidden from the default picker list.
+        pub include_hidden: Option<bool>,
+        /// Optional page size; defaults to a reasonable server-side value.
+        pub limit: Option<u32>,
+        /// List models for this configured provider instead of the app-server default.
+        pub model_provider: Option<String>,
+    }
+    impl<'de> super::support::Assemble<'de> for ModelListParams {
+        const NAME: &'static str = "ModelListParams";
+        const FIELDS: &'static [&'static str] = &[
+            "cursor",
+            "includeHidden",
+            "limit",
+            "modelProvider",
+        ];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                cursor: buffer.take("cursor")?,
+                include_hidden: buffer.take("includeHidden")?,
+                limit: buffer.take("limit")?,
+                model_provider: buffer.take("modelProvider")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for ModelListParams {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for ModelListParams {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let mut count = 0usize;
+            if self.cursor.is_some() {
+                count += 1;
+            }
+            if self.include_hidden.is_some() {
+                count += 1;
+            }
+            if self.limit.is_some() {
+                count += 1;
+            }
+            if self.model_provider.is_some() {
+                count += 1;
+            }
+            let mut state = serializer.serialize_struct("ModelListParams", count)?;
+            if self.cursor.is_some() {
+                state.serialize_field("cursor", &self.cursor)?;
+            } else {
+                state.skip_field("cursor")?;
+            }
+            if self.include_hidden.is_some() {
+                state.serialize_field("includeHidden", &self.include_hidden)?;
+            } else {
+                state.skip_field("includeHidden")?;
+            }
+            if self.limit.is_some() {
+                state.serialize_field("limit", &self.limit)?;
+            } else {
+                state.skip_field("limit")?;
+            }
+            if self.model_provider.is_some() {
+                state.serialize_field("modelProvider", &self.model_provider)?;
+            } else {
+                state.skip_field("modelProvider")?;
+            }
+            state.end()
+        }
+    }
+    /// ModelListResponse
+    #[derive(Clone, Debug, PartialEq, Default)]
+    pub struct ModelListResponse {
+        pub data: Vec<Model>,
+        /// Opaque cursor to pass to the next call to continue after the last item. If None, there are no more items to return.
+        pub next_cursor: Option<String>,
+    }
+    impl<'de> super::support::Assemble<'de> for ModelListResponse {
+        const NAME: &'static str = "ModelListResponse";
+        const FIELDS: &'static [&'static str] = &["data", "nextCursor"];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                data: buffer.take("data")?,
+                next_cursor: buffer.take("nextCursor")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for ModelListResponse {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for ModelListResponse {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let mut count = 1usize;
+            if self.next_cursor.is_some() {
+                count += 1;
+            }
+            let mut state = serializer.serialize_struct("ModelListResponse", count)?;
+            state.serialize_field("data", &self.data)?;
+            if self.next_cursor.is_some() {
+                state.serialize_field("nextCursor", &self.next_cursor)?;
+            } else {
+                state.skip_field("nextCursor")?;
             }
             state.end()
         }

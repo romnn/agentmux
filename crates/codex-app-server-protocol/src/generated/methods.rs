@@ -670,6 +670,14 @@ impl Method for ModelList {
     const METHOD: &'static str = "model/list";
 }
 
+impl TypedParams for ModelList {
+    type Params = types::ModelListParams;
+}
+
+impl TypedResponse for ModelList {
+    type Response = types::ModelListResponse;
+}
+
 impl Request for ModelList {}
 
 impl ClientRequest for ModelList {}
@@ -2786,8 +2794,8 @@ pub enum AnyClientRequest<'a> {
     McpServerToolCall,
     /// `mcpServerStatus/list`, which agentmux does not decode.
     McpServerStatusList,
-    /// `model/list`, which agentmux does not decode.
-    ModelList,
+    /// `model/list`.
+    ModelList(RawParams<'a, ModelList>),
     /// `modelProvider/capabilities/read`, which agentmux does not decode.
     ModelProviderCapabilitiesRead,
     /// `modelProvider/config/write`, which agentmux does not decode.
@@ -2962,7 +2970,7 @@ impl<'a> AnyClientRequest<'a> {
             McpServerResourceRead::METHOD => Self::McpServerResourceRead,
             McpServerToolCall::METHOD => Self::McpServerToolCall,
             McpServerStatusList::METHOD => Self::McpServerStatusList,
-            ModelList::METHOD => Self::ModelList,
+            ModelList::METHOD => Self::ModelList(RawParams::new(params)),
             ModelProviderCapabilitiesRead::METHOD => Self::ModelProviderCapabilitiesRead,
             ModelProviderConfigWrite::METHOD => Self::ModelProviderConfigWrite,
             ModelProviderDefaultSet::METHOD => Self::ModelProviderDefaultSet,
@@ -3080,7 +3088,7 @@ impl<'a> AnyClientRequest<'a> {
             Self::McpServerResourceRead => McpServerResourceRead::METHOD,
             Self::McpServerToolCall => McpServerToolCall::METHOD,
             Self::McpServerStatusList => McpServerStatusList::METHOD,
-            Self::ModelList => ModelList::METHOD,
+            Self::ModelList(_) => ModelList::METHOD,
             Self::ModelProviderCapabilitiesRead => ModelProviderCapabilitiesRead::METHOD,
             Self::ModelProviderConfigWrite => ModelProviderConfigWrite::METHOD,
             Self::ModelProviderDefaultSet => ModelProviderDefaultSet::METHOD,

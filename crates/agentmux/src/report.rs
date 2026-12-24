@@ -18,6 +18,7 @@ use chrono::Utc;
 
 use crate::accounting::{Spend, Tokens, Totals};
 use crate::delegate::{AccountAlias, Billing, Delegate, Vendor};
+use crate::models::ModelCatalog;
 use crate::quota::{AccountQuota, Observation, Origin, Refresh};
 use crate::run::{
     AUTO_RESUME_QUESTION, AutoResume, HookReopening, RunStatus, TurnLeftRunning, TurnQuestion,
@@ -814,6 +815,50 @@ pub fn quota_block(quota: &[AccountQuota], delegate: &Delegate) -> Vec<String> {
         }
         lines.extend(report);
     }
+    lines
+}
+
+/// One delegate's models, a line each: what to pass as `model`, what it runs when that differs, its
+/// name and its efforts, or what `start` would answer one it refuses.
+///
+/// The first line says so when the CLI's own models, or some of them, may be missing.
+#[must_use]
+pub fn model_catalog(catalog: &ModelCatalog) -> Vec<String> {
+    let ModelCatalog {
+        vendor,
+        account,
+        models,
+        incomplete,
+    } = catalog;
+    let account = account.as_ref().map_or_else(
+        || "the CLI's own login".to_owned(),
+        |account| format!("account {account}"),
+    );
+    let incomplete = incomplete
+        .as_ref()
+        .map_or_else(String::new, |reason| format!(", maybe more: {reason}"));
+    let mut lines = vec![format!(
+        "{vendor} on {account}: {} model(s){incomplete}",
+        models.len()
+    )];
+    lines.extend(models.iter().map(|listed| {
+        let runs = listed.runs.as_ref().map(|model| format!("runs {model}"));
+        let efforts =
+            (!listed.efforts.is_empty()).then(|| format!("effort {}", listed.efforts.join("|")));
+        let refused = listed
+            .refused
+            .as_ref()
+            .map(|refusal| format!("refused: {refusal}"));
+        let details: Vec<String> = [runs, listed.name.clone(), efforts, refused]
+            .into_iter()
+            .flatten()
+            .collect();
+        if details.is_empty() {
+            format!("  {}", listed.model)
+        } else {
+            format!("  {}  {}", listed.model, details.join(" · "))
+        }
+    }));
     lines
 }
 

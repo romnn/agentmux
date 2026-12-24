@@ -1,9 +1,10 @@
 //! Google's Antigravity CLI, `agy`: the permission policy each sandbox mode pins, the home an
 //! isolated one runs in, and the arguments and input it runs with.
 
-#[doc(hidden)]
 pub mod acp;
 mod headless;
+#[doc(hidden)]
+pub(crate) mod models;
 pub mod quota;
 
 use std::collections::BTreeMap;

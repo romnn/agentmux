@@ -39,6 +39,8 @@ A new decision gets a record with the next number.
 
 - [0001](0001-opaque-models-and-efforts.md): Model ids and efforts are opaque, forwarded unchanged
   but for a machine-file rewrite.
+- [0067](0067-models-are-listed-by-asking-the-delegates-cli.md): A delegate's models are listed by
+  asking its CLI as a consultation would launch it.
 - [0002](0002-opaque-accounts-and-quota-payloads.md): Account aliases and quota payloads are opaque;
   accounts are never ranked.
 - [0008](0008-request-env-allowlist.md): Per-request environment overrides are checked against an
