@@ -1721,28 +1721,10 @@ impl Delegate {
         // Set after the request's names, so the key is the machine's whatever `request_env` lists.
         if let Some(NamedProvider { id, provider }) = provider
             && let Some(name) = &provider.api_key_env
+            && let Some(key) = provider.key(id, host_env)?
         {
-            let key = host_env.get(name).ok_or_else(|| {
-                DelegateError::Environment(format!(
-                    "the opencode provider `{id}` reads its key from ${name}, which is not set in \
-                     the environment agentmux was launched with."
-                ))
-            })?;
-            // The driver redacts the key by finding it in what opencode sends, which these
-            // characters, none of which a JSON serializer escapes, and this length make reliable.
-            let findable = key.len() >= 16
-                && key
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"._~-".contains(&byte));
-            if !findable {
-                return Err(DelegateError::Environment(format!(
-                    "the opencode provider `{id}` reads its key from ${name}, which holds no key \
-                     agentmux can keep out of its records: it needs at least 16 characters, each \
-                     a letter, a digit or one of `._~-`."
-                )));
-            }
             env.remove(name);
-            env.insert(opencode::driver::KEY_ENV.to_owned(), key.clone());
+            env.insert(opencode::driver::KEY_ENV.to_owned(), key.to_owned());
         }
         Ok(Admitted {
             delegate,

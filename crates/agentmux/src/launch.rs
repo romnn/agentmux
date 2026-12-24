@@ -738,6 +738,20 @@ cfg_select! {
     }
 }
 
+/// Start a vendor's CLI by its bare name through `spawn`, or by the `.cmd` shim npm installs it as
+/// on Windows, which `Command` does not find by that name.
+pub(crate) fn spawn_cli<T>(
+    program: &str,
+    spawn: impl Fn(&str) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    match spawn(program) {
+        Err(error) if cfg!(windows) && error.kind() == std::io::ErrorKind::NotFound => {
+            spawn(&format!("{program}.cmd")).map_err(|_| error)
+        }
+        spawned => spawned,
+    }
+}
+
 /// Keep this process's own standard handles out of every child it starts.
 ///
 /// On Windows a child is handed every inheritable handle of its parent, whatever its own stdio

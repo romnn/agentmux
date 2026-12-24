@@ -829,7 +829,7 @@ impl AgentMux {
                        model says what to use instead. A list that is unavailable does not mean \
                        that the delegate has no models."
     )]
-    fn models(
+    async fn models(
         &self,
         Parameters(params): Parameters<ModelsParams>,
     ) -> Result<CallToolResult, ErrorData> {
@@ -837,14 +837,15 @@ impl AgentMux {
         let account = account
             .transpose()
             .map_err(|error| invalid_delegate(&error))?;
-        let mut catalog = self
-            .store
-            .models(
-                params.delegate,
-                account.as_ref(),
-                &working_dir(params.cwd.as_deref())?,
-            )
-            .map_err(|error| run_error(&error))?;
+        let cwd = working_dir(params.cwd.as_deref())?;
+        let store = Arc::clone(&self.store);
+        // A CLI can take many seconds, which would hold up every other call on this thread.
+        let asked = tokio::task::spawn_blocking(move || {
+            store.models(params.delegate, account.as_ref(), &cwd)
+        })
+        .await
+        .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+        let mut catalog = asked.map_err(|error| run_error(&error))?;
         if let Some(filter) = &params.filter {
             catalog.retain_matching(filter);
         }

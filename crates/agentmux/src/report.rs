@@ -803,13 +803,13 @@ pub fn model_catalog(catalog: &ModelCatalog) -> Vec<String> {
         |account| format!("account {account}"),
     );
     let vendor = catalog.vendor;
-    let models = match &catalog.listing {
+    let (models, missing) = match &catalog.listing {
         Listing::Unavailable { reason } => {
             return vec![format!(
                 "{vendor} on {account}: its models cannot be listed: {reason}"
             )];
         }
-        Listing::Listed { models } => models,
+        Listing::Listed { models, missing } => (models, missing),
     };
     let mut lines = vec![format!("{vendor} on {account}: {} model(s)", models.len())];
     lines.extend(models.iter().map(|listed| {
@@ -830,6 +830,7 @@ pub fn model_catalog(catalog: &ModelCatalog) -> Vec<String> {
             format!("  {}  {}", listed.model, details.join(" · "))
         }
     }));
+    lines.extend(missing.iter().map(|reason| format!("  missing: {reason}")));
     lines
 }
 

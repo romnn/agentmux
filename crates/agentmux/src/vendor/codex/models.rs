@@ -1,8 +1,9 @@
 //! The models Codex offers an account, which its app-server lists.
 //!
 //! A turn that ignores the user's configuration runs over `codex exec`, and the app-server cannot
-//! ignore it. The list is the account's all the same, unless that configuration names a catalog of
-//! its own (`model_catalog_json`).
+//! ignore it.
+//! Naming Codex's own provider keeps out the one that configuration may name, which leaves only a
+//! catalog of its own (`model_catalog_json`) to tell the two apart.
 
 use codex_app_server_protocol::envelope::{EncodeError, Message, RequestId};
 use codex_app_server_protocol::{methods, types as wire};
@@ -18,7 +19,13 @@ pub(crate) fn list(query: &Query<'_>) -> Result<Vec<NativeModel>, String> {
         return Err(OWN_ENDPOINT.to_owned());
     }
     let mut args = vec!["app-server".to_owned()];
-    args.extend(super::provider_args(env));
+    let provider = super::provider_args(env);
+    if provider.is_empty() && !query.admitted.isolation.inherits() {
+        args.extend(super::config_args(vec![
+            r#"model_provider="openai""#.to_owned(),
+        ]));
+    }
+    args.extend(provider);
     let input = requests().map_err(|err| format!("{err}: {}", err.source))?;
     let line = query.answer(
         &args,

@@ -12,11 +12,11 @@ use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, Read as _, Seek as _, Write as _};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::config::ModelRules;
+use crate::config::{Config, ModelRules};
 use crate::delegate::{AccountAlias, Admitted, ModelId, Vendor};
 use crate::vendor::{agy, claude, codex, opencode, pi};
 
@@ -46,6 +46,9 @@ pub enum Listing {
         /// What a consultation can name as its `model`: the machine file's aliases, then what the
         /// CLI listed, in its order.
         models: Vec<ListedModel>,
+        /// Why some models are missing from the list, for each part that could not be had.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        missing: Vec<String>,
     },
     /// It could not be asked, which says nothing about what it can run.
     Unavailable {
@@ -77,7 +80,7 @@ impl ModelCatalog {
     /// Leave only the models whose identifier, target or name contains `text`, in any case.
     pub fn retain_matching(&mut self, text: &str) {
         let text = text.to_lowercase();
-        if let Listing::Listed { models } = &mut self.listing {
+        if let Listing::Listed { models, .. } = &mut self.listing {
             models.retain(|listed| {
                 [
                     Some(&listed.model),
@@ -103,23 +106,51 @@ pub(crate) struct NativeModel {
     pub(crate) efforts: Vec<String>,
 }
 
+/// The models a vendor's module found, and why any others are missing.
+pub(crate) struct Found {
+    pub(crate) models: Vec<NativeModel>,
+    pub(crate) missing: Vec<String>,
+}
+
+impl From<Result<Vec<NativeModel>, String>> for Found {
+    fn from(asked: Result<Vec<NativeModel>, String>) -> Self {
+        let (models, missing) = match asked {
+            Ok(models) => (models, Vec::new()),
+            Err(reason) => (Vec::new(), vec![reason]),
+        };
+        Self { models, missing }
+    }
+}
+
 /// Where a vendor's CLI is asked for its models: as a consultation in `cwd` would launch it.
 pub(crate) struct Query<'a> {
     pub(crate) admitted: Admitted,
+    pub(crate) config: &'a Config,
+    pub(crate) host_env: &'a BTreeMap<String, String>,
     pub(crate) cwd: &'a Path,
     /// The run store's directory, which holds the isolated homes.
     pub(crate) store_root: &'a Path,
 }
 
 impl Query<'_> {
-    /// The models the CLI lists, or why it could not be asked.
-    pub(crate) fn ask(self) -> Result<Vec<NativeModel>, String> {
-        match self.admitted.delegate.vendor() {
-            Vendor::Claude => claude::models::list(&self),
-            Vendor::Codex => codex::models::list(&self),
-            Vendor::Agy => agy::models::list(self),
-            Vendor::Pi => pi::models::list(self),
-            Vendor::Opencode => opencode::models::list(self),
+    /// What a consultation could name, or why the CLI could not be asked.
+    pub(crate) fn listing(self) -> Listing {
+        let rules = self.config.model_rules(self.admitted.delegate.vendor());
+        let Found { models, missing } = match self.admitted.delegate.vendor() {
+            Vendor::Claude => claude::models::list(&self).into(),
+            Vendor::Codex => codex::models::list(&self).into(),
+            Vendor::Agy => agy::models::list(self).into(),
+            Vendor::Pi => pi::models::list(self).into(),
+            Vendor::Opencode => opencode::models::find(self),
+        };
+        if models.is_empty() && !missing.is_empty() {
+            return Listing::Unavailable {
+                reason: missing.join("; "),
+            };
+        }
+        Listing::Listed {
+            models: listed(&models, rules),
+            missing,
         }
     }
 
@@ -163,16 +194,19 @@ impl Query<'_> {
         let mut errors = tempfile::tempfile().map_err(cannot_run)?;
         let stderr = errors.try_clone().map_err(cannot_run)?;
         crate::launch::keep_std_handles_from_children();
-        let mut child = Command::new(program)
-            .args(args)
-            .env_clear()
-            .envs(env)
-            .current_dir(self.cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(stderr)
-            .spawn()
-            .map_err(cannot_run)?;
+        let deadline = Instant::now() + LISTING_TIMEOUT;
+        let mut child = crate::launch::spawn_cli(program, |program| {
+            Command::new(program)
+                .args(args)
+                .env_clear()
+                .envs(env)
+                .current_dir(self.cwd)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(stderr.try_clone()?)
+                .spawn()
+        })
+        .map_err(cannot_run)?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(format!("`{program}` did not offer its input and output"));
         };
@@ -200,20 +234,26 @@ impl Query<'_> {
                 .and_then(|()| stdin.flush());
             receiver.recv_timeout(LISTING_TIMEOUT)
         };
-        // One that closed its output is about to exit, and its status says whether it failed.
-        let exited = matches!(printed, Ok((_, false)));
-        if !exited {
-            let _ = child.kill();
+        // One that closed its output without answering is about to exit, and its status says
+        // whether it failed.
+        let mut exited = None;
+        if matches!(printed, Ok((_, false))) {
+            while exited.is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+                exited = child.try_wait().map_err(cannot_run)?;
+            }
         }
-        let status = child.wait().map_err(cannot_run)?;
+        let _ = child.kill();
+        let _ = child.wait();
 
-        let (lines, _) = printed.map_err(|_| {
-            format!(
+        let (lines, answered) = printed.unwrap_or_default();
+        if !answered && exited.is_none() {
+            return Err(format!(
                 "`{program}` did not list its models within {}s",
                 LISTING_TIMEOUT.as_secs()
-            )
-        })?;
-        if exited && !status.success() {
+            ));
+        }
+        if exited.is_some_and(|status| !status.success()) {
             let mut said = String::new();
             let _ = errors
                 .rewind()

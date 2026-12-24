@@ -283,7 +283,7 @@ pub(crate) fn spawn_server(
     // The driver's own stdio is the turn's capture files, which the server must not hold beyond
     // what it is given.
     crate::launch::keep_std_handles_from_children();
-    let spawn = |program: &str| -> std::io::Result<Server> {
+    crate::launch::spawn_cli(program, |program| {
         let (input, to_server) = std::io::pipe()?;
         let child = std::process::Command::new(program)
             .args(args)
@@ -299,16 +299,7 @@ pub(crate) fn spawn_server(
             })
             .spawn()?;
         Ok(Server { child, to_server })
-    };
-    match spawn(program) {
-        // An npm-installed CLI on Windows is a `.cmd` shim, which `Command` does not find by its
-        // bare name.
-        #[cfg(windows)]
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            spawn(&format!("{program}.cmd")).map_err(|_| error)
-        }
-        spawned => spawned,
-    }
+    })
 }
 
 /// Copy the piped stderr of `child` to the driver's own, which is the turn's `stderr.log`, with

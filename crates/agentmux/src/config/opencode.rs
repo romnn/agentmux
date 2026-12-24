@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{ConfigError, check_env_name};
 use crate::delegate::{Billing, Delegate, DelegateError, Effort, Vendor};
-use crate::models::NativeModel;
 
 /// `[opencode]` in a machine file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +87,45 @@ pub struct NamedProvider {
     pub provider: OpencodeProvider,
 }
 
+impl OpencodeProvider {
+    /// The key the provider `id` reads from the machine's environment, `host_env`, when it needs
+    /// one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DelegateError::Environment`] when the variable is not set, or holds a key agentmux
+    /// could not keep out of its records.
+    pub(crate) fn key<'env>(
+        &self,
+        id: &str,
+        host_env: &'env BTreeMap<String, String>,
+    ) -> Result<Option<&'env str>, DelegateError> {
+        let Some(name) = &self.api_key_env else {
+            return Ok(None);
+        };
+        let key = host_env.get(name).ok_or_else(|| {
+            DelegateError::Environment(format!(
+                "the opencode provider `{id}` reads its key from ${name}, which is not set in \
+                 the environment agentmux was launched with."
+            ))
+        })?;
+        // The driver redacts the key by finding it in what opencode sends, which these
+        // characters, none of which a JSON serializer escapes, and this length make reliable.
+        let findable = key.len() >= 16
+            && key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._~-".contains(&byte));
+        if !findable {
+            return Err(DelegateError::Environment(format!(
+                "the opencode provider `{id}` reads its key from ${name}, which holds no key \
+                 agentmux can keep out of its records: it needs at least 16 characters, each \
+                 a letter, a digit or one of `._~-`."
+            )));
+        }
+        Ok(Some(key))
+    }
+}
+
 impl OpencodeConfig {
     /// The provider `delegate`'s model selects, when it is an opencode delegate whose model names
     /// a configured provider.
@@ -118,29 +156,6 @@ impl OpencodeConfig {
             id: id.to_owned(),
             provider: provider.clone(),
         }))
-    }
-
-    /// `found`, the models opencode finds for itself, with the ones the machine file declares
-    /// before them.
-    ///
-    /// Only the declared models of a configured provider count, as for [`Self::selected_by`].
-    pub(crate) fn with_declared(&self, found: Vec<NativeModel>) -> Vec<NativeModel> {
-        let declared = self.providers.iter().flat_map(|(id, provider)| {
-            provider
-                .models
-                .iter()
-                .map(move |(model, limits)| NativeModel {
-                    id: format!("{id}/{model}"),
-                    resolved: None,
-                    name: None,
-                    efforts: limits.efforts.iter().map(ToString::to_string).collect(),
-                })
-        });
-        let own = found.into_iter().filter(|model| {
-            let provider = model.id.split_once('/').map(|(provider, _)| provider);
-            provider.is_none_or(|provider| !self.providers.contains_key(provider))
-        });
-        declared.chain(own).collect()
     }
 
     pub(super) fn canonicalise_env_names(&mut self) {

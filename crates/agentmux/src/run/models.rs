@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::config::Config;
 use crate::delegate::{AccountAlias, Delegate, PermissionOptions, Vendor};
-use crate::models::{Listing, ModelCatalog, Query, listed};
+use crate::models::{ModelCatalog, Query};
 
 use super::RunStore;
 use super::error::RunError;
@@ -22,7 +22,8 @@ impl RunStore {
     /// Returns [`RunError`] for what [`RunStore::start`] would refuse whatever the model: a
     /// denied vendor, a configuration that cannot be read, an unknown account, or agentmux running
     /// inside a delegate.
-    /// A CLI that cannot be asked is not an error but [`Listing::Unavailable`].
+    /// A CLI that cannot be asked is not an error but
+    /// [`Listing::Unavailable`](crate::models::Listing::Unavailable).
     pub fn models(
         &self,
         vendor: Vendor,
@@ -44,22 +45,15 @@ impl RunStore {
         .admitted(&BTreeMap::new(), None, None, &self.host_env, &config)?;
         let query = Query {
             admitted,
+            config: &config,
+            host_env: &self.host_env,
             cwd,
             store_root: &self.root,
         };
-        let native = query.ask().map(|native| match vendor {
-            Vendor::Opencode => config.opencode.with_declared(native),
-            _ => native,
-        });
         Ok(ModelCatalog {
             vendor,
             account: account.cloned(),
-            listing: native.map_or_else(
-                |reason| Listing::Unavailable { reason },
-                |native| Listing::Listed {
-                    models: listed(&native, config.model_rules(vendor)),
-                },
-            ),
+            listing: query.listing(),
         })
     }
 }

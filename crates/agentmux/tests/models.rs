@@ -67,6 +67,9 @@ fn unavailable(catalog: &ModelCatalog) -> &str {
 #[gtest]
 fn codex_lists_the_models_of_the_account_asked_for() -> Result<()> {
     let machine = Machine::new(indoc::indoc! {r#"
+        [codex.defaults]
+        ignore_user_config = true
+
         [accounts.codex.team]
         api_key_env = "TEAM_KEY"
         billing = "api"
@@ -80,6 +83,7 @@ fn codex_lists_the_models_of_the_account_asked_for() -> Result<()> {
         "codex",
         indoc::indoc! {r#"
             env > "$HOME/codex-env"
+            echo "$*" > "$HOME/codex-args"
             while IFS= read -r line; do
               case "$line" in
                 *'"initialize"'*) printf '{"id":1,"result":{}}\n{"method":"warning","params":{}}\n';;
@@ -100,6 +104,14 @@ fn codex_lists_the_models_of_the_account_asked_for() -> Result<()> {
     let env = std::fs::read_to_string(machine.path("home/codex-env")).or_fail()?;
     assert_that!(env, contains_substring("=the-team-key"));
 
+    // A consultation that ignores the user's configuration runs on Codex's own provider, whatever
+    // provider that configuration names.
+    machine.models(Vendor::Codex, None)?;
+    assert_that!(
+        std::fs::read_to_string(machine.path("home/codex-args")).or_fail()?,
+        contains_substring(r#"model_provider="openai""#)
+    );
+
     // The CLI's own list says nothing about an endpoint of the account's own.
     assert_that!(
         unavailable(&machine.models(Vendor::Codex, Some("gateway"))?),
@@ -119,6 +131,14 @@ fn opencode_lists_what_a_consultation_could_run() -> Result<()> {
         [opencode.providers.kimi.models.k3]
         context = 1000
         efforts = ["low", "high"]
+
+        [opencode.providers.keyed]
+        base_url = "https://models.example/v1"
+        api_key_env = "UNSET_KEY"
+        billing = "api"
+
+        [opencode.providers.keyed.models.big]
+        context = 1000
     "#})?;
     machine.cli(
         "opencode",
@@ -129,20 +149,37 @@ fn opencode_lists_what_a_consultation_could_run() -> Result<()> {
     )?;
 
     let mut catalog = machine.models(Vendor::Opencode, None)?;
-    let models = |catalog: &ModelCatalog| serde_json::to_value(&catalog.listing).or_fail();
+    let parts = |catalog: &ModelCatalog| -> Result<_> {
+        let listing = serde_json::to_value(&catalog.listing).or_fail()?;
+        let part = |name: &str| listing.get(name).cloned().unwrap_or_default();
+        Ok((part("models"), part("missing").to_string()))
+    };
+    let (models, missing) = parts(&catalog)?;
     assert_that!(
-        models(&catalog)?,
-        eq(&serde_json::json!({"state": "listed", "models": [
+        models,
+        eq(&serde_json::json!([
             {"model": "kimi/k3", "efforts": ["low", "high"]},
             {"model": "ollama/qwen:9b"},
-        ]}))
+        ]))
     );
+    // A launch on this provider would be refused for the same reason.
+    assert_that!(missing, contains_substring("reads its key from $UNSET_KEY"));
 
     catalog.retain_matching("QWEN");
+    let (models, _) = parts(&catalog)?;
     assert_that!(
-        models(&catalog)?,
-        eq(&serde_json::json!({"state": "listed", "models": [{"model": "ollama/qwen:9b"}]}))
+        models,
+        eq(&serde_json::json!([{"model": "ollama/qwen:9b"}]))
     );
+
+    // What the machine file declares does not depend on what opencode finds.
+    machine.cli("opencode", "exit 0\n")?;
+    let (models, missing) = parts(&machine.models(Vendor::Opencode, None)?)?;
+    assert_that!(
+        models,
+        eq(&serde_json::json!([{"model": "kimi/k3", "efforts": ["low", "high"]}]))
+    );
+    assert_that!(missing, contains_substring("ask again"));
     Ok(())
 }
 
