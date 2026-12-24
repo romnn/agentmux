@@ -8,7 +8,7 @@
 //! executable again in a helper role, so they need nothing installed, and each records its own pid
 //! once it is set up, so a test can see whether the client stopped them.
 
-use std::io::{BufReader, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
@@ -85,8 +85,8 @@ fn serve() -> Result<ExitCode, String> {
             .map_err(|err| format!("cannot write {}: {err}", path.display()))?;
     }
     // Long enough for any test to steer a turn that is waiting for it.
-    let peer = Peer::new(BufReader::new(std::io::stdin()), std::io::stdout())
-        .with_timeout(Duration::from_secs(600));
+    let peer =
+        Peer::new(std::io::stdin(), std::io::stdout()).with_timeout(Duration::from_secs(600));
     let mut server = Server {
         peer,
         config: &config,

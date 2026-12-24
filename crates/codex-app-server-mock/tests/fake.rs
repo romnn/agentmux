@@ -2,7 +2,6 @@
 //! exits with is the server a client test relies on, so it is checked here rather than only
 //! through a client's outcome.
 
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -111,7 +110,7 @@ fn spawn_mock_server(scenario: impl FnOnce(&Path) -> Scenario) -> Result<MockSer
         .or_fail()?;
     let stdin = child.stdin.take().or_fail()?;
     let stdout = child.stdout.take().or_fail()?;
-    let client = Peer::new(BufReader::new(stdout), stdin).with_timeout(Duration::from_secs(10));
+    let client = Peer::new(stdout, stdin).with_timeout(Duration::from_secs(10));
     Ok(MockServerProcess {
         child,
         client,
