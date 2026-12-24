@@ -9,7 +9,7 @@
 //!
 //! So the forked consultation is told of each fork before its CLI is launched, by a note in
 //! `forking/`, and the supervisor of its next turn admits no delegate while a fork
-//! [has yet to read](LockedRun::forks_reading).
+//! [has yet to read](LockedRun::fork_reading).
 //! Whether one has is read from the fork's own first turn, which survives every process that took
 //! part: the caller that made the fork waits for nothing, and its supervisor does nothing a
 //! turn's supervisor does not do.
@@ -60,12 +60,15 @@ impl RunStore {
     ) -> Result<RunStatus, RunError> {
         let images = attachment::read(attachments)?;
         let question = attachment::named(question, &images);
-        let forked = self.meta(run_id)?;
+        // Asked before the lock, which would otherwise leave a lock file for a run that is not
+        // there.
+        self.meta(run_id)?;
         let fork_id = {
             // Held until the fork's first turn is launched, as a follow-up holds it: the turn
             // forked after, the copy of its transcript and the note of the fork are all of one
             // moment, and `run_id` takes no turn before the note is there.
             let run = self.lock(run_id)?;
+            let forked = self.meta(run_id)?;
             let state = run.fold_and_publish(&forked)?.state;
             let session = Self::resumable_session(&forked, &state)?;
             let turns = &state.transcript.turns;
@@ -77,7 +80,7 @@ impl RunStore {
                 None => self.label_of_turn(run_id, newest)?,
             };
 
-            let (fork_id, _) = self.create_run_dir()?;
+            let fork_id = self.create_run_dir()?;
             let meta = Meta {
                 run_id: fork_id.clone(),
                 delegate,
@@ -116,9 +119,10 @@ impl RunStore {
     /// Whether the CLI of the fork `fork` may still read the session it forks, asked with the
     /// forked consultation's lock held.
     ///
-    /// It has read once its first turn announced a session of its own, and never will once that
-    /// turn has ended, or when no turn of the fork was launched.
-    /// Neither will come of a turn whose start is uncertain, which nothing can go on with either.
+    /// It has read once its first turn announced a session of its own, and never will once it has
+    /// gone, or when no turn of the fork was launched.
+    /// A CLI whose start was never recorded may still read, but whether it has cannot be known, so
+    /// it is not waited for.
     fn is_reading(&self, fork: &RunId) -> Result<bool, RunError> {
         // Asked before the lock, which would otherwise leave a lock file for a run that is gone.
         let meta = match self.meta(fork) {
@@ -131,13 +135,13 @@ impl RunStore {
         let Some(run) = self.try_lock(fork)? else {
             return Ok(true);
         };
-        let turns = self.turn_files(fork)?;
-        let Some(first) = turns.first() else {
+        let first = self.read_turn_files(fork, 0, self.turn_dir(fork, 0))?;
+        if !first.is_recorded() {
             return Ok(false);
-        };
-        let first = run.fold_turn(&meta, first)?;
+        }
+        let first = run.fold_turn(&meta, &first)?;
         Ok(first.session.is_none()
-            && !first.turn.outcome.is_terminal()
+            && !first.delegate_gone
             && first.finality != Finality::UncertainStart)
     }
 }
@@ -154,22 +158,20 @@ impl LockedRun<'_> {
         std::fs::write(&note, "").map_err(RunError::io(format!("writing {}", note.display())))
     }
 
-    /// The forks of this consultation whose CLI has yet to read its session, which a turn of the
+    /// A fork of this consultation whose CLI has yet to read its session, which a turn of the
     /// consultation would change.
     ///
-    /// Ordered by id, so the same forks always read the same.
     /// The note of a fork that has read, which nothing takes back, is dropped, and so is one
     /// whose fork is not there, as after a launch that failed.
     ///
     /// # Errors
     ///
     /// Returns what reading a fork's first turn fails with.
-    pub(super) fn forks_reading(&self) -> Result<Vec<RunId>, RunError> {
+    pub(super) fn fork_reading(&self) -> Result<Option<RunId>, RunError> {
         let dir = self.store.forking_dir(&self.run_id);
         let Some(notes) = read_if_present(&dir, std::fs::read_dir)? else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
-        let mut reading = Vec::new();
         for note in notes {
             let note = note
                 .map_err(RunError::io(format!("listing {}", dir.display())))?
@@ -178,14 +180,13 @@ impl LockedRun<'_> {
                 .file_name()
                 .and_then(|name| RunId::parse(name.to_str()?).ok());
             match fork {
-                Some(fork) if self.store.is_reading(&fork)? => reading.push(fork),
+                Some(fork) if self.store.is_reading(&fork)? => return Ok(Some(fork)),
                 Some(_) | None => {
                     read_if_present(&note, std::fs::remove_file)?;
                 }
             }
         }
-        reading.sort();
-        Ok(reading)
+        Ok(None)
     }
 }
 
@@ -296,52 +297,31 @@ mod tests {
             std::fs::write(self.store.turn_dir(fork, 0).events(), session).or_fail()
         }
 
-        /// The forks whose CLI has yet to read the consultation's session.
-        fn reading(&self) -> Result<Vec<RunId>> {
+        /// A fork whose CLI has yet to read the consultation's session.
+        fn reading(&self) -> Result<Option<RunId>> {
             self.store
                 .lock(&self.source)
                 .or_fail()?
-                .forks_reading()
+                .fork_reading()
                 .or_fail()
-        }
-
-        /// The forks the consultation still keeps a note of.
-        fn noted(&self) -> Result<Vec<String>> {
-            std::fs::read_dir(self.store.forking_dir(&self.source))
-                .or_fail()?
-                .map(|note| Ok(note.or_fail()?.file_name().to_string_lossy().into_owned()))
-                .collect()
         }
     }
 
-    /// A consultation knows of a fork from its launch until the fork's CLI has a session of its
-    /// own, which it announces only after it read the consultation's.
+    /// A fork reads from its launch until its CLI has a session of its own, which it announces only
+    /// after it read the consultation's, and one that has read does not answer for another.
     #[gtest]
     fn a_fork_reads_until_its_cli_announces_a_session() -> Result<()> {
         let dir = tempfile::tempdir().or_fail()?;
         let forked = Forked::new(dir.path())?;
-        assert_that!(forked.reading()?, is_empty());
+        assert_that!(forked.reading()?, none());
 
-        let fork = forked.fork()?;
-        assert_that!(forked.reading()?, elements_are![eq(&fork)]);
-
-        forked.announce(&fork)?;
-        assert_that!(forked.reading()?, is_empty());
-        assert_that!(forked.noted()?, is_empty());
-        Ok(())
-    }
-
-    /// Each fork is asked on its own, so one that has read does not answer for another.
-    #[gtest]
-    fn every_fork_of_a_consultation_is_asked() -> Result<()> {
-        let dir = tempfile::tempdir().or_fail()?;
-        let forked = Forked::new(dir.path())?;
         let first = forked.fork()?;
+        assert_that!(forked.reading()?, some(eq(&first)));
         let second = forked.fork()?;
-
         forked.announce(&first)?;
-        assert_that!(forked.reading()?, elements_are![eq(&second)]);
-        assert_that!(forked.noted()?, elements_are![eq(second.as_str())]);
+        assert_that!(forked.reading()?, some(eq(&second)));
+        forked.announce(&second)?;
+        assert_that!(forked.reading()?, none());
         Ok(())
     }
 
@@ -356,21 +336,38 @@ mod tests {
         forked
             .launcher
             .mark_process_gone(forked.launcher.launch_handle(1));
-        assert_that!(forked.reading()?, is_empty());
+        assert_that!(forked.reading()?, none());
         Ok(())
     }
 
-    /// A note outlives a fork that was removed, or whose launch failed after it was written, and
-    /// stands for no reader.
+    /// A fork's turn can end before its CLI has gone, which can read the session until then.
     #[gtest]
-    fn a_fork_that_is_not_there_reads_nothing() -> Result<()> {
+    fn a_fork_that_failed_reads_until_its_cli_has_gone() -> Result<()> {
         let dir = tempfile::tempdir().or_fail()?;
         let forked = Forked::new(dir.path())?;
         let fork = forked.fork()?;
+        let failed = indoc::indoc! {r#"
+            {"type":"turn.failed","error":{"message":"the fork timed out"}}
+        "#};
+        std::fs::write(forked.store.turn_dir(&fork, 0).events(), failed).or_fail()?;
 
-        std::fs::remove_dir_all(forked.store.run_dir(&fork)).or_fail()?;
-        assert_that!(forked.reading()?, is_empty());
-        assert_that!(forked.noted()?, is_empty());
+        assert_that!(forked.reading()?, some(eq(&fork)));
+        forked
+            .launcher
+            .mark_process_gone(forked.launcher.launch_handle(1));
+        assert_that!(forked.reading()?, none());
+        Ok(())
+    }
+
+    /// A note outlives a fork whose launch failed after it was written, and stands for no reader.
+    #[gtest]
+    fn a_fork_that_was_never_launched_reads_nothing() -> Result<()> {
+        let dir = tempfile::tempdir().or_fail()?;
+        let forked = Forked::new(dir.path())?;
+        let run = forked.store.lock(&forked.source).or_fail()?;
+        run.note_fork(&RunId::generate()).or_fail()?;
+
+        assert_that!(run.fork_reading().or_fail()?, none());
         Ok(())
     }
 }

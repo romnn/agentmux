@@ -38,7 +38,7 @@ A turn the old consultation took meanwhile would change the session under it, an
 So `fork` notes the fork in the old consultation, as `forking/<fork id>`, under the lock a turn is claimed under and before the fork's CLI is launched.
 The supervisor of the old consultation's next turn, whether a follow-up, a queued one or an automatic resume asked for it, admits no delegate while a noted fork still reads (`admit` in `crates/agentmux/src/run/supervise.rs`), and asks again ten times a second.
 It asks under that same lock, in the hold it starts the delegate in, so a note it reads is of a fork that was launched or never will be, and no fork begins between the look and the start.
-A fork has read once its first turn announced a session, and will read nothing once that turn has ended (`LockedRun::forks_reading`).
+A fork has read once its first turn announced a session, and will read nothing once its process has gone (`LockedRun::fork_reading`).
 That is read from the fork's own turn, which outlives the caller, the fork's supervisor and its CLI, so the death of any of them changes nothing.
 `fork` waits for nothing and returns at once, like `start`.
 The next question is accepted at once too, and any number of forks read together.
@@ -69,7 +69,8 @@ Five other shapes were dropped:
 - Both consultations work in the same directory.
 - A turn asked of a consultation while a fork reads its session shows as running, and its delegate starts that much later.
   Its supervisor's log names the fork it waits for.
-- A fork whose CLI never announces a session holds that turn up until the fork's own turn ends, so cancelling the fork lets it start.
+- A fork whose CLI never announces a session holds that turn up until the CLI has gone, so cancelling the fork lets it start.
+- A consultation that was asked something runs, and is not forked until that turn has settled, even while the turn still waits for an earlier fork.
 - A fork whose supervisor died between starting its CLI and recording it can never settle ([0025](0025-eager-settlement-and-terminal-waiting.md)), and nothing can go on with it.
   It is not waited for, although its CLI may still be reading.
 - A store opened without a supervisor starts every delegate at once and waits for no fork.

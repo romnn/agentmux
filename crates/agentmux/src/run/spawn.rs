@@ -359,7 +359,7 @@ impl RunStore {
             .into());
         }
         let images = attachment::read(&request.attachments)?;
-        let (run_id, _) = self.create_run_dir()?;
+        let run_id = self.create_run_dir()?;
         let meta = Meta {
             env: request.env.clone(),
             run_id: run_id.clone(),
@@ -386,7 +386,7 @@ impl RunStore {
                     continuation.brief_in(&self.continuation_dir(&run_id), &question)?
                 }
             };
-            Ok((question, None))
+            Ok((with_turn_end_notice(&question), None))
         })?;
         self.status(&run_id)
     }
@@ -406,7 +406,6 @@ impl RunStore {
     ) -> Result<(), RunError> {
         let dir = self.run_dir(&meta.run_id);
         let started = prepare(&dir).and_then(|(question, from_session)| {
-            let question = with_turn_end_notice(&question);
             write_json(&dir.join("meta.json"), meta)?;
             let first = NextTurn {
                 delegate: &meta.delegate,
@@ -437,7 +436,7 @@ impl RunStore {
     ///
     /// The claim is the exclusive create: an id that already exists — eight random hex
     /// characters make that rare, not impossible — is not written over but drawn again.
-    pub(super) fn create_run_dir(&self) -> Result<(RunId, PathBuf), RunError> {
+    pub(super) fn create_run_dir(&self) -> Result<RunId, RunError> {
         let runs = self.runs_dir();
         create_private_dir(&runs)?;
         loop {
@@ -446,7 +445,7 @@ impl RunStore {
             match reserve_dir(&dir) {
                 Ok(()) => {
                     create_private_dir(&dir.join("turns"))?;
-                    return Ok((run_id, dir));
+                    return Ok(run_id);
                 }
                 Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(source) => {
