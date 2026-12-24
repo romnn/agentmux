@@ -18,7 +18,6 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::delegate::Vendor;
 use crate::left_running::LeftRunning;
 
 /// What the vendor reported about the account's usage window as a turn ran.
@@ -541,27 +540,31 @@ impl UnrecognisedEvents {
 
 /// What a delegate's CLI reports it is busy with while it adds nothing to its answer.
 ///
-/// Only what the CLI says of itself: a Codex or agy turn reports neither.
-/// A retry here is the CLI's own, inside the turn, unlike the turn agentmux starts after a failed
-/// one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Activity {
-    /// It is asking the model again after a request failed.
-    Retrying {
-        /// Which attempt this is, counted from 1.
-        attempt: u64,
-        /// How many it makes before it gives up, when it says.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        max_attempts: Option<u64>,
-        /// When it asks again, when it says.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        next_at: Option<DateTime<Utc>>,
-        /// Why the last request failed, in its words.
-        reason: String,
-    },
-    /// It is summarizing the conversation to make room in the model's context.
-    Compacting,
+/// The two are apart because a CLI can retry the request that a compaction makes.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub struct Activity {
+    /// The failed model request the CLI is making again, inside the turn.
+    ///
+    /// Not the turn agentmux starts after a failed one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry: Option<Retry>,
+    /// Whether it is summarizing the conversation to make room in the model's context.
+    pub compacting: bool,
+}
+
+/// A model request that failed and that a delegate's CLI makes again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Retry {
+    /// Which attempt this is, counted from 1.
+    pub attempt: u64,
+    /// How many the CLI makes before it gives up, when it says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_attempts: Option<u64>,
+    /// When the CLI scheduled it for, when it says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_at: Option<DateTime<Utc>>,
+    /// Why the last request failed, in the CLI's words.
+    pub reason: String,
 }
 
 /// One question put to the delegate and everything that came back.
@@ -614,9 +617,11 @@ pub struct Turn {
     /// question is asked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage_window: Option<UsageWindow>,
-    /// What the CLI last said it was busy with instead of the answer, until it said that was over.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub activity: Option<Activity>,
+    /// What the CLI last said it was busy with; read it through [`Self::activity`].
+    ///
+    /// Not part of a transcript, which keeps what happened and not what is going on.
+    #[serde(skip)]
+    pub(crate) activity: Activity,
     /// The model identifier the vendor itself reported using, when it reported one.
     ///
     /// A requested identifier can be an alias the vendor expands — `sonnet` arrives as
@@ -787,7 +792,7 @@ impl Turn {
             unrecognised: UnrecognisedEvents::default(),
             has_undecoded_app_server_messages: false,
             usage_window: None,
-            activity: None,
+            activity: Activity::default(),
             resolved_model: None,
             broke_continuity: false,
             recovered: None,
@@ -817,26 +822,11 @@ impl Turn {
         }
     }
 
-    /// Record that `vendor`'s CLI is retrying a failed model request, as a warning in the
-    /// transcript and as the turn's [`Self::activity`].
-    pub(crate) fn record_retry(
-        &mut self,
-        vendor: Vendor,
-        attempt: u64,
-        max_attempts: Option<u64>,
-        next_at: Option<DateTime<Utc>>,
-        reason: String,
-    ) {
-        let of = max_attempts.map_or_else(String::new, |most| format!(" of {most}"));
-        self.messages.push(Message::synthetic(format!(
-            "delegate warning: {vendor} retries, attempt {attempt}{of}, after: {reason}"
-        )));
-        self.activity = Some(Activity::Retrying {
-            attempt,
-            max_attempts,
-            next_at,
-            reason,
-        });
+    /// What the CLI is busy with instead of the answer, while the turn runs.
+    #[must_use]
+    pub fn activity(&self) -> Option<&Activity> {
+        let busy = self.outcome == Outcome::Running && self.activity != Activity::default();
+        busy.then_some(&self.activity)
     }
 
     /// Append questions recovered after the terminal footer may have been published.
@@ -1027,16 +1017,6 @@ impl Transcript {
             merged.merge(&turn.unrecognised);
         }
         merged
-    }
-
-    /// What the delegate's CLI is busy with instead of the answer, while the newest turn runs.
-    #[must_use]
-    pub fn activity(&self) -> Option<&Activity> {
-        let newest = self.turns.last()?;
-        newest
-            .activity
-            .as_ref()
-            .filter(|_| newest.outcome == Outcome::Running)
     }
 
     /// The model the vendor last reported running, or `None` when no turn reported one.

@@ -1162,11 +1162,10 @@ fn status_says_that_the_delegates_cli_is_retrying() -> Result<()> {
             label: None,
         })
         .or_fail()?;
-    // The time of the retry is past, so it is under way.
     assert_that!(
         agentmux_mcp::render::status(&running),
         contains_substring(
-            "activity:   asking the model again, attempt 2 of 10, after: overloaded\n"
+            "activity:   asking the model again at 2026-12-24 12:30:24 UTC, attempt 2 of 10, after: overloaded\n"
         )
     );
 

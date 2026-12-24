@@ -122,7 +122,7 @@ use crate::accounting::Accounting;
 use crate::delegate::{AccountChoice, Billing, SessionRef, Vendor};
 use crate::launch::{Launched, Launcher, Liveness};
 use crate::stream::TurnInput;
-use crate::transcript::{Outcome, Transcript, TurnState};
+use crate::transcript::{Outcome, Transcript, Turn, TurnState};
 
 use executable::Executable;
 use layout::{TurnDir, create_private_dir};
@@ -590,7 +590,7 @@ impl RunStore {
             },
             delegate,
             cwd: meta.cwd.clone(),
-            activity: state.transcript.activity().cloned(),
+            activity: turns.last().and_then(Turn::activity).cloned(),
             elapsed: elapsed_since(meta.created_at, &outcome, state.last_activity),
             created_at: meta.created_at,
             turns: u32::try_from(state.transcript.turns.len()).unwrap_or(u32::MAX),

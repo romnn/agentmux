@@ -2303,75 +2303,120 @@ fn a_failed_opencode_turn_keeps_its_notes_and_its_spend() {
     );
 }
 
-/// What a running turn's CLI is busy with, after `events`, as `status --json` reports it.
-fn activity(vendor: Vendor, events: &str) -> Result<serde_json::Value> {
-    let Fold { turn, .. } = stream::fold(vendor, 0, "q", events);
-    // An event the fold knows is no drift.
-    verify_that!(turn.unrecognised.summary(), none())?;
-    serde_json::to_value(turn.activity).or_fail()
+/// What each of `events` leaves a running turn's CLI busy with, as `status --json` reports it.
+fn activities(vendor: Vendor, events: &str) -> Result<Vec<serde_json::Value>> {
+    let mut capture = String::new();
+    let mut activities = Vec::new();
+    for event in events.lines() {
+        capture.push_str(event);
+        capture.push('\n');
+        let Fold { turn, .. } = stream::fold(vendor, 0, "q", &capture);
+        // An event the fold knows is no drift.
+        verify_that!(turn.unrecognised.summary(), none())?;
+        activities.push(serde_json::to_value(turn.activity()).or_fail()?);
+    }
+    Ok(activities)
 }
 
-/// Each CLI's own words for a scheduled retry and for a compaction are what the turn is busy
-/// with, until that CLI says they are over: Claude's by answering, as it says nothing else.
+/// Claude says when it retries and when it compacts, and not when a retry worked, which only the
+/// main conversation's next response tells.
+/// A compaction can retry its own request, and takes that retry with it when it is over.
+/// Recorded from Claude Code against an endpoint that was overloaded, and on `/compact`.
 #[gtest]
-fn a_retry_or_compaction_is_reported_until_it_is_over() -> Result<()> {
-    let compacting = serde_json::json!({"kind": "compacting"});
-    // Recorded from Claude Code against an endpoint that was overloaded, and on `/compact`.
-    let retry = r#"{"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"retry_delay_ms":1500,"error_status":529,"error":"overloaded","session_id":"s","uuid":"u","written_at":"2026-12-24T12:30:22.500Z"}"#;
-    let answer = r#"{"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"hi"}]},"parent_tool_use_id":null,"session_id":"s","uuid":"a"}"#;
-    let compact =
-        r#"{"type":"system","subtype":"status","status":"compacting","session_id":"s","uuid":"c"}"#;
-    let compacted = indoc::indoc! {r#"
-        {"type":"system","subtype":"status","status":null,"compact_result":"success","session_id":"s","uuid":"d"}
-        {"type":"system","subtype":"compact_boundary","session_id":"s","uuid":"e","compact_metadata":{"trigger":"auto","pre_tokens":3}}"#};
-    let opencode_retry = r#"{"type":"session.retry.scheduled","data":{"sessionID":"s","attempt":1,"at":1798115424000,"error":{"type":"provider","message":"overloaded"}}}"#;
-    let opencode_step = r#"{"type":"session.step.started","data":{"sessionID":"s","model":{"id":"m","providerID":"p"}}}"#;
-    let pi_retry = r#"{"type":"auto_retry_start","attempt":1,"maxAttempts":3,"delayMs":2000,"errorMessage":"Connection error."}"#;
+fn a_claude_turn_reports_its_retries_and_compactions() -> Result<()> {
+    let events = indoc::indoc! {r#"
+        {"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"retry_delay_ms":1500,"error_status":529,"error":"overloaded","session_id":"s","uuid":"1","written_at":"2026-12-24T12:30:22.500Z"}
+        {"type":"stream_event","event":{"type":"message_start"},"parent_tool_use_id":"task","session_id":"s","uuid":"2"}
+        {"type":"stream_event","event":{"type":"ping"},"parent_tool_use_id":null,"session_id":"s","uuid":"3"}
+        {"type":"stream_event","event":{"type":"message_start"},"parent_tool_use_id":null,"session_id":"s","uuid":"4"}
+        {"type":"system","subtype":"status","status":"compacting","session_id":"s","uuid":"5"}
+        {"type":"system","subtype":"api_retry","attempt":1,"error":"overloaded","session_id":"s","uuid":"6"}
+        {"type":"system","subtype":"status","status":null,"compact_result":"success","session_id":"s","uuid":"7"}
+        {"type":"system","subtype":"compact_boundary","session_id":"s","uuid":"8","compact_metadata":{"trigger":"auto","pre_tokens":3}}
+    "#};
+    let idle = serde_json::Value::Null;
+    let retrying = serde_json::json!({
+        "retry": {"attempt": 2, "max_attempts": 10, "next_at": "2026-12-24T12:30:24Z",
+            "reason": "overloaded"},
+        "compacting": false,
+    });
+    assert_that!(
+        activities(Vendor::Claude, events)?,
+        elements_are![
+            eq(&retrying),
+            // Neither a subagent's response nor a keep-alive is the answer.
+            eq(&retrying),
+            eq(&retrying),
+            eq(&idle),
+            eq(&serde_json::json!({"compacting": true})),
+            eq(&serde_json::json!({
+                "retry": {"attempt": 1, "reason": "overloaded"},
+                "compacting": true,
+            })),
+            eq(&idle),
+            eq(&idle),
+        ]
+    );
+    Ok(())
+}
 
-    for (vendor, begins, ends, reported) in [
-        (
-            Vendor::Claude,
-            retry,
-            answer,
-            serde_json::json!({"kind": "retrying", "attempt": 2, "max_attempts": 10,
-                "next_at": "2026-12-24T12:30:24Z", "reason": "overloaded"}),
-        ),
-        (Vendor::Claude, compact, compacted, compacting.clone()),
-        (
-            Vendor::Opencode,
-            opencode_retry,
-            opencode_step,
-            serde_json::json!({"kind": "retrying", "attempt": 1,
-                "next_at": "2026-12-24T12:30:24Z", "reason": "overloaded"}),
-        ),
-        (
-            Vendor::Opencode,
-            r#"{"type":"session.compaction.started","data":{"sessionID":"s","reason":"auto"}}"#,
-            r#"{"type":"session.compaction.ended","data":{"sessionID":"s","text":""}}"#,
-            compacting.clone(),
-        ),
-        (
-            Vendor::Pi,
-            pi_retry,
-            r#"{"type":"auto_retry_end","success":true,"attempt":1}"#,
-            serde_json::json!({"kind": "retrying", "attempt": 1, "max_attempts": 3,
-                "reason": "Connection error."}),
-        ),
-        (
-            Vendor::Pi,
-            r#"{"type":"compaction_start","reason":"threshold"}"#,
-            r#"{"type":"compaction_end","reason":"threshold","aborted":false}"#,
-            compacting,
-        ),
-    ] {
-        let during = format!("{begins}\n");
-        expect_that!(activity(vendor, &during)?, eq(&reported), "{vendor}");
-        let after = [begins, ends, ""].join("\n");
-        expect_that!(
-            activity(vendor, &after)?,
-            eq(&serde_json::Value::Null),
-            "{vendor}: {ends}"
-        );
-    }
+/// opencode's retry is over once a step starts, and its compaction once it says so.
+#[gtest]
+fn an_opencode_turn_reports_its_retries_and_compactions() -> Result<()> {
+    let events = indoc::indoc! {r#"
+        {"type":"session.retry.scheduled","data":{"sessionID":"s","attempt":1,"at":1798115424000,"error":{"type":"provider","message":"overloaded"}}}
+        {"type":"session.step.started","data":{"sessionID":"s","model":{"id":"m","providerID":"p"}}}
+        {"type":"session.compaction.started","data":{"sessionID":"s","reason":"auto"}}
+        {"type":"session.compaction.ended","data":{"sessionID":"s","text":""}}
+    "#};
+    let idle = serde_json::Value::Null;
+    assert_that!(
+        activities(Vendor::Opencode, events)?,
+        elements_are![
+            eq(&serde_json::json!({
+                "retry": {"attempt": 1, "next_at": "2026-12-24T12:30:24Z", "reason": "overloaded"},
+                "compacting": false,
+            })),
+            eq(&idle),
+            eq(&serde_json::json!({"compacting": true})),
+            eq(&idle),
+        ]
+    );
+    Ok(())
+}
+
+/// pi says when each of its retries, the summary's included, and its compaction begin and end.
+#[gtest]
+fn a_pi_turn_reports_its_retries_and_compactions() -> Result<()> {
+    let events = indoc::indoc! {r#"
+        {"type":"auto_retry_start","attempt":1,"maxAttempts":3,"delayMs":2000,"errorMessage":"Connection error."}
+        {"type":"auto_retry_end","success":true,"attempt":1}
+        {"type":"compaction_start","reason":"threshold"}
+        {"type":"summarization_retry_scheduled","attempt":2,"maxAttempts":3,"delayMs":4000,"errorMessage":"overloaded"}
+        {"type":"summarization_retry_attempt_start","source":"compaction"}
+        {"type":"summarization_retry_finished"}
+        {"type":"compaction_end","reason":"threshold","aborted":false}
+    "#};
+    let idle = serde_json::Value::Null;
+    let compacting = serde_json::json!({"compacting": true});
+    let summary_retry = serde_json::json!({
+        "retry": {"attempt": 2, "max_attempts": 3, "reason": "overloaded"},
+        "compacting": true,
+    });
+    assert_that!(
+        activities(Vendor::Pi, events)?,
+        elements_are![
+            eq(&serde_json::json!({
+                "retry": {"attempt": 1, "max_attempts": 3, "reason": "Connection error."},
+                "compacting": false,
+            })),
+            eq(&idle),
+            eq(&compacting),
+            eq(&summary_retry),
+            eq(&summary_retry),
+            eq(&compacting),
+            eq(&idle),
+        ]
+    );
     Ok(())
 }

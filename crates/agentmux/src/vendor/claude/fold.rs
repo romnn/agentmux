@@ -45,17 +45,17 @@
 
 use std::fmt::Write as _;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::delegate::{SessionRef, Vendor};
+use crate::delegate::SessionRef;
 use crate::stream::{
     Fold, InputTaken, MALFORMED_LINE, StreamInput, TurnInput, classify_reported, complete_lines,
 };
 use crate::transcript::{
-    Activity, FailureKind, Message, Outcome, Role, SpendReport, Turn, Usage, UsageWindow,
+    Activity, FailureKind, Message, Outcome, Retry, Role, SpendReport, Turn, Usage, UsageWindow,
 };
 
 /// The prefix the CLI puts on a `user` message a blocking hook injected.
@@ -162,14 +162,14 @@ enum SystemEvent {
     TaskUpdated {},
     BackgroundTasksChanged {},
     SessionStateChanged {},
-    /// What the CLI is doing: `compacting`, `requesting` a model call, or nothing in particular.
+    /// What the CLI is doing: `compacting`, `requesting` a model call, or `null` once either is
+    /// over.
     Status {
-        #[serde(default)]
         status: Option<String>,
     },
-    /// Where the conversation was cut by a compaction, which `status` has reported.
+    /// Where a compaction cut the conversation.
     CompactBoundary {},
-    /// A model request that failed and is sent again after a delay.
+    /// A model request that failed and is made again after a delay.
     ApiRetry(ApiRetry),
     #[serde(other)]
     Unknown,
@@ -179,16 +179,24 @@ enum SystemEvent {
 struct ApiRetry {
     attempt: u64,
     max_retries: Option<u64>,
-    retry_delay_ms: Option<u64>,
+    retry_delay_ms: Option<i64>,
     #[serde(default)]
     error: String,
     written_at: Option<DateTime<Utc>>,
 }
 
-impl ApiRetry {
-    fn next_at(&self) -> Option<DateTime<Utc>> {
-        let delay = chrono::TimeDelta::try_milliseconds(self.retry_delay_ms?.try_into().ok()?)?;
-        self.written_at?.checked_add_signed(delay)
+impl From<ApiRetry> for Retry {
+    fn from(retry: ApiRetry) -> Self {
+        let delay = retry.retry_delay_ms.and_then(TimeDelta::try_milliseconds);
+        Self {
+            attempt: retry.attempt,
+            max_attempts: retry.max_retries,
+            next_at: retry
+                .written_at
+                .zip(delay)
+                .and_then(|(written, delay)| written.checked_add_signed(delay)),
+            reason: retry.error,
+        }
     }
 }
 
@@ -521,18 +529,6 @@ fn fold_rate_limit(turn: &mut Turn, event: RateLimitEvent) {
     }
 }
 
-/// End the retry `turn` is busy with once the model answers, which is all that ends it: the CLI
-/// says nothing of its own.
-fn end_retry(event: &Event, turn: &mut Turn) {
-    let answered = matches!(
-        event,
-        Event::Assistant(_) | Event::StreamEvent(_) | Event::Result(_)
-    );
-    if answered && matches!(turn.activity, Some(Activity::Retrying { .. })) {
-        turn.activity = None;
-    }
-}
-
 /// Fold one `system` event: the session it announces on `init`, the key it authenticated with,
 /// the CLI's release, and a subtype the parser does not name.
 ///
@@ -563,21 +559,16 @@ fn fold_system(
         | SystemEvent::CompactBoundary {}
         | SystemEvent::SessionStateChanged {} => return,
         SystemEvent::Status { status } => {
-            if status.as_deref() == Some("compacting") {
-                turn.activity = Some(Activity::Compacting);
-            } else if turn.activity == Some(Activity::Compacting) {
-                turn.activity = None;
+            match status.as_deref() {
+                Some("compacting") => turn.activity.compacting = true,
+                // Over, and with it any retry of its own request.
+                None if turn.activity.compacting => turn.activity = Activity::default(),
+                _ => {}
             }
             return;
         }
         SystemEvent::ApiRetry(retry) => {
-            turn.record_retry(
-                Vendor::Claude,
-                retry.attempt,
-                retry.max_retries,
-                retry.next_at(),
-                retry.error,
-            );
+            turn.activity.retry = Some(retry.into());
             return;
         }
     };
@@ -693,7 +684,6 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
         };
 
         questions.step(&mut turn, &value, &mut taken.questions);
-        end_retry(&event, &mut turn);
         match event {
             Event::System(event) => {
                 if matches!(event, SystemEvent::Init(_)) {
@@ -712,6 +702,7 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
             Event::Assistant(event) | Event::User(event) if event.parent_tool_use_id.is_some() => {}
             Event::Assistant(event) => {
                 went_on(&mut last_result, &mut turn);
+                turn.activity.retry = None;
                 delegate = fold_assistant(event, &mut turn, reopened, &mut streaming);
             }
             Event::User(event) => {
@@ -731,6 +722,7 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
             Event::ToolProgress {} | Event::CommandLifecycle {} | Event::Control {} => {}
             Event::RateLimitEvent(event) => fold_rate_limit(&mut turn, event),
             Event::Result(event) => {
+                turn.activity = Activity::default();
                 let outcome =
                     fold_result(&event, &mut turn, &mut session, &mut cli_version, reopened);
                 if matches!(outcome, Outcome::Completed { .. }) {
@@ -777,7 +769,11 @@ fn fold_partial(
         return;
     }
     match event.event {
-        ApiStreamEvent::MessageStart {} => streaming.clear(),
+        // The model answers, which is all that says a retry worked.
+        ApiStreamEvent::MessageStart {} => {
+            turn.activity.retry = None;
+            streaming.clear();
+        }
         ApiStreamEvent::ContentBlockDelta { delta } => match delta {
             ContentDelta::TextDelta { text } if !reopened => streaming.push_str(&text),
             ContentDelta::TextDelta { .. }

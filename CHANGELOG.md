@@ -50,7 +50,7 @@
   context,** with the attempt and the time of the next one where the CLI reports it (`activity`).
 
 - **A Claude turn that retried an overloaded model or compacted its context no longer warns of
-  unrecognised events;** the retries are in the transcript, as for opencode and pi.
+  unrecognised events.**
 
 ## v0.8.0
 

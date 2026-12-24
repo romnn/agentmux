@@ -461,24 +461,26 @@ const MAX_SPEND_LINES: usize = 10;
 /// What a running delegate's CLI says it is busy with, in one line.
 #[must_use]
 pub fn activity_line(activity: &Activity) -> String {
-    match activity {
-        Activity::Compacting => {
-            "summarizing the conversation to make room in the model's context".to_owned()
-        }
-        Activity::Retrying {
-            attempt,
-            max_attempts,
-            next_at,
-            reason,
-        } => {
-            let of = max_attempts.map_or_else(String::new, |most| format!(" of {most}"));
-            // One whose time has come is under way.
-            let next = next_at
-                .and_then(|at| (at - Utc::now()).to_std().ok())
-                .map_or_else(String::new, |wait| format!(" in {}", duration(wait)));
-            format!("asking the model again{next}, attempt {attempt}{of}, after: {reason}")
-        }
-    }
+    let compacting = activity
+        .compacting
+        .then(|| "summarizing the conversation to make room in the model's context".to_owned());
+    let retrying = activity.retry.as_ref().map(|retry| {
+        let of = retry
+            .max_attempts
+            .map_or_else(String::new, |most| format!(" of {most}"));
+        let at = retry.next_at.map_or_else(String::new, |at| {
+            format!(" at {}", at.format("%Y-%m-%d %H:%M:%S UTC"))
+        });
+        format!(
+            "asking the model again{at}, attempt {}{of}, after: {}",
+            retry.attempt, retry.reason
+        )
+    });
+    compacting
+        .into_iter()
+        .chain(retrying)
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// What the consultation spent across all its turns, as one line.

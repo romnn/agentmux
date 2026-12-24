@@ -477,7 +477,7 @@ A Claude, opencode or pi turn can say nothing for a while because its CLI is ask
 model again, or is summarizing the conversation to make room in the model's context. `status` says
 so as `activity` while the CLI reports it, with the attempt and, for Claude and opencode, when it
 asks again. This retry is the CLI's own, inside the turn; a turn agentmux resumes after a failure is
-shown as `auto_resume`. Codex and agy do not report either one in a form agentmux reads.
+shown as `auto_resume`. Codex and agy turns show no activity yet.
 
 ### Sessions a content filter keeps refusing
 

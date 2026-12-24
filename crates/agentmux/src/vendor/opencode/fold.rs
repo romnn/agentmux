@@ -29,12 +29,12 @@ use chrono::DateTime;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::delegate::{SessionRef, Vendor};
+use crate::delegate::SessionRef;
 use crate::stream::{
     Fold, InputTaken, MALFORMED_LINE, TurnInput, classify_reported, complete_lines, report_spend,
 };
 use crate::transcript::{
-    Activity, FailureKind, Message, Outcome, Role, Turn, UnrecognisedEvents, Usage,
+    Activity, FailureKind, Message, Outcome, Retry, Role, Turn, UnrecognisedEvents, Usage,
 };
 
 use super::questions::{fold_close, fold_open};
@@ -70,15 +70,15 @@ enum Event {
     Interrupted { data: Interruption },
     #[serde(rename = "session.step.started")]
     StepStarted { data: Step },
-    #[serde(
-        rename = "session.step.ended",
-        alias = "session.step.failed",
-        alias = "session.compaction.ended",
-        alias = "session.compaction.failed"
-    )]
-    Spent { data: Spending },
+    #[serde(rename = "session.step.ended", alias = "session.step.failed")]
+    StepEnded { data: Spending },
     #[serde(rename = "session.compaction.started")]
     CompactionStarted {},
+    #[serde(
+        rename = "session.compaction.ended",
+        alias = "session.compaction.failed"
+    )]
+    CompactionEnded { data: Spending },
     #[serde(rename = "session.text.started")]
     TextStarted {},
     #[serde(rename = "session.text.delta")]
@@ -90,7 +90,7 @@ enum Event {
     #[serde(rename = "session.tool.failed")]
     ToolFailed { data: ToolFailure },
     #[serde(rename = "session.retry.scheduled")]
-    Retry { data: Retry },
+    Retry { data: ScheduledRetry },
     #[serde(rename = "form.created")]
     FormCreated {},
     #[serde(rename = "form.replied", alias = "form.cancelled")]
@@ -178,6 +178,14 @@ struct Spending {
     tokens: Option<Tokens>,
 }
 
+impl Spending {
+    fn add_to(&self, usage: &mut Option<Usage>) {
+        if let Some(tokens) = &self.tokens {
+            tokens.add_to(usage);
+        }
+    }
+}
+
 /// opencode's token figures, which count cache reads and writes beside `input`.
 #[derive(Debug, Deserialize)]
 struct Tokens {
@@ -231,9 +239,9 @@ struct ToolFailure {
 }
 
 #[derive(Debug, Deserialize)]
-struct Retry {
+struct ScheduledRetry {
     attempt: u64,
-    /// When opencode asks again, in milliseconds since the epoch.
+    /// When opencode makes the request again, in milliseconds since the epoch.
     at: Option<i64>,
     error: Problem,
 }
@@ -286,17 +294,12 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                 break;
             }
             Event::StepStarted { data } => {
-                // opencode's own client takes a retry as over once a step starts.
-                turn.activity = None;
+                // The request got through, as opencode's own client reads it.
+                turn.activity.retry = None;
                 turn.resolved_model
                     .get_or_insert_with(|| format!("{}/{}", data.model.provider_id, data.model.id));
             }
-            Event::Spent { data } => {
-                turn.activity = None;
-                if let Some(tokens) = data.tokens {
-                    tokens.add_to(&mut usage);
-                }
-            }
+            Event::StepEnded { data } => data.add_to(&mut usage),
             Event::TextStarted {} => streaming = Some(String::new()),
             Event::TextDelta { data } => {
                 if let Some(text) = streaming.as_mut() {
@@ -321,14 +324,12 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                     data.error.message
                 )));
             }
-            Event::Retry { data } => turn.record_retry(
-                Vendor::Opencode,
-                data.attempt,
-                None,
-                data.at.and_then(DateTime::from_timestamp_millis),
-                data.error.message,
-            ),
-            Event::CompactionStarted {} => turn.activity = Some(Activity::Compacting),
+            Event::Retry { data } => fold_retry(&mut turn, data),
+            Event::CompactionStarted {} => turn.activity.compacting = true,
+            Event::CompactionEnded { data } => {
+                turn.activity = Activity::default();
+                data.add_to(&mut usage);
+            }
             Event::FormCreated {} => fold_open(&mut turn, &value),
             Event::FormClosed {} => fold_close(&mut turn, &value),
             Event::Succeeded {}
@@ -348,6 +349,21 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
         taken: InputTaken::default(),
         unfinished: streaming.filter(|text| !text.trim().is_empty()),
     }
+}
+
+/// Note a scheduled retry in the transcript, and that the turn is busy with it.
+fn fold_retry(turn: &mut Turn, scheduled: ScheduledRetry) {
+    let ScheduledRetry { attempt, at, error } = scheduled;
+    turn.messages.push(Message::synthetic(format!(
+        "delegate warning: opencode retries, attempt {attempt}, after: {}",
+        error.message
+    )));
+    turn.activity.retry = Some(Retry {
+        attempt,
+        max_attempts: None,
+        next_at: at.and_then(DateTime::from_timestamp_millis),
+        reason: error.message,
+    });
 }
 
 /// How a turn ended, when `event` is its terminal event: `usage` is what it spent.
