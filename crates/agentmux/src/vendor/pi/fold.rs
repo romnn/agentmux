@@ -116,12 +116,12 @@ enum Event {
     EntryAppended {
         entry: Entry,
     },
+    ToolExecutionStart {},
     /// The events with nothing to fold.
     #[serde(
         rename = "agent_end",
         alias = "turn_start",
         alias = "turn_end",
-        alias = "tool_execution_start",
         alias = "tool_execution_update",
         alias = "queue_update",
         alias = "session_info_changed",
@@ -283,10 +283,11 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                 streaming = None;
                 last_answer = Some(fold_answer(&mut turn, &mut usage, *message));
             }
+            // A tool that was started may have taken effect, whether or not it is seen to end.
+            Event::ToolExecutionStart {} => turn.used_tools = true,
             event @ (Event::ToolExecutionEnd { .. }
             | Event::AutoRetryStart { .. }
             | Event::AutoRetryEnd { .. }) => {
-                turn.used_tools |= matches!(event, Event::ToolExecutionEnd { .. });
                 turn.messages
                     .extend(note_of(&event).map(Message::synthetic));
             }

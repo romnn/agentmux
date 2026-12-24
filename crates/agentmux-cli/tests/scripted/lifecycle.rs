@@ -627,14 +627,8 @@ pub async fn die_mid_turn(
     dispatched(agentmux, checkout, id, 2).await?;
     settled(agentmux, checkout, id, 2, RESUMED_ANSWER).await?;
     let seen = endpoint.seen();
-    verify_that!(
-        seen.last(),
-        some(eq(&Heard::Resumed {
-            asked: true,
-            worked: true
-        }))
-    )
-    .with_failure_message(|| format!("seen: {seen:?}"))?;
+    verify_that!(seen.last(), some(eq(&Heard::Resumed { whole: true })))
+        .with_failure_message(|| format!("seen: {seen:?}"))?;
     let status = agentmux.json(checkout, &["status", id]).await?;
     verify_that!(
         status.pointer("/earlier_failures/0/kind"),

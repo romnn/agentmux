@@ -45,8 +45,7 @@ use super::spawn::{Inherited, NextTurn, Resolution};
 use super::{Meta, RunState, RunStore, is_this_process};
 
 /// The question an automatic resume for `reason` asks: the follow-up a caller would send by hand.
-#[must_use]
-pub const fn question(reason: ResumeReason) -> &'static str {
+const fn question(reason: ResumeReason) -> &'static str {
     match reason {
         ResumeReason::Overloaded | ResumeReason::WindowReopened => "continue",
         // The session may hold a tool call without its result, which says nothing of whether the

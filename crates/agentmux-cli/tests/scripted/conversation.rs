@@ -4,8 +4,6 @@
 //! Each wire script reads a request's messages into [`Message`]s and renders [`answer`]'s
 //! [`Answer`] in its own format: a text, or a harmless tool call that keeps the turn going.
 
-use agentmux::run::auto_resume_question;
-use agentmux::transcript::ResumeReason;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -55,6 +53,9 @@ pub const HELD_ANSWER: &str = "HELD ANSWER nonce-7f3a";
 /// lets that call go: a failure after the delegate did something, which leaves its session to
 /// continue.
 pub const FAIL: &str = "FAILING QUESTION: do something, wait to be released, then fail.";
+
+/// How the message begins that agentmux resumes a turn with after the CLI's process died.
+const DIED: &str = "Your process died in the middle of your last turn.";
 
 /// The answer to a turn agentmux resumed after the CLI's process died.
 pub const RESUMED_ANSWER: &str = "RESUMED ANSWER";
@@ -111,9 +112,9 @@ pub enum Heard {
     Reading { path: String, remembered: bool },
     /// [`CONTINUE`] with the read's result, and whether it held the first answer.
     Continued { read: bool },
-    /// What agentmux says after the CLI's process died during [`FAIL`], whether the model was shown
-    /// that question with it, and whether its tool call.
-    Resumed { asked: bool, worked: bool },
+    /// What agentmux says after the CLI's process died during [`FAIL`], and whether the model was
+    /// shown that question, once, and the result of its one tool call before it.
+    Resumed { whole: bool },
     /// A request the script did not expect, answered with an error.
     Unexpected(String),
 }
@@ -195,13 +196,18 @@ pub fn answer(messages: &[Message], gate: &Gate) -> (Heard, Option<Answer>) {
             .map(|(_, text)| text.as_str())
     };
     let worked = messages.iter().any(|(role, _)| *role == Role::Tool);
-    let interrupted = auto_resume_question(ResumeReason::Interrupted);
-    if users().any(|text| text.contains(interrupted)) {
-        let asked = users().any(|text| text.contains(FAIL));
-        return (
-            Heard::Resumed { asked, worked },
-            Some(Answer::Text(RESUMED_ANSWER)),
-        );
+    if users().any(|text| text.contains(DIED)) {
+        let result = "the tool's result";
+        let shown = messages
+            .iter()
+            .filter_map(|(role, text)| match role {
+                Role::User => [FAIL, DIED].into_iter().find(|said| text.contains(said)),
+                Role::Tool => Some(result),
+                Role::Assistant => None,
+            })
+            .collect::<Vec<_>>();
+        let whole = shown == [FAIL, result, DIED];
+        return (Heard::Resumed { whole }, Some(Answer::Text(RESUMED_ANSWER)));
     }
     let asked = users().rev().find(|text| {
         [FIRST, SECOND, WORK, HOLD, FAIL, CONTINUE]

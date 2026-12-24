@@ -138,7 +138,7 @@ use records::{
 pub(crate) use status::first_line;
 use status::{STATUS_STDERR_TAIL, elapsed_since, last_page_of, page_of};
 
-pub use auto_resume::{AutoResume, AutoResumePolicy, question as auto_resume_question};
+pub use auto_resume::{AutoResume, AutoResumePolicy};
 pub use continue_fresh::CONTENT_FLAGGED_STREAK;
 pub use error::{NotResumable, NotRunningReason, RunError, SteerError, UnsteerableReason};
 pub use follow_up_queue::{
@@ -266,8 +266,7 @@ impl RunStore {
     ///
     /// [`AutoResumePolicy::DEFAULT`] until this is called.
     /// Only a store [`with_supervisor`](RunStore::with_supervisor) resumes anything: the turn's
-    /// supervisor is what waits and sends [`auto_resume_question`], and the policy travels in
-    /// its plan.
+    /// supervisor is what waits and sends the message, and the policy travels in its plan.
     #[must_use]
     pub fn with_auto_resume(mut self, policy: Option<AutoResumePolicy>) -> Self {
         self.auto_resume = policy;

@@ -598,9 +598,8 @@ fn fixed_advice(kind: FailureKind) -> &'static str {
              installed, on PATH, and logged in, then ask again."
         }
         FailureKind::Interrupted => {
-            "The delegate's process died in the middle of the turn; what it had done is above. Its \
-             session is usually intact, so a `follow_up` asking it to continue picks the work up. \
-             A command it was running may be half done."
+            "The delegate's process died in the middle of the turn. What it had said is above, and \
+             a command it was running may be half done."
         }
         FailureKind::Unclassified => {
             "agentmux does not recognise this failure. The delegate's own words are below, and \

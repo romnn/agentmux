@@ -559,13 +559,11 @@ impl LockedRun<'_> {
 
         let mut turn = fold.turn;
         let turn_session = fold.session;
-        let settled_by = match &files.settled {
-            Some(settled) => Some(settled.settled_by),
-            None => {
-                RunStore::settle_outcome(&mut turn, dir, record.as_ref(), fold.last_result, vendor)
-            }
-        };
-        let streaming_reply = settle_reply(&mut turn, fold.unfinished, files);
+        let settled_by = files.settled.as_ref().map_or_else(
+            || RunStore::settle_outcome(&mut turn, dir, record.as_ref(), fold.last_result, vendor),
+            |settled| Some(settled.settled_by),
+        );
+        let streaming_reply = settle_reply(&mut turn, fold.unfinished);
         turn.queued_follow_up = read_json(&dir.queued_follow_up())?;
 
         note_launch_record(
@@ -600,6 +598,8 @@ impl LockedRun<'_> {
                 delegate_gone,
                 settled_by,
                 folded_len,
+                took_question: invocation.launch_mode == LaunchMode::DirectCli
+                    || fold.input != TurnInput::Pending,
             },
         )?;
 
@@ -627,24 +627,25 @@ impl LockedRun<'_> {
 
 /// Return the reply a running `turn` is still giving, `unfinished`; one that has ended keeps it as
 /// said.
-///
-/// With all the delegate said known, a turn that died is called interrupted rather than one whose
-/// launch failed when it had said or done anything, unless `files` commit to an outcome already.
-fn settle_reply(turn: &mut Turn, unfinished: Option<String>, files: &TurnFiles) -> Option<String> {
+fn settle_reply(turn: &mut Turn, unfinished: Option<String>) -> Option<String> {
     if !turn.outcome.is_terminal() {
         return unfinished;
     }
     if let Some(text) = unfinished {
         turn.messages.push(Message::delegate(Role::Assistant, text));
     }
-    if files.settled.is_none()
-        && turn.has_delegate_content()
+    None
+}
+
+/// Call a turn that died interrupted, rather than one whose launch failed, when the delegate had
+/// said or done anything in it.
+fn tell_interruption(turn: &mut Turn) {
+    if turn.has_delegate_content()
         && let Outcome::Failed { kind, .. } = &mut turn.outcome
         && *kind == FailureKind::LaunchFailed
     {
         *kind = FailureKind::Interrupted;
     }
-    None
 }
 
 /// Keep the question batch with the settled turn, even if agy later compacts the session.
@@ -675,8 +676,9 @@ fn record_agy_questions(
 }
 
 impl LockedRun<'_> {
-    /// Decide whether a folded turn can settle, keeping a reply its CLI wrote out late first, or
-    /// read a settled one's recovered reply back as far as its marker froze it.
+    /// Decide whether a folded turn can settle, keeping a reply its CLI wrote out late first and
+    /// then telling whether it was interrupted, or read a settled one's recovered reply back as far
+    /// as its marker froze it.
     ///
     /// A record settles a turn by itself: it was written once the delegate had gone, was never
     /// started, or was cancelled, and a cancellation freezes the capture whether or not the child
@@ -697,6 +699,9 @@ impl LockedRun<'_> {
         }
         let final_inputs = turn.outcome.is_terminal() && (inputs.recorded || inputs.delegate_gone);
         self.recover_from_last_message(files, turn, final_inputs)?;
+        if inputs.took_question {
+            tell_interruption(turn);
+        }
         Ok(match inputs.settled_by {
             _ if files.start_is_uncertain() => Finality::UncertainStart,
             Some(settled_by) if final_inputs => Finality::Ready(Frozen {
@@ -722,6 +727,10 @@ struct SettlementInputs {
     settled_by: Option<SettledBy>,
     /// The complete-record prefix the fold read.
     folded_len: u64,
+    /// Whether the delegate had taken the turn's question.
+    ///
+    /// What a driven session says before that belongs to an earlier turn.
+    took_question: bool,
 }
 
 impl LockedRun<'_> {

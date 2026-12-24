@@ -11,7 +11,8 @@ Its session is usually saved, so a follow-up that says to continue carries on, a
 ## Decision
 
 **A delegate that died after it had said or done something in the turn was interrupted.**
-`FailureKind::Interrupted` is decided as the turn settles (`crates/agentmux/src/run/settle.rs`), from an exit with no end of the turn before it and from the delegate's own words or tool calls in the turn, half a reply included.
+`FailureKind::Interrupted` is decided as the turn settles (`crates/agentmux/src/run/settle.rs`), from an exit with no end of the turn before it and from the delegate's own words or tool calls in the turn, half a reply and a tool that had only started included.
+What a driven session says before it takes the question belongs to an earlier turn and does not count.
 One that died in silence stays `launch_failed`: nothing shows that it was ever asked, so nothing is sent in its place and the caller asks again.
 Every launch reaches that one place, because a driver whose CLI has gone exits with an error too.
 
@@ -33,5 +34,6 @@ Reading each vendor's store for the exact prompt was considered and dropped: it 
 - A turn whose supervisor died with it, as in a reboot, is not resumed. The next read settles it as interrupted, and a `follow_up` continues it.
 - A delegate killed by hand is resumed like one that crashed. `cancel` is how to stop one.
 - A driver that gives up on a CLI it no longer understands ends the turn the same way, so such a turn is resumed up to three times too.
-- pi announces its session only as its driver closes, so a pi turn whose driver died as well is left to the caller.
+- pi announces its session only as its driver closes, so when that driver dies in a consultation's first turn no session is known, and the turn is left to the caller.
+  In a later turn it is known, and the turn is resumed: the CLI goes with its driver, and its session holds the question.
 - An agentmux from before this cannot read a turn settled as `interrupted`.

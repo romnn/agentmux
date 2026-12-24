@@ -588,6 +588,33 @@ fn a_terminal_before_the_question_is_taken_does_not_complete_the_turn() -> Resul
     Ok(())
 }
 
+/// What opencode says before it takes the question is an earlier run's, so a turn that died there
+/// was never asked, and is not taken for one that was interrupted.
+#[gtest]
+fn a_turn_that_died_before_its_question_was_taken_was_not_interrupted() -> Result<()> {
+    let said = indoc::indoc! {r#"
+        {"id":"ses_1","type":"session"}
+        {"type":"session.text.started","data":{"sessionID":"ses_1"}}
+        {"type":"session.text.ended","data":{"sessionID":"ses_1","text":"Of the turn before."}}
+    "#};
+    let taken = "{\"type\":\"agentmux.question.taken\"}\n";
+    for (events, kind) in [
+        (said.to_owned(), FailureKind::LaunchFailed),
+        (format!("{taken}{said}"), FailureKind::Interrupted),
+    ] {
+        let script = agentmux::testing::Script::exited(events, "", 1);
+        let (store, run_id, _dir) = running_in_a_store(script)?;
+        expect_that!(
+            store.status(&run_id).or_fail()?.outcome,
+            matches_pattern!(Outcome::Failed {
+                kind: eq(&kind),
+                detail: anything()
+            })
+        );
+    }
+    Ok(())
+}
+
 /// A turn of a first question in which opencode sends `extra` once it took the question, then
 /// ends it.
 fn run_with_event(extra: Value) -> Result<DriverRun> {

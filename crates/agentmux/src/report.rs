@@ -21,8 +21,7 @@ use crate::delegate::{AccountAlias, Billing, Delegate, Vendor};
 use crate::models::ModelCatalog;
 use crate::quota::{AccountQuota, Observation, Origin, Refresh};
 use crate::run::{
-    AutoResume, HookReopening, RunStatus, TurnLeftRunning, TurnQuestion, auto_resume_question,
-    describe_delegate,
+    AutoResume, HookReopening, RunStatus, TurnLeftRunning, TurnQuestion, describe_delegate,
 };
 use crate::transcript::{
     Activity, EarlierFailure, FailureKind, Outcome, ResumeReason, UsageWindow,
@@ -362,11 +361,9 @@ pub fn auto_resume_line(resume: &AutoResume) -> String {
                 ResumeReason::Overloaded | ResumeReason::Interrupted => "",
                 ResumeReason::WindowReopened => ", once the usage window has reopened,",
             };
-            let question = auto_resume_question(*reason);
             format!(
-                "agentmux resumes this automatically at {} ({remaining}){when} as turn {turn}, \
-                 sending \"{question}\" (attempt {attempt} of {attempts}); `cancel` \
-                 stops it",
+                "agentmux resumes this automatically at {} ({remaining}){when} as turn {turn} \
+                 (attempt {attempt} of {attempts}); `cancel` stops it",
                 due_at.to_rfc3339()
             )
         }
@@ -380,10 +377,9 @@ pub fn auto_resume_line(resume: &AutoResume) -> String {
                 ResumeReason::Overloaded | ResumeReason::Interrupted => "",
                 ResumeReason::WindowReopened => " once the usage window had reopened,",
             };
-            let question = auto_resume_question(*reason);
             format!(
-                "agentmux resumed this automatically{when} as turn {turn}, sending \
-                 \"{question}\" (attempt {attempt} of {attempts})"
+                "agentmux resumed this automatically{when} as turn {turn} (attempt {attempt} of \
+                 {attempts})"
             )
         }
         AutoResume::Unknown { turn, reason } => format!(
