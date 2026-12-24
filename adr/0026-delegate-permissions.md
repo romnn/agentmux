@@ -39,6 +39,8 @@ limits would refuse — including an account's `inherit_settings = true` under
 both vendors load the user's configuration, Codex runs read-only with its network left to Codex,
 Claude runs in plan mode with the read-only tool list, the sandbox ceiling is `workspace_write`, and
 every Claude mode but `bypassPermissions` is allowed.
+[0071](0071-the-machine-file-says-which-claude-calls-a-caller-may-preapprove.md) adds the limit on
+the calls a caller may preapprove.
 
 **Resolution is fixed at `start`.** The isolation is the caller's, else the checkout-selected
 account's isolation, else the account's own `inherit_settings`, else the vendor default, else

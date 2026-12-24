@@ -81,6 +81,8 @@ A new decision gets a record with the next number.
   turn.
 - [0026](0026-delegate-permissions.md): A delegate's permissions are the CLI's own controls,
   bounded by machine-file limits.
+- [0071](0071-the-machine-file-says-which-claude-calls-a-caller-may-preapprove.md): The machine file
+  says which Claude calls a caller may preapprove.
 - [0042](0042-a-writer-never-holds-agentmuxs-policy.md): A delegate that may write is refused a
   directory that holds agentmux's policy or state.
 - [0035](0035-agy-isolation-through-a-home-of-its-own.md): An isolated agy delegate runs in a home

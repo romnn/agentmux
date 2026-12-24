@@ -406,6 +406,7 @@ pub struct PermissionArgs {
 
     /// Tool calls to preapprove, comma-separated, such as `WebFetch,Bash(cargo check *)`, for
     /// `--delegate claude`.
+    /// One this machine's limits do not list, as written, is refused.
     #[arg(long, value_delimiter = ',', value_name = "RULES")]
     pub allowed_tools: Option<Vec<String>>,
 

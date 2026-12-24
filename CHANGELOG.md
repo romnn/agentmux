@@ -63,6 +63,10 @@
 - **A Claude consultation that continues another may edit its working directory,** where it was
   refused in every mode but `plan`.
 
+- **Breaking: a caller may preapprove only the Claude calls the machine file allows,** in follow-ups
+  of older consultations too: to keep using `--allowed-tools`, list the calls in
+  `[claude.limits].allowed_tools`, those that `[claude.defaults].allowed_tools` names included.
+
 - **`status` says when a Claude, Codex, opencode or pi delegate is retrying its model or compacting its
   context,** with the attempt and the time of the next one where the CLI reports it (`activity`).
 

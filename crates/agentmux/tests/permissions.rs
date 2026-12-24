@@ -176,7 +176,7 @@ fn the_owners_file_reads_as_written() -> Result<()> {
         config.describe_permissions(Vendor::Claude),
         eq(
             "ignore_user_config=true allow_user_config=true permission_mode=plan \
-            allowed_permission_modes=manual,acceptEdits,plan,dontAsk,auto"
+            allowed_permission_modes=manual,acceptEdits,plan,dontAsk,auto limits.allowed_tools=none"
         )
     );
     Ok(())
@@ -199,7 +199,7 @@ fn without_a_file_the_built_in_defaults_and_limits_apply() {
         config.describe_permissions(Vendor::Claude),
         eq(
             "ignore_user_config=false allow_user_config=true permission_mode=plan \
-            allowed_permission_modes=manual,acceptEdits,plan,dontAsk,auto"
+            allowed_permission_modes=manual,acceptEdits,plan,dontAsk,auto limits.allowed_tools=none"
         )
     );
     // opencode skips the user's configuration unless asked to load it.
@@ -314,6 +314,15 @@ fn defaults_their_own_limits_refuse_are_refused_at_load() -> Result<()> {
             indoc::indoc! {r#"
                 [claude.limits]
                 allowed_permission_modes = ["acceptEdits"]
+            "#},
+            "claude.defaults",
+        ),
+        (
+            indoc::indoc! {r#"
+                [claude.defaults]
+                allowed_tools = ["WebFetch"]
+                [claude.limits]
+                allowed_tools = []
             "#},
             "claude.defaults",
         ),
@@ -924,7 +933,10 @@ fn the_dangerous_modes_need_the_owner() -> Result<()> {
 /// own rules otherwise.
 #[gtest]
 fn claude_permissions_reach_the_cli() -> Result<()> {
-    let config = Config::default();
+    let config = machine(indoc::indoc! {r#"
+        [claude.limits]
+        allowed_tools = ["WebFetch", "Bash(cargo check *)"]
+    "#})?;
     let chosen = claude(ClaudePermissions {
         permission_mode: Some(ClaudePermissionMode::DontAsk),
         tools: Some(tools(&["Read", "Grep", "WebFetch"])?),
@@ -969,6 +981,67 @@ fn claude_permissions_reach_the_cli() -> Result<()> {
 
     // A rule cannot smuggle a second entry past the comma that separates them.
     assert_that!(ClaudeTool::parse("Read,Write"), err(anything()));
+    Ok(())
+}
+
+/// A caller preapproves only the Claude calls the machine file allows: the ones its limits name,
+/// or the ones its defaults preapprove when no limit is set.
+#[gtest]
+fn a_caller_preapproves_only_the_calls_the_owner_allows() -> Result<()> {
+    let preapproving = |names: &[&str]| -> Result<Delegate> {
+        claude(ClaudePermissions {
+            allowed_tools: Some(tools(names)?),
+            ..ClaudePermissions::default()
+        })
+    };
+
+    // No machine file: nothing may be preapproved, and the refusal says where to allow it.
+    let refused = build(&preapproving(&["WebFetch"])?, &Config::default(), None)
+        .err()
+        .or_fail()?;
+    assert_that!(
+        refused.to_string(),
+        eq(
+            "cannot launch claude: allowed_tools=\"WebFetch\" is not in \
+             claude.limits.allowed_tools (agentmux's built-in limit; a machine agentmux.toml can \
+             set another). Request allowed_tools=[]. Only the owner can change this limit."
+        )
+    );
+    assert_that!(
+        build(&preapproving(&[])?, &Config::default(), None),
+        ok(anything())
+    );
+
+    let limited = machine(indoc::indoc! {r#"
+        [claude.limits]
+        allowed_tools = ["WebFetch", "Bash(git *)"]
+    "#})?;
+    let defaulted = machine(indoc::indoc! {r#"
+        [claude.defaults]
+        allowed_tools = ["WebFetch", "Bash(git *)"]
+    "#})?;
+    for config in [&limited, &defaulted] {
+        let launched = build(&preapproving(&["Bash(git *)"])?, config, None).or_fail()?;
+        assert_that!(
+            has_pair(launched.args(), "--allowedTools", "Bash(git *)"),
+            eq(true)
+        );
+        // Rules are compared as written, so one that a listed rule covers is refused too.
+        let refused = build(
+            &preapproving(&["WebFetch", "Bash(git diff *)"])?,
+            config,
+            None,
+        )
+        .err()
+        .or_fail()?;
+        assert_that!(
+            refused.to_string(),
+            all![
+                contains_substring(r#"allowed_tools="Bash(git diff *)" is not in"#),
+                contains_substring(r#"Request allowed_tools=["WebFetch", "Bash(git *)"]."#),
+            ]
+        );
+    }
     Ok(())
 }
 

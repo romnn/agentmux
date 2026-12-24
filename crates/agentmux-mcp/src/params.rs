@@ -218,6 +218,7 @@ pub struct PermissionParams {
     pub tools: Option<Vec<String>>,
 
     /// `claude` only: tool calls to preapprove, such as `["WebFetch", "Bash(cargo check *)"]`.
+    /// One this machine's limits do not list, as written, is refused.
     #[serde(default)]
     #[schemars(with = "Vec<String>")]
     pub allowed_tools: Option<Vec<String>>,

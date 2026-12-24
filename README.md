@@ -674,6 +674,7 @@ disallowed_tools = ["Bash(git push *)"]
 
 [claude.limits]
 allowed_permission_modes = ["plan", "default", "acceptEdits", "dontAsk", "auto"]
+allowed_tools = ["WebFetch", "Bash(cargo check *)"]  # calls a caller may preapprove, as written
 
 [agy.limits]
 max_sandbox = "danger_full_access"  # unset: "workspace_write", as for Codex
@@ -702,11 +703,12 @@ the owner can raise this limit.
 With no file, every vendor loads the user's configuration, Codex runs read-only with its network
 left to Codex's own configuration, and Claude runs in plan mode with the read-only tool list.
 `danger_full_access` and `bypassPermissions` can be asked for only when the machine file allows
-them, and a default its own limits refuse fails the load.
-`allow_network = false` also switches the network off for a consultation that did not choose, so
-the user's configuration cannot switch it on. Every limit is the machine file's alone;
-`agentmux accounts`, `quota` and the MCP server's instructions list each vendor's defaults and
-limits.
+them, and a default its own limits refuse fails the load. A caller may preapprove a Claude call only
+when `[claude.limits].allowed_tools` lists it as written or, where that is not set,
+`[claude.defaults].allowed_tools` does. `allow_network = false` also switches the network off for a
+consultation that did not choose, so the user's configuration cannot switch it on. Every limit is
+the machine file's alone; `agentmux accounts`, `quota` and the MCP server's instructions list each
+vendor's defaults and limits.
 
 A delegate that may write its working directory — Codex or agy under `workspace_write`, Claude in
 any mode but `plan` and `bypassPermissions` — is refused one that holds agentmux's state directory

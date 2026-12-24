@@ -348,6 +348,9 @@ async fn a_claude_turn_on_an_api_account_runs_its_command() -> Result<()> {
             base_url = "{address}"
             api_key_env = "MOCK_ANTHROPIC_KEY"
             billing = "api"
+
+            [claude.limits]
+            allowed_tools = ["Bash"]
         "#, address = endpoint.address},
     )
     .or_fail()?;
