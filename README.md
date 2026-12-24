@@ -471,6 +471,14 @@ automatic turn's `continue` that agentmux sent it, why, and with which attempt, 
 works this way is in [ADR 0027](adr/0027-automatic-resume-after-overload.md), and the resume after a
 rate limit in [ADR 0049](adr/0049-automatic-resume-when-the-usage-window-reopens.md).
 
+### A delegate that has gone quiet
+
+A Claude, opencode or pi turn can say nothing for a while because its CLI is asking an overloaded
+model again, or is summarizing the conversation to make room in the model's context. `status` says
+so as `activity` while the CLI reports it, with the attempt and, for Claude and opencode, when it
+asks again. This retry is the CLI's own, inside the turn; a turn agentmux resumes after a failure is
+shown as `auto_resume`. Codex and agy do not report either one in a form agentmux reads.
+
 ### Sessions a content filter keeps refusing
 
 A turn a provider's guardrail refuses fails as `content flagged`, and a rephrased follow-up usually

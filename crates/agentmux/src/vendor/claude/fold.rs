@@ -45,17 +45,17 @@
 
 use std::fmt::Write as _;
 
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::delegate::SessionRef;
+use crate::delegate::{SessionRef, Vendor};
 use crate::stream::{
     Fold, InputTaken, MALFORMED_LINE, StreamInput, TurnInput, classify_reported, complete_lines,
 };
 use crate::transcript::{
-    FailureKind, Message, Outcome, Role, SpendReport, Turn, Usage, UsageWindow,
+    Activity, FailureKind, Message, Outcome, Role, SpendReport, Turn, Usage, UsageWindow,
 };
 
 /// The prefix the CLI puts on a `user` message a blocking hook injected.
@@ -162,10 +162,34 @@ enum SystemEvent {
     TaskUpdated {},
     BackgroundTasksChanged {},
     SessionStateChanged {},
-    /// That the CLI is requesting a model call, written beside the streamed response.
-    Status {},
+    /// What the CLI is doing: `compacting`, `requesting` a model call, or nothing in particular.
+    Status {
+        #[serde(default)]
+        status: Option<String>,
+    },
+    /// Where the conversation was cut by a compaction, which `status` has reported.
+    CompactBoundary {},
+    /// A model request that failed and is sent again after a delay.
+    ApiRetry(ApiRetry),
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiRetry {
+    attempt: u64,
+    max_retries: Option<u64>,
+    retry_delay_ms: Option<u64>,
+    #[serde(default)]
+    error: String,
+    written_at: Option<DateTime<Utc>>,
+}
+
+impl ApiRetry {
+    fn next_at(&self) -> Option<DateTime<Utc>> {
+        let delay = chrono::TimeDelta::try_milliseconds(self.retry_delay_ms?.try_into().ok()?)?;
+        self.written_at?.checked_add_signed(delay)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -497,6 +521,18 @@ fn fold_rate_limit(turn: &mut Turn, event: RateLimitEvent) {
     }
 }
 
+/// End the retry `turn` is busy with once the model answers, which is all that ends it: the CLI
+/// says nothing of its own.
+fn end_retry(event: &Event, turn: &mut Turn) {
+    let answered = matches!(
+        event,
+        Event::Assistant(_) | Event::StreamEvent(_) | Event::Result(_)
+    );
+    if answered && matches!(turn.activity, Some(Activity::Retrying { .. })) {
+        turn.activity = None;
+    }
+}
+
 /// Fold one `system` event: the session it announces on `init`, the key it authenticated with,
 /// the CLI's release, and a subtype the parser does not name.
 ///
@@ -524,8 +560,26 @@ fn fold_system(
         | SystemEvent::TaskNotification {}
         | SystemEvent::TaskUpdated {}
         | SystemEvent::BackgroundTasksChanged {}
-        | SystemEvent::Status {}
+        | SystemEvent::CompactBoundary {}
         | SystemEvent::SessionStateChanged {} => return,
+        SystemEvent::Status { status } => {
+            if status.as_deref() == Some("compacting") {
+                turn.activity = Some(Activity::Compacting);
+            } else if turn.activity == Some(Activity::Compacting) {
+                turn.activity = None;
+            }
+            return;
+        }
+        SystemEvent::ApiRetry(retry) => {
+            turn.record_retry(
+                Vendor::Claude,
+                retry.attempt,
+                retry.max_retries,
+                retry.next_at(),
+                retry.error,
+            );
+            return;
+        }
     };
     let first = !std::mem::replace(announced, true);
     if let Some(parsed) = init
@@ -639,6 +693,7 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
         };
 
         questions.step(&mut turn, &value, &mut taken.questions);
+        end_retry(&event, &mut turn);
         match event {
             Event::System(event) => {
                 if matches!(event, SystemEvent::Init(_)) {
@@ -653,17 +708,13 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
                     &mut announced,
                 );
             }
+            // A subagent's messages are not the delegate's.
+            Event::Assistant(event) | Event::User(event) if event.parent_tool_use_id.is_some() => {}
             Event::Assistant(event) => {
-                if event.parent_tool_use_id.is_some() {
-                    continue;
-                }
                 went_on(&mut last_result, &mut turn);
                 delegate = fold_assistant(event, &mut turn, reopened, &mut streaming);
             }
             Event::User(event) => {
-                if event.parent_tool_use_id.is_some() {
-                    continue;
-                }
                 went_on(&mut last_result, &mut turn);
                 fold_user(
                     event,

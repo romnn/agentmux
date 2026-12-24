@@ -71,6 +71,9 @@ pub fn status(status: &RunStatus, json: bool) -> Result<()> {
     println!("  elapsed     {}", report::duration(status.elapsed));
     println!("  turns       {}", status.turns);
     println!("  messages    {}", status.message_count);
+    if let Some(activity) = &status.activity {
+        println!("  activity    {}", report::activity_line(activity));
+    }
     println!("  usage       {}", report::usage_line(status));
     for line in report::spend_lines(status) {
         println!("                {line}");

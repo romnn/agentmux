@@ -25,12 +25,12 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::delegate::SessionRef;
+use crate::delegate::{SessionRef, Vendor};
 use crate::stream::{
     Fold, InputTaken, MALFORMED_LINE, TurnInput, classify_reported, complete_lines, report_spend,
 };
 use crate::transcript::{
-    FailureKind, Message, Outcome, QuestionPrompt, Role, Turn, UnrecognisedEvents, Usage,
+    Activity, FailureKind, Message, Outcome, QuestionPrompt, Role, Turn, UnrecognisedEvents, Usage,
 };
 
 /// One line of the capture, by its `type`.
@@ -106,6 +106,7 @@ enum Event {
         #[serde(default)]
         final_error: Option<String>,
     },
+    CompactionStart {},
     CompactionEnd {
         #[serde(default)]
         result: Option<Reported>,
@@ -121,7 +122,6 @@ enum Event {
         alias = "tool_execution_start",
         alias = "tool_execution_update",
         alias = "queue_update",
-        alias = "compaction_start",
         alias = "session_info_changed",
         alias = "thinking_level_changed",
         alias = "summarization_retry_scheduled",
@@ -272,11 +272,8 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
             }
             event @ (Event::ToolExecutionEnd { .. }
             | Event::AutoRetryStart { .. }
-            | Event::AutoRetryEnd { .. }) => {
-                turn.used_tools |= matches!(event, Event::ToolExecutionEnd { .. });
-                turn.messages
-                    .extend(note_of(&event).map(Message::synthetic));
-            }
+            | Event::AutoRetryEnd { .. }
+            | Event::CompactionStart {}) => fold_work(&mut turn, event),
             Event::ExtensionUiRequest {
                 method,
                 title,
@@ -285,9 +282,12 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
             } => {
                 fold_dialog(&mut turn, &method, title, message, options);
             }
-            Event::CompactionEnd {
-                result: Some(Reported { usage: Some(spent) }),
-            } => spent.add_to(&mut usage),
+            Event::CompactionEnd { result } => {
+                turn.activity = None;
+                if let Some(Reported { usage: Some(spent) }) = result {
+                    spent.add_to(&mut usage);
+                }
+            }
             Event::EntryAppended {
                 entry:
                     Entry {
@@ -313,7 +313,6 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
             }
             Event::AgentStart {}
             | Event::MessageEnd { .. }
-            | Event::CompactionEnd { .. }
             | Event::EntryAppended { .. }
             | Event::Narration {} => {}
             Event::Unknown => turn.unrecognised.record(drift_label(&value, "")),
@@ -370,36 +369,54 @@ fn injected(message: &PiMessage) -> Option<Message> {
     (!text.trim().is_empty()).then(|| Message::hook_context(text))
 }
 
-/// The note a failed tool call or one of pi's retries leaves in the turn, if
-/// any.
-fn note_of(event: &Event) -> Option<String> {
-    let reason =
-        |text: &Option<String>| text.clone().unwrap_or_else(|| "no reason given".to_owned());
+/// Why pi retries, or gave up, in its own words.
+fn reason(text: Option<String>) -> String {
+    text.unwrap_or_else(|| "no reason given".to_owned())
+}
+
+/// Fold what pi does besides answering: a tool call, which leaves a note if it failed, and what
+/// it is busy with while it retries or compacts.
+fn fold_work(turn: &mut Turn, event: Event) {
     match event {
         Event::ToolExecutionEnd {
             tool_name,
             result,
-            is_error: true,
-        } => Some(format!(
-            "the delegate's `{tool_name}` call failed: {}",
-            text_of(result.get("content").unwrap_or(&Value::Null))
-        )),
+            is_error,
+        } => {
+            turn.used_tools = true;
+            if is_error {
+                turn.messages.push(Message::synthetic(format!(
+                    "the delegate's `{tool_name}` call failed: {}",
+                    text_of(result.get("content").unwrap_or(&Value::Null))
+                )));
+            }
+        }
+        // pi says how long it waits and not since when, so no time is given.
         Event::AutoRetryStart {
             attempt,
             max_attempts,
             error_message,
-        } => Some(format!(
-            "delegate warning: pi retries, attempt {attempt} of {max_attempts}, after: {}",
-            reason(error_message)
-        )),
+        } => turn.record_retry(
+            Vendor::Pi,
+            attempt,
+            Some(max_attempts),
+            None,
+            reason(error_message),
+        ),
         Event::AutoRetryEnd {
-            success: false,
+            success,
             final_error,
-        } => Some(format!(
-            "delegate warning: pi gave up retrying: {}",
-            reason(final_error)
-        )),
-        _ => None,
+        } => {
+            turn.activity = None;
+            if !success {
+                turn.messages.push(Message::synthetic(format!(
+                    "delegate warning: pi gave up retrying: {}",
+                    reason(final_error)
+                )));
+            }
+        }
+        Event::CompactionStart {} => turn.activity = Some(Activity::Compacting),
+        _ => {}
     }
 }
 

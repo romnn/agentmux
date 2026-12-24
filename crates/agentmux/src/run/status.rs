@@ -10,7 +10,7 @@ use crate::accounting::{Accounting, Tokens, Totals};
 use crate::delegate::{Billing, Delegate, Effort, Isolation, ModelId, Vendor};
 use crate::left_running::LeftRunning;
 use crate::transcript::{
-    AskedQuestion, EarlierFailure, Outcome, TurnState, UnrecognisedEvents, UsageWindow,
+    Activity, AskedQuestion, EarlierFailure, Outcome, TurnState, UnrecognisedEvents, UsageWindow,
 };
 
 use super::id::RunId;
@@ -50,6 +50,12 @@ pub struct RunStatus {
     pub cwd: PathBuf,
     /// `running`, `completed`, `failed` or `cancelled`, with the detail of a failure.
     pub outcome: Outcome,
+    /// What the delegate's CLI says it is busy with instead of the answer, while the newest turn
+    /// runs.
+    ///
+    /// A turn agentmux itself is going to resume is not this but [`Self::auto_resume`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<Activity>,
     /// When `start` was called.
     pub created_at: DateTime<Utc>,
     /// How long the consultation has been going, or how long it took.

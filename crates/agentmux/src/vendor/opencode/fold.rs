@@ -25,14 +25,17 @@
 
 use std::collections::HashMap;
 
+use chrono::DateTime;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::delegate::SessionRef;
+use crate::delegate::{SessionRef, Vendor};
 use crate::stream::{
     Fold, InputTaken, MALFORMED_LINE, TurnInput, classify_reported, complete_lines, report_spend,
 };
-use crate::transcript::{FailureKind, Message, Outcome, Role, Turn, UnrecognisedEvents, Usage};
+use crate::transcript::{
+    Activity, FailureKind, Message, Outcome, Role, Turn, UnrecognisedEvents, Usage,
+};
 
 use super::questions::{fold_close, fold_open};
 
@@ -74,6 +77,8 @@ enum Event {
         alias = "session.compaction.failed"
     )]
     Spent { data: Spending },
+    #[serde(rename = "session.compaction.started")]
+    CompactionStarted {},
     #[serde(rename = "session.text.started")]
     TextStarted {},
     #[serde(rename = "session.text.delta")]
@@ -127,7 +132,6 @@ enum Event {
         alias = "session.tool.called",
         alias = "session.tool.progress",
         alias = "session.tool.success",
-        alias = "session.compaction.started",
         alias = "session.compaction.delta",
         alias = "session.revert.staged",
         alias = "session.revert.cleared",
@@ -229,6 +233,8 @@ struct ToolFailure {
 #[derive(Debug, Deserialize)]
 struct Retry {
     attempt: u64,
+    /// When opencode asks again, in milliseconds since the epoch.
+    at: Option<i64>,
     error: Problem,
 }
 
@@ -280,10 +286,13 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                 break;
             }
             Event::StepStarted { data } => {
+                // opencode's own client takes a retry as over once a step starts.
+                turn.activity = None;
                 turn.resolved_model
                     .get_or_insert_with(|| format!("{}/{}", data.model.provider_id, data.model.id));
             }
             Event::Spent { data } => {
+                turn.activity = None;
                 if let Some(tokens) = data.tokens {
                     tokens.add_to(&mut usage);
                 }
@@ -312,10 +321,14 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                     data.error.message
                 )));
             }
-            Event::Retry { data } => turn.messages.push(Message::synthetic(format!(
-                "delegate warning: opencode retries, attempt {}, after: {}",
-                data.attempt, data.error.message
-            ))),
+            Event::Retry { data } => turn.record_retry(
+                Vendor::Opencode,
+                data.attempt,
+                None,
+                data.at.and_then(DateTime::from_timestamp_millis),
+                data.error.message,
+            ),
+            Event::CompactionStarted {} => turn.activity = Some(Activity::Compacting),
             Event::FormCreated {} => fold_open(&mut turn, &value),
             Event::FormClosed {} => fold_close(&mut turn, &value),
             Event::Succeeded {}

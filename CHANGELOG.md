@@ -46,6 +46,12 @@
 - **A Claude consultation that continues another may edit its working directory,** where it was
   refused in every mode but `plan`.
 
+- **`status` says when a Claude, opencode or pi delegate is retrying its model or compacting its
+  context,** with the attempt and the time of the next one where the CLI reports it (`activity`).
+
+- **A Claude turn that retried an overloaded model or compacted its context no longer warns of
+  unrecognised events;** the retries are in the transcript, as for opencode and pi.
+
 ## v0.8.0
 
 - **Breaking: `wait` exits 13 for a completed turn that left work running,** where it exited 0;
