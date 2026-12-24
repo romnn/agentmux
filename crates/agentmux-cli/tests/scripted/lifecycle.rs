@@ -8,11 +8,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use googletest::prelude::*;
 use serde_json::Value;
+use sysinfo::{Pid, Signal, System};
 
 use super::cli::Agentmux;
 use super::conversation::{
-    CONTINUE, CONTINUED_ANSWER, FAIL, FIRST, FIRST_ANSWER, Gate, HELD_ANSWER, HOLD, Heard, SECOND,
-    SECOND_ANSWER, STEER, STEERED_ANSWER, WORK,
+    CONTINUE, CONTINUED_ANSWER, FAIL, FIRST, FIRST_ANSWER, Gate, HELD_ANSWER, HOLD, Heard,
+    RESUMED_ANSWER, SECOND, SECOND_ANSWER, STEER, STEERED_ANSWER, WORK,
 };
 use super::mcp::{Mcp, start_arguments};
 use super::{Endpoint, TURN_WAIT};
@@ -600,6 +601,70 @@ pub async fn queue_follow_ups(
         all!(not(is_empty()), each(eq(&Heard::Failed)))
     )
     .with_failure_message(|| format!("seen: {seen:?}"))
+}
+
+/// Kill the CLI in the middle of a turn, with `delegate` as its delegate arguments, after a tool
+/// call and while it waits for the model: agentmux says the turn was interrupted and resumes it in
+/// the same session, which still holds the question and the tool call.
+pub async fn die_mid_turn(
+    agentmux: &Agentmux,
+    endpoint: &Endpoint<Heard>,
+    gate: &Gate,
+    checkout: &Path,
+    delegate: &[&str],
+) -> Result<()> {
+    let start = ["--auto-resume-delay", "200ms", "start"];
+    let started = agentmux
+        .json(checkout, &[&start, delegate, &[FAIL]].concat())
+        .await?;
+    let id = started.get("run_id").and_then(Value::as_str).or_fail()?;
+    verify_that!(held(gate).await?, eq(true))
+        .with_failure_message(|| format!("never held: {:?}", endpoint.seen()))?;
+    let killed = kill_cli(agentmux, id);
+    gate.release();
+    verify_that!(killed?, gt(0))?;
+
+    dispatched(agentmux, checkout, id, 2).await?;
+    settled(agentmux, checkout, id, 2, RESUMED_ANSWER).await?;
+    let seen = endpoint.seen();
+    verify_that!(seen.last(), some(eq(&Heard::Resumed { whole: true })))
+        .with_failure_message(|| format!("seen: {seen:?}"))?;
+    let status = agentmux.json(checkout, &["status", id]).await?;
+    verify_that!(
+        status.pointer("/earlier_failures/0/kind"),
+        some(eq(&Value::from("interrupted")))
+    )
+    .with_failure_message(|| format!("status: {status}"))
+}
+
+/// Kill every process of the CLI that runs consultation `id`'s first turn, as the system would for
+/// memory, but not the agentmux that drives it, and say how many.
+fn kill_cli(agentmux: &Agentmux, id: &str) -> Result<usize> {
+    let record = agentmux.run_dir(id).join("turns/0001/launch.json");
+    let record: Value = serde_json::from_slice(&std::fs::read(record).or_fail()?).or_fail()?;
+    let delegate = record
+        .pointer("/launched/pid")
+        .and_then(Value::as_u64)
+        .and_then(|pid| u32::try_from(pid).ok())
+        .map(Pid::from_u32)
+        .or_fail()?;
+    let system = System::new_all().or_fail()?;
+    let of_the_turn = |mut pid: Pid| {
+        while pid != delegate {
+            pid = system.process(pid)?.parent()?;
+        }
+        Some(())
+    };
+    let killed = system
+        .processes()
+        .iter()
+        .filter(|(pid, process)| {
+            of_the_turn(**pid).is_some()
+                && process.exe() != Some(Path::new(env!("CARGO_BIN_EXE_agentmux")))
+        })
+        .filter(|(_, process)| process.kill_with(Signal::Kill) == Some(true))
+        .count();
+    Ok(killed)
 }
 
 /// The questions the queue `status` reports holds pending; an empty queue is left out of it.

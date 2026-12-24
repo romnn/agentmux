@@ -259,6 +259,22 @@ fn record_own_event(
     }
 }
 
+/// Whether an item is the delegate calling a tool.
+fn is_tool_call(item: &ThreadItemDetails) -> bool {
+    match item {
+        ThreadItemDetails::CommandExecution(_)
+        | ThreadItemDetails::FileChange(_)
+        | ThreadItemDetails::McpToolCall(_)
+        | ThreadItemDetails::CollabToolCall(_)
+        | ThreadItemDetails::WebSearch(_) => true,
+        ThreadItemDetails::AgentMessage(_)
+        | ThreadItemDetails::Reasoning(_)
+        | ThreadItemDetails::TodoList(_)
+        | ThreadItemDetails::Error(_)
+        | ThreadItemDetails::Unknown => false,
+    }
+}
+
 /// Fold a Codex `--json` stream into a turn.
 #[must_use]
 pub fn fold(index: u32, question: &str, events: &str) -> Fold {
@@ -302,7 +318,11 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                 }
             }
             ThreadEvent::TurnStarted(_) => input = TurnInput::Open,
-            ThreadEvent::ItemStarted(_) | ThreadEvent::ItemUpdated(_) => {}
+            // A tool that was started may have taken effect, whether or not it is seen to end.
+            ThreadEvent::ItemStarted(started) => {
+                turn.used_tools |= is_tool_call(&started.item.details);
+            }
+            ThreadEvent::ItemUpdated(_) => {}
             ThreadEvent::ItemCompleted(completed) => match completed.item.details {
                 ThreadItemDetails::AgentMessage(message) => match message.text {
                     Some(text) if !text.trim().is_empty() => {
@@ -327,12 +347,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                 ThreadItemDetails::Unknown => turn.unrecognised.record(drift_label(&value)),
                 // The delegate narrating its own work: kept in the capture and, like all
                 // narration, not rendered.
-                ThreadItemDetails::CommandExecution(_)
-                | ThreadItemDetails::FileChange(_)
-                | ThreadItemDetails::McpToolCall(_)
-                | ThreadItemDetails::CollabToolCall(_)
-                | ThreadItemDetails::WebSearch(_) => turn.used_tools = true,
-                ThreadItemDetails::Reasoning(_) | ThreadItemDetails::TodoList(_) => {}
+                details => turn.used_tools |= is_tool_call(&details),
             },
             ThreadEvent::TurnCompleted(completed) => {
                 if !turn.outcome.is_terminal() {

@@ -4,7 +4,7 @@ use std::fs::File;
 use std::time::Duration;
 
 use crate::launch::{Launched, Liveness};
-use crate::transcript::{FailureKind, Outcome};
+use crate::transcript::Outcome;
 
 use super::RunStore;
 use super::error::RunError;
@@ -52,9 +52,8 @@ impl RunStore {
     /// A delegate that has already exited keeps its exit's outcome; `cancel` still stops an
     /// automatic resume that outcome may call for.
     ///
-    /// A consultation whose newest turn failed because the model was overloaded or the usage
-    /// window was exhausted is not running, but agentmux may be about to resume it; cancelling it stops that resume, which then never
-    /// starts, and the turn stays failed.
+    /// A consultation whose newest turn failed is not running, but agentmux may be about to resume
+    /// it; cancelling it stops that resume, which then never starts, and the turn stays failed.
     ///
     /// # Errors
     ///
@@ -93,15 +92,7 @@ impl RunStore {
                             context: format!("marking turn {} as cancelling", newest.index),
                             source,
                         })?;
-                    } else if !outcome.is_terminal()
-                        || matches!(
-                            outcome,
-                            Outcome::Failed {
-                                kind: FailureKind::Overloaded | FailureKind::RateLimited,
-                                ..
-                            }
-                        )
-                    {
+                    } else if !outcome.is_terminal() || matches!(outcome, Outcome::Failed { .. }) {
                         // Its supervisor may be waiting to resume it, or decide to once it has
                         // settled it, and claims the resume under this lock only while this
                         // marker is absent; marked whether or not the resume is decided yet, so

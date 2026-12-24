@@ -178,6 +178,43 @@ fn the_bytes_before_a_follow_up_cut_cleanly_between_turns() -> Result<()> {
     Ok(())
 }
 
+/// A turn whose delegate died had done something, and so was interrupted, when all it did was start
+/// a command, or leave its closing message to its file.
+#[gtest]
+fn a_command_begun_or_a_late_reply_makes_a_dead_turn_an_interrupted_one() -> Result<()> {
+    let session = indoc::indoc! {r#"
+        {"type":"thread.started","thread_id":"01a0784a-915b-7d92-a381-b53d765296c4"}
+        {"type":"turn.started"}
+    "#};
+    let command = indoc::indoc! {r#"
+        {"type":"item.started","item":{"id":"i0","type":"command_execution","command":"make","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+    "#};
+    let late_reply = Script {
+        last_message_on_departure: Some("1. read 2. fix".to_owned()),
+        ..Script::leaves_after(session, 1)
+    };
+    for (script, kind) in [
+        (Script::exited(session, "", 137), FailureKind::LaunchFailed),
+        (
+            Script::exited(format!("{session}{command}"), "", 137),
+            FailureKind::Interrupted,
+        ),
+        (late_reply, FailureKind::Interrupted),
+    ] {
+        let harness = harness([script])?;
+        let started = harness.store.start(&request(codex()?, "review this"))?;
+        let settled = harness.store.status(&started.run_id)?;
+        expect_that!(
+            settled.outcome,
+            matches_pattern!(Outcome::Failed {
+                kind: eq(&kind),
+                detail: anything()
+            })
+        );
+    }
+    Ok(())
+}
+
 /// A follow-up must not silently start a fresh conversation.
 #[gtest]
 fn a_follow_up_is_refused_when_there_is_nothing_to_resume() -> Result<()> {
@@ -623,7 +660,13 @@ fn an_agy_turn_that_died_mid_reply_keeps_what_it_said() -> Result<()> {
     };
     let started = harness.store.start(&request(agy, "review this"))?;
 
-    assert_that!(started.outcome, matches_pattern!(Outcome::Failed { .. }));
+    assert_that!(
+        started.outcome,
+        matches_pattern!(Outcome::Failed {
+            kind: eq(&FailureKind::Interrupted),
+            detail: anything()
+        })
+    );
     let transcript = harness.store.page(&started.run_id, 0, 1_000_000)?.text;
     assert_that!(transcript, contains_substring("Half a reply"));
     Ok(())

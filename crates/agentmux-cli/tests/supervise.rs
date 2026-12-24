@@ -1230,9 +1230,9 @@ const CODEX_OVERLOADED: &str = indoc::indoc! {r#"
     {"type":"turn.failed","error":{"message":"Selected model is at capacity. Please try a different model."}}
 "#};
 
-/// A machine whose `codex` is the fake: its first run fails overloaded, every later one answers
-/// in the same thread, and none waits for a release.
-fn overloaded_codex_machine() -> Result<Machine> {
+/// A machine whose `codex` is the fake: its first run prints `first` and fails, every later one
+/// answers in the same thread, and none waits for a release.
+fn failing_codex_machine(first: &str) -> Result<Machine> {
     let machine = machine(&FakeRun {
         stdout: "",
         stderr: "",
@@ -1246,7 +1246,7 @@ fn overloaded_codex_machine() -> Result<Machine> {
     )
     .or_fail()?;
     let config = serde_json::json!({
-        "stdout": CODEX_OVERLOADED,
+        "stdout": first,
         "exit_code": 1,
         "later": [{ "stdout": fixtures::CODEX_HAPPY, "exit_code": 0 }],
         "sessions_in": machine.root.path(),
@@ -1286,13 +1286,54 @@ fn turn_record(
     serde_json::from_slice(&std::fs::read(path).or_fail()?).or_fail()
 }
 
+/// A turn whose delegate dies in the middle of it says so, and is resumed by its own supervisor in
+/// the same session.
+#[gtest]
+fn an_interrupted_turn_is_resumed_automatically() -> Result<()> {
+    let said_something: String = CODEX_OVERLOADED.split_inclusive('\n').take(3).collect();
+    let machine = failing_codex_machine(&said_something)?;
+    let run_id = start_codex(&machine, "200ms")?;
+
+    let first = machine
+        .spawn_wait(&run_id, &["--turn", "1"])?
+        .finish(Duration::from_secs(20))?;
+    assert_that!(first.status.code(), some(eq(10)));
+    assert_that!(first.stdout, contains_substring("failed (interrupted)"));
+    assert_that!(
+        until_exists(
+            &machine.run_dir(&run_id).join("turns/0002/settled.json"),
+            Duration::from_secs(20)
+        ),
+        eq(true)
+    );
+    let invocation = turn_record(&machine, &run_id, "0002", "invocation.json")?;
+    assert_that!(
+        invocation.get("auto_resume"),
+        some(eq(
+            &serde_json::json!({ "attempt": 1, "attempts": 3, "reason": "interrupted" })
+        ))
+    );
+    let transcript =
+        std::fs::read_to_string(machine.run_dir(&run_id).join("transcript.md")).or_fail()?;
+    // What it had said stays, and the resumed turn completes.
+    assert_that!(
+        transcript,
+        all![
+            contains_substring("Halfway through the review."),
+            contains_substring("after the delegate's process died mid-turn"),
+            contains_substring("FIXTURE_OK"),
+        ]
+    );
+    Ok(())
+}
+
 /// A turn that fails because the model is at capacity is resumed by its own supervisor, with
 /// nothing asking: it waits, sends "continue" in the same session as the next turn, and that turn
 /// completes.
 /// A wait on the failed turn says so and names the turn to wait for next.
 #[gtest]
 fn an_overloaded_turn_is_resumed_automatically() -> Result<()> {
-    let machine = overloaded_codex_machine()?;
+    let machine = failing_codex_machine(CODEX_OVERLOADED)?;
     let run_id = start_codex(&machine, "200ms")?;
 
     // The failed turn is a failure to `wait`, which names the resume and the turn it starts.
@@ -1393,7 +1434,7 @@ fn an_overloaded_turn_is_resumed_automatically() -> Result<()> {
 
 #[gtest]
 fn recovery_finishes_before_the_next_queued_follow_up() -> Result<()> {
-    let machine = overloaded_codex_machine()?;
+    let machine = failing_codex_machine(CODEX_OVERLOADED)?;
     let run_id = start_codex(&machine, "3s")?;
     let queued = run_in_background(machine.agentmux(&[
         "--codex-launch",
@@ -1425,7 +1466,7 @@ fn recovery_finishes_before_the_next_queued_follow_up() -> Result<()> {
 /// leaves without starting another turn, and the failed turn says the resume was cancelled.
 #[gtest]
 fn cancel_stops_a_pending_automatic_resume() -> Result<()> {
-    let machine = overloaded_codex_machine()?;
+    let machine = failing_codex_machine(CODEX_OVERLOADED)?;
     let run_id = start_codex(&machine, "1h")?;
     let first = machine
         .spawn_wait(&run_id, &["--turn", "1"])?

@@ -486,13 +486,23 @@ row that all failed again, overloaded or [rate limited](#rate-limits), agentmux 
 A turn that ends any other way, or a follow-up of your own, ends the run.
 
 While a resume is pending, `status` and a `wait` on the failed turn say when it is due and which
-turn it starts (`agentmux resumes this automatically at … as turn 2, sending "continue" (attempt 1
-of 12)`), and the
-turn to wait for next can be waited for once that time has passed. The transcript notes under the
+turn it starts (`agentmux resumes this automatically at … as turn 2 (attempt 1 of 12)`), and the turn
+to wait for next can be waited for once that time has passed. The transcript notes under the
 automatic turn's `continue` that agentmux sent it, why, and with which attempt, and its
-`invocation.json` records the same as `auto_resume`. `cancel` stops a pending resume and leaves the turn failed. Why it
-works this way is in [ADR 0027](adr/0027-automatic-resume-after-overload.md), and the resume after a
-rate limit in [ADR 0049](adr/0049-automatic-resume-when-the-usage-window-reopens.md).
+`invocation.json` records the same as `auto_resume`. `cancel` stops a pending resume and leaves the
+turn failed. Why it works this way is in [ADR 0027](adr/0027-automatic-resume-after-overload.md), and
+the resume after a rate limit in
+[ADR 0049](adr/0049-automatic-resume-when-the-usage-window-reopens.md).
+
+### A delegate that dies
+
+A turn whose CLI is killed or crashes after it had begun to work reports `failed (interrupted)` and
+keeps what it had written. If its session can be resumed, the supervisor resumes it as after an
+overload, up to three times in a row. It tells the delegate that its process died and to check what
+its last command or edit left behind. A CLI that dies before it says anything reports
+`failed (launch failed)`, and you ask again. To stop a delegate use `cancel`: one you kill by hand is
+resumed too. After a reboot nothing resumes by itself, and a follow-up continues the consultation. Why
+is in [ADR 0070](adr/0070-a-turn-whose-delegate-died-is-resumed.md).
 
 ### A delegate that has gone quiet
 

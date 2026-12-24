@@ -191,6 +191,17 @@ async fn an_opencode_consultation_is_forked() -> Result<()> {
     lifecycle::fork(&agentmux, &endpoint, &checkout, &DELEGATE, MODE).await
 }
 
+/// An opencode turn whose CLI dies in the middle of it is resumed; see [`lifecycle::die_mid_turn`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs opencode installed; CI's opencode job runs it"]
+async fn an_opencode_turn_that_dies_is_resumed() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let gate = Gate::default();
+    let (agentmux, endpoint, checkout) = harness(root.path(), gate.clone())?;
+    lifecycle::die_mid_turn(&agentmux, &endpoint, &gate, &checkout, &DELEGATE).await
+}
+
 /// An opencode consultation continues in a fresh one that reads its transcript; see
 /// [`lifecycle::continue_fresh`].
 #[gtest]

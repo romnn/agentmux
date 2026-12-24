@@ -21,8 +21,7 @@ use crate::delegate::{AccountAlias, Billing, Delegate, Vendor};
 use crate::models::ModelCatalog;
 use crate::quota::{AccountQuota, Observation, Origin, Refresh};
 use crate::run::{
-    AUTO_RESUME_QUESTION, AutoResume, HookReopening, RunStatus, TurnLeftRunning, TurnQuestion,
-    describe_delegate,
+    AutoResume, HookReopening, RunStatus, TurnLeftRunning, TurnQuestion, describe_delegate,
 };
 use crate::transcript::{
     Activity, EarlierFailure, FailureKind, Outcome, ResumeReason, UsageWindow,
@@ -58,9 +57,8 @@ pub enum Warning<'a> {
         /// What its CLI wrote to stderr, when the failure detail does not already quote it.
         stderr: Option<&'a str>,
     },
-    /// What agentmux does, or did, about the newest turn having failed because the model was
-    /// overloaded or the usage window was exhausted: resume it automatically, or why it no longer
-    /// will.
+    /// What agentmux does, or did, about the newest turn having failed: resume it automatically, or
+    /// why it no longer will.
     AutoResume(&'a AutoResume),
     /// Turns before the newest failed, whatever the newest is doing.
     EarlierFailures(&'a [EarlierFailure]),
@@ -343,8 +341,8 @@ pub fn earlier_failures_line(failures: &[EarlierFailure]) -> String {
         .join(", ")
 }
 
-/// What agentmux does, or did, about a turn that failed because the model was overloaded or the
-/// usage window was exhausted, in one line both front ends print verbatim.
+/// What agentmux does, or did, about a turn that failed for a [`ResumeReason`], in one line both
+/// front ends print verbatim.
 #[must_use]
 pub fn auto_resume_line(resume: &AutoResume) -> String {
     match resume {
@@ -360,13 +358,12 @@ pub fn auto_resume_line(resume: &AutoResume) -> String {
                 |remaining| format!("in {}", duration(remaining)),
             );
             let when = match reason {
-                ResumeReason::Overloaded => "",
+                ResumeReason::Overloaded | ResumeReason::Interrupted => "",
                 ResumeReason::WindowReopened => ", once the usage window has reopened,",
             };
             format!(
-                "agentmux resumes this automatically at {} ({remaining}){when} as turn {turn}, \
-                 sending \"{AUTO_RESUME_QUESTION}\" (attempt {attempt} of {attempts}); `cancel` \
-                 stops it",
+                "agentmux resumes this automatically at {} ({remaining}){when} as turn {turn} \
+                 (attempt {attempt} of {attempts}); `cancel` stops it",
                 due_at.to_rfc3339()
             )
         }
@@ -377,12 +374,12 @@ pub fn auto_resume_line(resume: &AutoResume) -> String {
             reason,
         } => {
             let when = match reason {
-                ResumeReason::Overloaded => "",
+                ResumeReason::Overloaded | ResumeReason::Interrupted => "",
                 ResumeReason::WindowReopened => " once the usage window had reopened,",
             };
             format!(
-                "agentmux resumed this automatically{when} as turn {turn}, sending \
-                 \"{AUTO_RESUME_QUESTION}\" (attempt {attempt} of {attempts})"
+                "agentmux resumed this automatically{when} as turn {turn} (attempt {attempt} of \
+                 {attempts})"
             )
         }
         AutoResume::Unknown { turn, reason } => format!(

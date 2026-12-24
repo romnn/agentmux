@@ -54,6 +54,12 @@ pub const HELD_ANSWER: &str = "HELD ANSWER nonce-7f3a";
 /// continue.
 pub const FAIL: &str = "FAILING QUESTION: do something, wait to be released, then fail.";
 
+/// How the message begins that agentmux resumes a turn with after the CLI's process died.
+const DIED: &str = "Your process died in the middle of your last turn.";
+
+/// The answer to a turn agentmux resumed after the CLI's process died.
+pub const RESUMED_ANSWER: &str = "RESUMED ANSWER";
+
 /// What a consultation continued in a fresh session is asked to do.
 pub const CONTINUE: &str =
     "CONTINUE QUESTION: read the old transcript and say the continued answer.";
@@ -106,6 +112,9 @@ pub enum Heard {
     Reading { path: String, remembered: bool },
     /// [`CONTINUE`] with the read's result, and whether it held the first answer.
     Continued { read: bool },
+    /// What agentmux says after the CLI's process died during [`FAIL`], and whether the model was
+    /// shown that question, once, and the result of its one tool call before it.
+    Resumed { whole: bool },
     /// A request the script did not expect, answered with an error.
     Unexpected(String),
 }
@@ -186,22 +195,33 @@ pub fn answer(messages: &[Message], gate: &Gate) -> (Heard, Option<Answer>) {
             .filter(|(role, _)| *role == Role::User)
             .map(|(_, text)| text.as_str())
     };
+    let worked = messages.iter().any(|(role, _)| *role == Role::Tool);
+    if users().any(|text| text.contains(DIED)) {
+        let result = "the tool's result";
+        let shown = messages
+            .iter()
+            .filter_map(|(role, text)| match role {
+                Role::User => [FAIL, DIED].into_iter().find(|said| text.contains(said)),
+                Role::Tool => Some(result),
+                Role::Assistant => None,
+            })
+            .collect::<Vec<_>>();
+        let whole = shown == [FAIL, result, DIED];
+        return (Heard::Resumed { whole }, Some(Answer::Text(RESUMED_ANSWER)));
+    }
     let asked = users().rev().find(|text| {
         [FIRST, SECOND, WORK, HOLD, FAIL, CONTINUE]
             .iter()
             .any(|q| text.contains(q))
     });
     match asked {
-        Some(text) if text.contains(SECOND) => {
-            let worked = messages.iter().any(|(role, _)| *role == Role::Tool);
-            (
-                Heard::Second {
-                    remembered: remembered(messages),
-                    worked,
-                },
-                Some(Answer::Text(SECOND_ANSWER)),
-            )
-        }
+        Some(text) if text.contains(SECOND) => (
+            Heard::Second {
+                remembered: remembered(messages),
+                worked,
+            },
+            Some(Answer::Text(SECOND_ANSWER)),
+        ),
         Some(text) if text.contains(CONTINUE) => {
             let mut results = messages
                 .iter()

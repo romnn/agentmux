@@ -18,6 +18,8 @@
 //!   snake-case values.
 //!   Every other kind is left out, as `exec` leaves it out; a `plan` item is remembered, because
 //!   `exec` closes a turn whose only answer is a plan with that plan's text.
+//! - `item/started` becomes `item.started` for a tool call, so a turn that dies while its first
+//!   tool runs shows that it had begun.
 //! - An `agentMessage` that carries `questions`, which is how `request_user_input_async` asks
 //!   the caller something, becomes agentmux's own `agentmux.question` instead: `exec` writes it
 //!   as a plain reply and drops the questions, and a caller cannot tell it was asked anything.
@@ -53,6 +55,7 @@ use codex_app_server_protocol::exec::{
 };
 use codex_app_server_protocol::methods::{self, AnyServerNotification};
 use codex_app_server_protocol::{Method as _, RawParams, rollout, types as wire};
+use serde::Deserialize as _;
 use serde_json::Value;
 
 use super::protocol::{ThreadId, TurnId};
@@ -365,6 +368,10 @@ impl Translator {
                     .events
                     .extend(self.turn_began(&TurnId::new(started.turn.id)));
             }),
+            AnyServerNotification::ItemStarted => {
+                translated.events.extend(translate_item_started(params));
+                Ok(())
+            }
             AnyServerNotification::ItemCompleted(completed) => {
                 self.translate_item_completed(completed, &mut translated);
                 Ok(())
@@ -573,12 +580,9 @@ impl Translator {
 
     /// The `exec` item for one completed item, or `None` for a kind `exec` does not report.
     ///
-    /// Every kind is named, so a kind the schema gains is a compile error here once the types are
-    /// regenerated, rather than a silent default; each mapping follows `exec`'s own.
-    ///
     /// # Errors
     ///
-    /// A kind, status or action the pinned schema does not name is [`UnknownProtocolValue`].
+    /// Returns what [`translate_tool`] fails with.
     fn translate_item(
         &mut self,
         item: wire::ThreadItem,
@@ -615,45 +619,85 @@ impl Translator {
                     ExecItemDetails::Reasoning(exec::ReasoningItem { text }),
                 )
             }
-            Item::CommandExecution(command) => {
-                (command.id.clone(), translate_command_execution(*command)?)
-            }
-            Item::FileChange(change) => (change.id.clone(), translate_file_change(*change)?),
-            Item::McpToolCall(call) => (call.id.clone(), translate_mcp_tool_call(*call)?),
-            Item::CollabAgentToolCall(call) => {
-                let id = call.id.clone();
-                let Some(details) = translate_collab_tool_call(*call)? else {
-                    return Ok(None);
-                };
-                (id, details)
-            }
-            Item::WebSearch(search) => (
-                search.id,
-                ExecItemDetails::WebSearch(exec::WebSearchItem {
-                    query: search.query,
-                    action: translate_web_search_action(search.action)?,
-                    results: search.results,
-                }),
-            ),
             Item::Plan(plan) => {
                 self.last_plan = Some(plan.text);
                 return Ok(None);
             }
-            Item::UserMessage(_)
-            | Item::ContextCompaction(_)
-            | Item::HookPrompt(_)
-            | Item::FunctionCallOutput(_)
-            | Item::DynamicToolCall(_)
-            | Item::SubAgentActivity(_)
-            | Item::ImageView(_)
-            | Item::Sleep(_)
-            | Item::ImageGeneration(_)
-            | Item::EnteredReviewMode(_)
-            | Item::ExitedReviewMode(_) => return Ok(None),
-            Item::Unknown(_) => return Err(UnknownProtocolValue::object("item")),
+            tool => {
+                let Some((id, details)) = translate_tool(tool)? else {
+                    return Ok(None);
+                };
+                (id, details)
+            }
         };
         Ok(Some(completed_item(Some(id), details)))
     }
+}
+
+/// The `exec` event for a tool call that began.
+///
+/// One that cannot be read is left to `item/completed`, which says so.
+fn translate_item_started(params: &Value) -> Option<CaptureEvent> {
+    let item = wire::ThreadItem::deserialize(params.get("item")?).ok()?;
+    let (id, details) = translate_tool(item.variant).ok()??;
+    let item = exec::ThreadItem {
+        id: Some(id),
+        details,
+    };
+    Some(CaptureEvent::from(ExecEvent::ItemStarted(
+        exec::ItemStartedEvent { item },
+    )))
+}
+
+/// The id and the `exec` item of a tool call, or `None` for a kind `exec` does not report as one.
+///
+/// Every kind is named, so a kind the schema gains is a compile error here once the types are
+/// regenerated, rather than a silent default; each mapping follows `exec`'s own.
+///
+/// # Errors
+///
+/// A kind, status or action the pinned schema does not name is [`UnknownProtocolValue`].
+fn translate_tool(
+    item: wire::ThreadItemVariant,
+) -> Result<Option<(String, ExecItemDetails)>, UnknownProtocolValue> {
+    use wire::ThreadItemVariant as Item;
+    Ok(Some(match item {
+        Item::CommandExecution(command) => {
+            (command.id.clone(), translate_command_execution(*command)?)
+        }
+        Item::FileChange(change) => (change.id.clone(), translate_file_change(*change)?),
+        Item::McpToolCall(call) => (call.id.clone(), translate_mcp_tool_call(*call)?),
+        Item::CollabAgentToolCall(call) => {
+            let id = call.id.clone();
+            let Some(details) = translate_collab_tool_call(*call)? else {
+                return Ok(None);
+            };
+            (id, details)
+        }
+        Item::WebSearch(search) => (
+            search.id,
+            ExecItemDetails::WebSearch(exec::WebSearchItem {
+                query: search.query,
+                action: translate_web_search_action(search.action)?,
+                results: search.results,
+            }),
+        ),
+        Item::AgentMessage(_)
+        | Item::Reasoning(_)
+        | Item::Plan(_)
+        | Item::UserMessage(_)
+        | Item::ContextCompaction(_)
+        | Item::HookPrompt(_)
+        | Item::FunctionCallOutput(_)
+        | Item::DynamicToolCall(_)
+        | Item::SubAgentActivity(_)
+        | Item::ImageView(_)
+        | Item::Sleep(_)
+        | Item::ImageGeneration(_)
+        | Item::EnteredReviewMode(_)
+        | Item::ExitedReviewMode(_) => return Ok(None),
+        Item::Unknown(_) => return Err(UnknownProtocolValue::object("item")),
+    }))
 }
 
 /// A command, as `exec`'s `command_execution`.
@@ -1015,6 +1059,29 @@ mod tests {
         assert_that!(event["usage"]["input_tokens"], eq(&json!(120)));
         assert_that!(event["usage"]["output_tokens"], eq(&json!(7)));
         assert_that!(event["usage"]["reasoning_output_tokens"], eq(&json!(3)));
+    }
+
+    /// A tool call is written as it begins, as `exec` writes it; the delegate's words are not.
+    #[gtest]
+    fn a_tool_call_is_written_as_it_begins() {
+        let mut translator = Translator::default();
+        let mut began = |item: Value| {
+            let params = json!({"threadId": "th", "turnId": "tu", "startedAtMs": 1, "item": item});
+            translated_events(&mut translator, "item/started", &params)
+        };
+        assert_that!(
+            began(
+                json!({"id": "c", "type": "commandExecution", "command": "make", "cwd": "/w",
+                         "commandActions": [], "status": "inProgress"})
+            ),
+            elements_are![eq(&json!({"type": "item.started", "item": {
+                "id": "c", "type": "command_execution", "command": "make",
+                "aggregated_output": "", "exit_code": null, "status": "in_progress"}}))]
+        );
+        assert_that!(
+            began(json!({"id": "m", "type": "agentMessage", "text": ""})),
+            is_empty()
+        );
     }
 
     /// A turn that answered only with a plan closes with the plan, as `exec` closes it.

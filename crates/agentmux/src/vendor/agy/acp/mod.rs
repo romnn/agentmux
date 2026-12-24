@@ -156,13 +156,11 @@ pub async fn drive(plan_path: &Path) -> i32 {
         Ok::<DriverOutcome, Box<dyn std::error::Error>>(result?.0)
     }
     .await;
-    match result {
-        Ok(outcome) => outcome.exit_code(),
-        Err(error) => {
-            eprintln!("agentmux: agy ACP: {error}");
-            1
-        }
+    let outcome = result.unwrap_or_else(|error| DriverOutcome::Failed(error.to_string()));
+    if let DriverOutcome::Failed(reason) = &outcome {
+        eprintln!("agentmux: agy ACP: {reason}");
     }
+    outcome.exit_code()
 }
 
 async fn connect(
@@ -569,6 +567,14 @@ async fn run_turn(
             native_error,
             warning: ended.warning,
         },
+        // agy's process has gone without ending the turn, which its exit then settles.
+        Err(error)
+            if native_error.is_none()
+                && agent_client_protocol::is_incoming_transport_closed(&error) =>
+        {
+            let reason = "agy exited while the turn was still running";
+            return Ok((DriverOutcome::Failed(reason.to_owned()), still_running));
+        }
         Err(error) => {
             let detail = native_error.unwrap_or_else(|| error.to_string());
             return Ok((fail(&mut capture, detail)?, still_running));
