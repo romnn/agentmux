@@ -3,7 +3,8 @@
 //! A turn that ignores the user's configuration runs over `codex exec`, and the app-server cannot
 //! ignore it.
 //! Naming Codex's own provider keeps out the one that configuration may name, which leaves only a
-//! catalog of its own (`model_catalog_json`) to tell the two apart.
+//! catalog of its own (`model_catalog_json`, or `model_providers.openai.model_catalog_url`) to
+//! tell the two apart.
 
 use codex_app_server_protocol::envelope::{EncodeError, Message, RequestId};
 use codex_app_server_protocol::{methods, types as wire};

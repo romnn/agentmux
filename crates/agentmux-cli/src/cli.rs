@@ -147,7 +147,7 @@ pub enum Command {
     ///
     /// The CLI is asked as a consultation would launch it, so its list can differ from the one you
     /// get by running it yourself.
-    /// This machine's aliases come first, and a blocked model says what to use instead.
+    /// This machine's aliases come first, and a name `start` would refuse says why.
     Models(ModelsArgs),
 
     /// Serve the tools over stdio, for an MCP host to launch.

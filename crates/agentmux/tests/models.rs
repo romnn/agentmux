@@ -6,9 +6,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agentmux::delegate::{AccountAlias, Vendor};
-use agentmux::models::{Listing, ModelCatalog};
-use agentmux::run::RunStore;
+use agentmux::delegate::{AccountAlias, Delegate, PermissionOptions, Vendor};
+use agentmux::models::ModelCatalog;
+use agentmux::run::{Retention, RunStore, StartRequest};
 use agentmux::testing::ScriptedLauncher;
 use googletest::prelude::*;
 
@@ -38,7 +38,9 @@ impl Machine {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).or_fail()
     }
 
-    fn models(&self, vendor: Vendor, account: Option<&str>) -> Result<ModelCatalog> {
+    /// A store on this machine, whose environment holds one key too short for agentmux to
+    /// redact and one it can.
+    fn store(&self) -> Result<RunStore> {
         let env = BTreeMap::from([
             (
                 "PATH".to_owned(),
@@ -46,21 +48,47 @@ impl Machine {
             ),
             ("HOME".to_owned(), self.path("home").display().to_string()),
             ("TEAM_KEY".to_owned(), "the-team-key".to_owned()),
+            (
+                "PAID_KEY".to_owned(),
+                "a-key-long-enough-to-find".to_owned(),
+            ),
         ]);
         let launcher = Arc::new(ScriptedLauncher::new([]));
-        let store = RunStore::open(self.path("state"), launcher, env).or_fail()?;
+        Ok(RunStore::open(self.path("state"), launcher, env)
+            .or_fail()?
+            .with_driver("/opt/agentmux"))
+    }
+
+    fn models(&self, vendor: Vendor, account: Option<&str>) -> Result<ModelCatalog> {
         let account = account.map(AccountAlias::parse).transpose().or_fail()?;
-        store
+        self.store()?
             .models(vendor, account.as_ref(), &self.path("project"))
             .or_fail()
     }
+
+    /// The model `start` launches for a consultation naming `model`, or its refusal.
+    fn started(&self, vendor: Vendor, model: &str) -> Result<std::result::Result<String, String>> {
+        let delegate =
+            Delegate::from_parts(vendor, model, None, None, PermissionOptions::default())
+                .or_fail()?;
+        let started = self.store()?.start(&StartRequest {
+            delegate,
+            question: "q".to_owned(),
+            cwd: self.path("project"),
+            retention: Retention::Ttl,
+            env: BTreeMap::new(),
+            billing: None,
+            force_codex_exec: false,
+            label: None,
+        });
+        Ok(started
+            .map(|status| status.delegate.model.to_string())
+            .map_err(|refusal| refusal.to_string()))
+    }
 }
 
-fn unavailable(catalog: &ModelCatalog) -> &str {
-    match &catalog.listing {
-        Listing::Unavailable { reason } => reason,
-        Listing::Listed { .. } => "it was listed",
-    }
+fn listed(catalog: &ModelCatalog) -> Result<serde_json::Value> {
+    serde_json::to_value(&catalog.models).or_fail()
 }
 
 /// Codex is asked over its app-server, with the key of the account it is asked for.
@@ -97,7 +125,7 @@ fn codex_lists_the_models_of_the_account_asked_for() -> Result<()> {
     assert_that!(
         serde_json::to_value(&catalog).or_fail()?,
         eq(&serde_json::json!({
-            "vendor": "codex", "account": "team", "state": "listed",
+            "vendor": "codex", "account": "team",
             "models": [{"model": "gpt-6", "name": "GPT-6", "efforts": ["low", "high"]}],
         }))
     );
@@ -114,72 +142,198 @@ fn codex_lists_the_models_of_the_account_asked_for() -> Result<()> {
 
     // The CLI's own list says nothing about an endpoint of the account's own.
     assert_that!(
-        unavailable(&machine.models(Vendor::Codex, Some("gateway"))?),
-        contains_substring("names its own endpoint")
+        machine.models(Vendor::Codex, Some("gateway"))?.incomplete,
+        some(contains_substring("names its own endpoint"))
     );
     Ok(())
 }
 
-/// opencode is asked in a home of its own, as a consultation runs it, and a provider the machine
-/// file defines offers what the file declares, since a launch refuses its other models.
+/// The machine file for the opencode tests: a provider that needs no key, one whose key is not
+/// set, one whose key agentmux cannot redact and one whose key it can, with an alias onto each of
+/// the first two, an alias onto a model its provider does not declare, and a block.
+const OPENCODE_PROVIDERS: &str = indoc::indoc! {r#"
+    [models.opencode]
+    quick = "local/small"
+    review = "keyed/big"
+    stray = "local/undeclared"
+
+    [blocked.opencode]
+    "found/old" = "quick"
+
+    [opencode.providers.local]
+    base_url = "http://127.0.0.1:9/v1"
+
+    [opencode.providers.local.models.small]
+    context = 1000
+    efforts = ["low", "high"]
+
+    [opencode.providers.keyed]
+    base_url = "https://keyed.example/v1"
+    api_key_env = "UNSET_KEY"
+    billing = "api"
+
+    [opencode.providers.keyed.models.big]
+    context = 1000
+
+    [opencode.providers.short]
+    base_url = "https://short.example/v1"
+    api_key_env = "TEAM_KEY"
+    billing = "api"
+
+    [opencode.providers.short.models.mid]
+    context = 1000
+
+    [opencode.providers.paid]
+    base_url = "https://paid.example/v1"
+    api_key_env = "PAID_KEY"
+    billing = "api"
+
+    [opencode.providers.paid.models.large]
+    context = 1000
+"#};
+
+/// opencode is asked in a home of its own, as a consultation runs it, and every name is listed as
+/// `start` treats it, whether an alias, a model the machine file declares or one opencode found.
 #[gtest]
-fn opencode_lists_what_a_consultation_could_run() -> Result<()> {
-    let machine = Machine::new(indoc::indoc! {r#"
-        [opencode.providers.kimi]
-        base_url = "http://127.0.0.1:9/v1"
-
-        [opencode.providers.kimi.models.k3]
-        context = 1000
-        efforts = ["low", "high"]
-
-        [opencode.providers.keyed]
-        base_url = "https://models.example/v1"
-        api_key_env = "UNSET_KEY"
-        billing = "api"
-
-        [opencode.providers.keyed.models.big]
-        context = 1000
-    "#})?;
+fn opencode_lists_each_name_as_start_treats_it() -> Result<()> {
+    let machine = Machine::new(OPENCODE_PROVIDERS)?;
     machine.cli(
         "opencode",
         indoc::indoc! {r#"
             [ "$HOME" = "$(dirname "$0")/../home" ] && exit 9
-            [ "$2" = --standalone ] && printf 'kimi/undeclared\nollama/qwen:9b\n'
+            [ "$2" = --standalone ] && printf 'local/undeclared\nfound/tiny\nfound/old\n'
         "#},
     )?;
 
-    let mut catalog = machine.models(Vendor::Opencode, None)?;
-    let parts = |catalog: &ModelCatalog| -> Result<_> {
-        let listing = serde_json::to_value(&catalog.listing).or_fail()?;
-        let part = |name: &str| listing.get(name).cloned().unwrap_or_default();
-        Ok((part("models"), part("missing").to_string()))
-    };
-    let (models, missing) = parts(&catalog)?;
+    let catalog = machine.models(Vendor::Opencode, None)?;
+    assert_that!(catalog.incomplete, none());
+    let outcomes: Vec<String> = catalog
+        .models
+        .iter()
+        .map(|listed| {
+            let outcome = match (&listed.runs, &listed.refused) {
+                (_, Some(_)) => "refused",
+                (Some(runs), None) => runs,
+                (None, None) => "runs",
+            };
+            format!("{}: {outcome}", listed.model)
+        })
+        .collect();
     assert_that!(
-        models,
+        outcomes,
+        elements_are![
+            eq("quick: local/small"),
+            eq("review: refused"),
+            eq("stray: refused"),
+            eq("keyed/big: refused"),
+            eq("local/small: runs"),
+            eq("paid/large: runs"),
+            eq("short/mid: refused"),
+            eq("local/undeclared: refused"),
+            eq("found/tiny: runs"),
+            eq("found/old: refused"),
+        ]
+    );
+    // An alias is described by the model it runs.
+    assert_that!(
+        listed(&catalog)?.get(0),
+        some(eq(&serde_json::json!(
+            {"model": "quick", "runs": "local/small", "efforts": ["low", "high"]}
+        )))
+    );
+
+    // The list is `start`'s own answer for each name, so the two agree on all of them.
+    for listed in &catalog.models {
+        let launched = listed.runs.as_ref().unwrap_or(&listed.model);
+        let expected = listed.refused.clone().map_or(Ok(launched.clone()), Err);
+        expect_that!(
+            machine.started(Vendor::Opencode, &listed.model)?,
+            eq(&expected),
+            "for {}",
+            listed.model
+        );
+    }
+    let refusal = |model: &str| {
+        let listed = catalog.models.iter().find(|listed| listed.model == model);
+        listed.and_then(|listed| listed.refused.clone())
+    };
+    expect_that!(
+        refusal("review"),
+        some(contains_substring("reads its key from $UNSET_KEY"))
+    );
+    expect_that!(
+        refusal("stray"),
+        some(contains_substring("declares no model `undeclared`"))
+    );
+    expect_that!(
+        refusal("short/mid"),
+        some(contains_substring("holds no key"))
+    );
+    expect_that!(refusal("found/old"), some(contains_substring("is blocked")));
+    Ok(())
+}
+
+/// What the machine file defines is listed whether or not opencode can be asked, and the list says
+/// when it holds nothing else.
+#[gtest]
+fn a_list_without_the_clis_own_models_says_so() -> Result<()> {
+    let machine = Machine::new(OPENCODE_PROVIDERS)?;
+    machine.cli("opencode", "exit 0\n")?;
+
+    let mut catalog = machine.models(Vendor::Opencode, None)?;
+    assert_that!(catalog.incomplete, some(contains_substring("ask again")));
+    assert_that!(
+        agentmux::report::model_catalog(&catalog).first(),
+        some(contains_substring(
+            "7 model(s), without the CLI's own: opencode listed none"
+        ))
+    );
+
+    catalog.retain_matching("SMALL");
+    assert_that!(
+        listed(&catalog)?,
         eq(&serde_json::json!([
-            {"model": "kimi/k3", "efforts": ["low", "high"]},
-            {"model": "ollama/qwen:9b"},
+            {"model": "quick", "runs": "local/small", "efforts": ["low", "high"]},
+            {"model": "local/small", "efforts": ["low", "high"]},
         ]))
     );
-    // A launch on this provider would be refused for the same reason.
-    assert_that!(missing, contains_substring("reads its key from $UNSET_KEY"));
+    Ok(())
+}
 
-    catalog.retain_matching("QWEN");
-    let (models, _) = parts(&catalog)?;
-    assert_that!(
-        models,
-        eq(&serde_json::json!([{"model": "ollama/qwen:9b"}]))
-    );
+/// A name the machine file rewrites is described by the model that runs, not by what the CLI lists
+/// under that name, and a blocked model says what to use instead.
+#[gtest]
+fn claude_lists_an_alias_as_the_model_it_runs() -> Result<()> {
+    let machine = Machine::new(indoc::indoc! {r#"
+        [models.claude]
+        deep = "claude-deep-9"
+        new = "claude-unlisted"
 
-    // What the machine file declares does not depend on what opencode finds.
-    machine.cli("opencode", "exit 0\n")?;
-    let (models, missing) = parts(&machine.models(Vendor::Opencode, None)?)?;
+        [blocked.claude]
+        tiny = "deep"
+    "#})?;
+    machine.cli(
+        "claude",
+        indoc::indoc! {r#"
+            read -r request
+            printf '%s\n' '{"type":"control_response","response":{"response":{"models":[{"value":"deep","resolvedModel":"claude-deep-9-1","displayName":"Deep 9.1"},{"value":"steady","resolvedModel":"claude-deep-9","displayName":"Deep 9","supportedEffortLevels":["high"]},{"value":"tiny","displayName":"Tiny"}]}}}'
+        "#},
+    )?;
+
+    let catalog = machine.models(Vendor::Claude, None)?;
     assert_that!(
-        models,
-        eq(&serde_json::json!([{"model": "kimi/k3", "efforts": ["low", "high"]}]))
+        serde_json::to_value(&catalog).or_fail()?,
+        eq(&serde_json::json!({
+            "vendor": "claude", "account": null,
+            "models": [
+                {"model": "deep", "runs": "claude-deep-9", "name": "Deep 9", "efforts": ["high"]},
+                {"model": "new", "runs": "claude-unlisted"},
+                {"model": "steady", "name": "Deep 9", "efforts": ["high"]},
+                {"model": "tiny", "refused": "claude model \"tiny\" is blocked by this machine's \
+                    agentmux configuration; use model \"deep\" instead. No delegate was launched."},
+            ],
+        }))
     );
-    assert_that!(missing, contains_substring("ask again"));
     Ok(())
 }
 
@@ -189,26 +343,26 @@ fn opencode_lists_what_a_consultation_could_run() -> Result<()> {
 fn a_cli_that_cannot_be_asked_is_not_one_without_models() -> Result<()> {
     let machine = Machine::new("")?;
     assert_that!(
-        unavailable(&machine.models(Vendor::Codex, None)?),
-        contains_substring("cannot run `codex`")
+        machine.models(Vendor::Codex, None)?.incomplete,
+        some(contains_substring("cannot run `codex`"))
     );
 
     machine.cli("codex", "echo 'not logged in' >&2; exit 3\n")?;
     assert_that!(
-        unavailable(&machine.models(Vendor::Codex, None)?),
-        eq("`codex` failed: not logged in")
+        machine.models(Vendor::Codex, None)?.incomplete,
+        some(eq("`codex` failed: not logged in"))
     );
 
     machine.cli("codex", "exit 0\n")?;
     assert_that!(
-        unavailable(&machine.models(Vendor::Codex, None)?),
-        contains_substring("ended without listing its models")
+        machine.models(Vendor::Codex, None)?.incomplete,
+        some(contains_substring("ended without listing its models"))
     );
 
     machine.cli("opencode", "exit 0\n")?;
     assert_that!(
-        unavailable(&machine.models(Vendor::Opencode, None)?),
-        contains_substring("ask again")
+        machine.models(Vendor::Opencode, None)?.incomplete,
+        some(contains_substring("ask again"))
     );
     Ok(())
 }

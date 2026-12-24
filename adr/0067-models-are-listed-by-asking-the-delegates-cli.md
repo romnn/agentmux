@@ -16,19 +16,22 @@ A pi or opencode delegate runs by default without the user's configuration, whos
 `RunStore::models` (`crates/agentmux/src/run/models.rs`) admits a delegate as a launch does, from the same configuration, account, isolation and limits, and each vendor's `models` module asks its CLI there.
 Nothing is cached, and `start` does not check a model against the list: the CLI stays the authority.
 
-**The answer lists what can be passed as `model`.**
-The machine file's rules apply as a launch applies them, so an alias is described by the model it runs, and a blocked model says what to use instead.
-A provider the machine file defines for opencode offers what the file declares, since a launch refuses anything else, and nothing while its key is not set.
-Efforts are listed where the CLI names them, and left out where it does not.
+**Every listed name is put to the checks `start` makes of a model.**
+The names are the machine file's aliases, the models it declares for the opencode providers it defines, and what the CLI listed.
+`RunStore::models` asks `pin_defaults` and `Delegate::admitted` about each, the steps a new consultation takes before it launches, so the list has no rule of its own for what can run.
+A name they admit is described by the model it runs, with the efforts the CLI or the machine file names for it.
+A name they refuse carries the refusal `start` would answer with: a blocked model, a model its opencode provider does not declare, or a provider whose key is not set or cannot be used.
+That holds for an alias as for the name it stands for, since both are resolved before either is judged.
 
 **A CLI that could not be asked is reported as that, never as one without models.**
 That covers a CLI that is missing, fails or does not answer, and an account that names its own endpoint for Claude or Codex, whose CLI would list the vendor's models instead of the endpoint's.
 opencode can exit successfully with an empty list before its providers have loaded, so an empty list of its own is reported the same way.
-Its list has two sources, so what could be had is listed with the reason the rest is missing.
+The catalog then holds only the names the machine file defines and says why it is `incomplete`, which is how a caller tells a partial list from a complete one.
 
 ## Consequences
 
 - A listed model can still be refused by its provider when a turn runs.
 - `opencode models` runs with `--standalone`, since it would otherwise start a service that every opencode on the machine shares.
 - An isolated Codex consultation runs over `codex exec`, while its list comes from the app-server, which cannot ignore the user's configuration.
-  The query names Codex's own provider, as such a consultation uses, so the two differ only for a user whose configuration names a catalog of its own (`model_catalog_json`).
+  The query names Codex's own provider, as such a consultation uses, so the two differ only for a user whose configuration names a catalog of its own, with `model_catalog_json` or `model_providers.openai.model_catalog_url`: the app-server honours either, and an isolated `codex exec` skips both.
+- A refusal is listed in the words `start` uses, so a blocked model's line ends in "No delegate was launched."

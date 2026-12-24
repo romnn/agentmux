@@ -304,9 +304,12 @@ it can run, and list the reasoning efforts each takes where the CLI says so. It 
 The CLI is asked as a consultation would launch it, on the account you name or the default one, so
 the list can differ from the one you get by running the CLI yourself: a pi or opencode delegate, for
 example, does not load your own configuration unless you ask for it. This machine's aliases come
-first, with what each one runs, and a blocked model says what to use instead. A list that cannot be
-had says why, which does not mean that there are no models. Why is in
-[ADR 0067](adr/0067-models-are-listed-by-asking-the-delegates-cli.md).
+first, with what each one runs, then the models the machine file declares for its opencode
+providers, then the CLI's own. Each name is put to the checks `start` makes, so one that `start`
+would refuse is listed as `refused` with the same answer: a blocked model, or a model of an opencode
+provider whose key is not set. When the CLI cannot be asked, the list holds only the names the
+machine file defines and says why it is `incomplete`, which does not mean that there are no other
+models. Why is in [ADR 0067](adr/0067-models-are-listed-by-asking-the-delegates-cli.md).
 
 ### Model rewrites
 

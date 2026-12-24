@@ -87,45 +87,6 @@ pub struct NamedProvider {
     pub provider: OpencodeProvider,
 }
 
-impl OpencodeProvider {
-    /// The key the provider `id` reads from the machine's environment, `host_env`, when it needs
-    /// one.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DelegateError::Environment`] when the variable is not set, or holds a key agentmux
-    /// could not keep out of its records.
-    pub(crate) fn key<'env>(
-        &self,
-        id: &str,
-        host_env: &'env BTreeMap<String, String>,
-    ) -> Result<Option<&'env str>, DelegateError> {
-        let Some(name) = &self.api_key_env else {
-            return Ok(None);
-        };
-        let key = host_env.get(name).ok_or_else(|| {
-            DelegateError::Environment(format!(
-                "the opencode provider `{id}` reads its key from ${name}, which is not set in \
-                 the environment agentmux was launched with."
-            ))
-        })?;
-        // The driver redacts the key by finding it in what opencode sends, which these
-        // characters, none of which a JSON serializer escapes, and this length make reliable.
-        let findable = key.len() >= 16
-            && key
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._~-".contains(&byte));
-        if !findable {
-            return Err(DelegateError::Environment(format!(
-                "the opencode provider `{id}` reads its key from ${name}, which holds no key \
-                 agentmux can keep out of its records: it needs at least 16 characters, each \
-                 a letter, a digit or one of `._~-`."
-            )));
-        }
-        Ok(Some(key))
-    }
-}
-
 impl OpencodeConfig {
     /// The provider `delegate`'s model selects, when it is an opencode delegate whose model names
     /// a configured provider.

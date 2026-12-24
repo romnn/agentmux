@@ -1,43 +1,26 @@
-//! The models an opencode consultation could run: the ones the machine file declares for the
+//! The models an opencode consultation could name: the ones the machine file declares for the
 //! providers it defines, and the ones opencode finds for itself.
 
-use crate::models::{Found, NativeModel, Query};
+use crate::config::OpencodeConfig;
+use crate::models::{NativeModel, Query};
 
-/// The models of both kinds.
-///
-/// Neither hides the other: a consultation runs on one provider, whatever becomes of the rest.
-pub(crate) fn find(query: Query<'_>) -> Found {
-    let providers = &query.config.opencode.providers;
-    let mut found = Found {
-        models: Vec::new(),
-        missing: Vec::new(),
-    };
-    for (id, provider) in providers {
-        if let Err(error) = provider.key(id, query.host_env) {
-            found.missing.push(error.to_string());
-            continue;
-        }
-        let declared = provider.models.iter().map(|(model, limits)| NativeModel {
-            id: format!("{id}/{model}"),
-            resolved: None,
-            name: None,
-            efforts: limits.efforts.iter().map(ToString::to_string).collect(),
-        });
-        found.models.extend(declared);
-    }
-    match list(query) {
-        // A launch refuses a model of a configured provider that the file does not declare.
-        Ok(own) => found.models.extend(own.into_iter().filter(|model| {
-            let provider = model.id.split_once('/').map(|(provider, _)| provider);
-            provider.is_none_or(|provider| !providers.contains_key(provider))
-        })),
-        Err(reason) => found.missing.push(reason),
-    }
-    found
+/// The models `config` declares, each under its provider's id, with the efforts it names.
+pub(crate) fn declared(config: &OpencodeConfig) -> impl Iterator<Item = NativeModel> {
+    config.providers.iter().flat_map(|(id, provider)| {
+        provider
+            .models
+            .iter()
+            .map(move |(model, limits)| NativeModel {
+                id: format!("{id}/{model}"),
+                resolved: None,
+                name: None,
+                efforts: limits.efforts.iter().map(ToString::to_string).collect(),
+            })
+    })
 }
 
 /// The models `opencode models` prints, in a home of its own as a consultation has.
-fn list(mut query: Query<'_>) -> Result<Vec<NativeModel>, String> {
+pub(crate) fn list(mut query: Query<'_>) -> Result<Vec<NativeModel>, String> {
     let home =
         tempfile::tempdir().map_err(|error| format!("cannot make a home for opencode: {error}"))?;
     let mut env = std::mem::take(&mut query.admitted.env);

@@ -201,13 +201,17 @@ impl<'a> Admission<'a> {
 
 /// What the machine's configuration decided about a requested delegate.
 ///
-/// A named shape rather than a pair: both halves name a model, and nothing about a positional
-/// pair would say which of the two ran.
+/// A named shape rather than a tuple: two of its fields name a model, and nothing about a position
+/// would say which of the two ran.
 pub(super) struct Pinned {
     /// The delegate as it will be launched and recorded.
-    delegate: Delegate,
+    pub(super) delegate: Delegate,
     /// The model the caller asked for, when that is not the one in `delegate`.
-    rewritten_from: Option<ModelId>,
+    pub(super) rewritten_from: Option<ModelId>,
+    /// The opencode provider the model in `delegate` selects.
+    pub(super) opencode_provider: Option<NamedProvider>,
+    /// The pricing the consultation runs on.
+    pub(super) billing: Billing,
 }
 
 impl RunStore {
@@ -323,9 +327,10 @@ impl RunStore {
         let Pinned {
             delegate,
             rewritten_from,
-        } = Self::pin_defaults(&request.delegate, &config, admission)?;
+            opencode_provider,
+            billing,
+        } = self.pin_defaults(&request.delegate, request.billing, &config, admission)?;
         self.refuse_writable_policy(&delegate, &cwd)?;
-        let opencode_provider = config.opencode.selected_by(&delegate)?;
         // Refused before anything is written: a key the request carries would be recorded.
         if let Some(NamedProvider { id, provider }) = &opencode_provider
             && let Some(name) = &provider.api_key_env
@@ -340,15 +345,6 @@ impl RunStore {
             ))
             .into());
         }
-        let billing = crate::delegate::resolve_identity(
-            delegate.vendor(),
-            &delegate.account,
-            &config,
-            &self.host_env,
-            request.billing,
-            opencode_provider.as_ref(),
-        )?
-        .billing;
         let (run_id, dir) = self.create_run_dir()?;
         let meta = Meta {
             env: request.env.clone(),
@@ -449,16 +445,26 @@ impl RunStore {
     /// The permissions are filled from the machine file's defaults and held to its limits, and
     /// what the limits let run is what is recorded.
     ///
+    /// The opencode provider is the one the model that runs selects, and the pricing is `billing`,
+    /// what the caller asked for, as that provider or the account allows it.
+    ///
     /// One that runs [as another did before](Admission::AsBefore) runs as that one's newest turn
     /// did, so neither an effort nor a permission it left to its CLI's own default is filled from
     /// the file's defaults now; only the model rules and the limits apply to it afresh.
     ///
+    /// [`RunStore::models`] asks the same of every name it lists, so a refusal belongs here or in
+    /// [`Delegate::admitted`], never in a check of the caller's own.
+    ///
     /// # Errors
     ///
     /// Returns [`RunError::ModelBlocked`] when the model that would run is blocked, and
-    /// [`RunError::Delegate`] when the isolation or a permission exceeds the limits.
+    /// [`RunError::Delegate`] when the isolation or a permission exceeds the limits, a configured
+    /// opencode provider does not declare the model, or the account or the provider refuses the
+    /// pricing.
     pub(super) fn pin_defaults(
+        &self,
         delegate: &Delegate,
+        billing: Option<Billing>,
         config: &crate::config::Config,
         admission: Admission<'_>,
     ) -> Result<Pinned, RunError> {
@@ -473,7 +479,7 @@ impl RunStore {
             };
         }
         let vendor = pinned.vendor();
-        // Only `start` calls this, so only a new consultation can meet a block.
+        // A follow-up keeps what was pinned here, so only a new consultation can meet a block.
         let ResolvedModel {
             launched,
             rewritten_from,
@@ -494,9 +500,21 @@ impl RunStore {
             pinned = pinned.with_default_permissions(config);
         }
         let delegate = pinned.held_to_limits(config)?;
+        let opencode_provider = config.opencode.selected_by(&delegate)?;
+        let billing = crate::delegate::resolve_identity(
+            vendor,
+            &delegate.account,
+            config,
+            &self.host_env,
+            billing,
+            opencode_provider.as_ref(),
+        )?
+        .billing;
         Ok(Pinned {
             delegate,
             rewritten_from,
+            opencode_provider,
+            billing,
         })
     }
 

@@ -825,9 +825,9 @@ impl AgentMux {
     #[tool(
         description = "List the models a delegate can run, with the reasoning efforts each takes \
                        where its CLI says so. Use it when you do not know a `model` identifier. \
-                       It spends no tokens. This machine's aliases come first, and a blocked \
-                       model says what to use instead. A list that is unavailable does not mean \
-                       that the delegate has no models."
+                       It spends no tokens. This machine's aliases come first, and a name \
+                       `start` would refuse says why. A list given without the CLI's own models \
+                       is partial, and does not mean that the delegate has no others."
     )]
     async fn models(
         &self,
