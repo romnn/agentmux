@@ -620,7 +620,9 @@ impl TurnDriver<'_> {
         let announced = self.translator.thread_began(&thread_id);
         self.record(&[announced]).map_err(SetupExit::Failed)?;
 
-        let start = protocol::turn_start_params(&thread_id, question, turn_policy);
+        let images = crate::attachment::kept(&self.plan.turn())
+            .map_err(|error| SetupExit::Failed(format!("cannot read the attachments: {error}")))?;
+        let start = protocol::turn_start_params(&thread_id, question, &images, turn_policy);
         let turn_start_response = match self.call::<methods::TurnStart>(&start) {
             Ok(response) => response,
             Err(SetupExit::TurnObserved) => return Ok(thread_id),

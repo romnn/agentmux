@@ -123,6 +123,7 @@ impl Machine {
                 permissions: Permissions::Claude(ClaudePermissions::default()),
             },
             question: question.to_owned(),
+            attachments: Vec::new(),
             cwd: self.path("project"),
             retention: Retention::Ttl,
             env: BTreeMap::new(),

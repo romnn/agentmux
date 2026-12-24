@@ -389,6 +389,7 @@ async fn consult_scripted(
             permissions: Permissions::Agy { sandbox },
         },
         question: question.to_owned(),
+        attachments: Vec::new(),
         cwd: checkout.to_path_buf(),
         retention: Retention::UntilReleased,
         env: BTreeMap::new(),
@@ -766,6 +767,16 @@ async fn an_agy_consultation_runs_through_the_commands() -> Result<()> {
             .await?;
     }
     Ok(())
+}
+
+/// agy is shown the images attached to a question over ACP; see [`lifecycle::attach_an_image`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs agy installed; CI's agy job runs it"]
+async fn an_agy_question_carries_its_images() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    let (agentmux, endpoint, checkout) = harness(root.path(), "acp", Gate::default())?;
+    lifecycle::attach_an_image(&agentmux, &endpoint, &checkout, &DELEGATE).await
 }
 
 /// An agy consultation, over ACP and headless alike, continues in a fresh one that reads its

@@ -174,6 +174,7 @@ fn start(question: &str) -> Result<TestRun> {
             },
         },
         question: question.to_owned(),
+        attachments: Vec::new(),
         cwd: project,
         retention: Retention::Ttl,
         env: BTreeMap::new(),

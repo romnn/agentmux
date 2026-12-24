@@ -63,6 +63,7 @@ fn request(delegate: Delegate) -> Result<StartRequest> {
     Ok(StartRequest {
         delegate,
         question: "Rework the YAML parser's alias-expansion limits.".to_owned(),
+        attachments: Vec::new(),
         cwd: PathBuf::from("/work/project"),
         retention: Retention::Ttl,
         env: BTreeMap::new(),

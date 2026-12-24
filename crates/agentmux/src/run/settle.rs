@@ -566,7 +566,7 @@ impl LockedRun<'_> {
             }
         };
         let streaming_reply = settle_streaming_reply(&mut turn, fold.unfinished);
-        turn.queued_follow_up = read_json(&dir.queued_follow_up())?;
+        note_question(&mut turn, dir)?;
 
         note_launch_record(
             &mut turn,
@@ -1019,6 +1019,18 @@ impl RunStore {
         )
         .map(Some)
     }
+}
+
+/// Note on `turn` what its directory `dir` keeps beside its question: the images it was asked
+/// with, and the queued follow-up it came from.
+fn note_question(turn: &mut Turn, dir: &TurnDir) -> Result<(), RunError> {
+    turn.queued_follow_up = read_json(&dir.queued_follow_up())?;
+    turn.attachments = crate::attachment::kept(dir)
+        .map_err(RunError::io("reading a turn's attachments"))?
+        .into_iter()
+        .map(|image| image.attachment)
+        .collect();
+    Ok(())
 }
 
 /// Note on `turn` what its launch record says before the child ran: whether it could save its

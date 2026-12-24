@@ -66,6 +66,7 @@ impl RunStore {
             let request = StartRequest {
                 delegate,
                 question: question.to_owned(),
+                attachments: Vec::new(),
                 cwd: meta.cwd.clone(),
                 retention: meta.retention,
                 env: meta.env.clone(),

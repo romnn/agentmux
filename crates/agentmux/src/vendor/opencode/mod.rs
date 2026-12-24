@@ -147,6 +147,7 @@ pub(crate) fn prepare(
         invocation,
         mode: LaunchMode::Driven,
         driver_plan: Some(DriverPlan::Opencode(Box::new(plan))),
+        text_only: Some("agentmux does not hand images to opencode"),
     })
 }
 

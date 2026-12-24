@@ -43,12 +43,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
+use serde_json::Value;
 
 use crate::delegate::Invocation;
 use crate::launch::{LaunchInput, LaunchSpec, Launched, ProcessLauncher};
 
 use super::auto_resume::Resumption;
-use super::claude_input::{self, ClaudeInput};
+use super::claude_input::{self, ClaudeInput, question_content};
 use super::error::RunError;
 use super::layout::TurnDir;
 use super::records::{
@@ -157,7 +158,7 @@ struct StreamInputSetup {
     claude_stdin: std::io::PipeReader,
     /// The write end, which this supervisor keeps.
     pipe: std::io::PipeWriter,
-    question: String,
+    question: Vec<Value>,
     /// The id the question is sent under: the turn's launch id.
     question_id: uuid::Uuid,
 }
@@ -168,6 +169,7 @@ fn stream_input_setup(plan: &SupervisorPlan, turn: &TurnDir) -> Result<StreamInp
     let question_id = uuid::Uuid::try_parse(&plan.launch_id)
         .map_err(|err| format!("its launch id is not a UUID: {err}"))?;
     let question = std::fs::read_to_string(turn.question())
+        .and_then(|question| question_content(&question, &crate::attachment::kept(turn)?))
         .map_err(|err| format!("its question could not be read: {err}"))?;
     let (claude_stdin, pipe) = std::io::pipe()
         .map_err(|err| format!("the pipe for its input could not be made: {err}"))?;
@@ -610,6 +612,7 @@ mod tests {
                 permissions: Permissions::Codex(CodexPermissions::default()),
             },
             question: "review this".to_owned(),
+            attachments: Vec::new(),
             cwd: PathBuf::from("/work/project"),
             retention: Retention::Ttl,
             env: BTreeMap::new(),
@@ -734,6 +737,7 @@ mod tests {
                     permissions: Permissions::Opencode,
                 },
                 question: "review this".to_owned(),
+                attachments: Vec::new(),
                 cwd: root.path().to_path_buf(),
                 retention: Retention::Ttl,
                 env: BTreeMap::new(),

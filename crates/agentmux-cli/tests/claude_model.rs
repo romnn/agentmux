@@ -388,6 +388,7 @@ async fn a_claude_turn_on_an_api_account_runs_its_command() -> Result<()> {
             }),
         },
         question: command.to_owned(),
+        attachments: Vec::new(),
         cwd: checkout.clone(),
         retention: Retention::UntilReleased,
         env: BTreeMap::new(),
@@ -476,6 +477,16 @@ async fn a_claude_consultation_runs_through_the_commands() -> Result<()> {
     let root = tempfile::tempdir().or_fail()?;
     let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
     lifecycle::run_through_the_commands(&agentmux, &endpoint, &checkout, &DELEGATE, MODE).await
+}
+
+/// Claude is shown the images attached to a question; see [`lifecycle::attach_an_image`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Claude Code installed; CI's claude job runs it"]
+async fn a_claude_question_carries_its_images() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
+    lifecycle::attach_an_image(&agentmux, &endpoint, &checkout, &DELEGATE).await
 }
 
 /// A Claude consultation continues in a fresh one that reads its transcript; see

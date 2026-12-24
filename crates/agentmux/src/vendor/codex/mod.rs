@@ -54,6 +54,7 @@ pub(crate) fn prepare(
         driver,
         codex_exec,
         codex_temp,
+        images,
         ..
     } = request;
     let endpoint = provider_args(invocation.env());
@@ -87,6 +88,7 @@ pub(crate) fn prepare(
             invocation,
             mode: LaunchMode::Driven,
             driver_plan: Some(DriverPlan::Codex(driver_plan)),
+            text_only: None,
         });
     }
 
@@ -104,10 +106,16 @@ pub(crate) fn prepare(
     // Before the trailing `-` that makes `codex exec` read the prompt from stdin.
     invocation.insert_args_before_last(temp_exclusion_args(codex_temp));
     invocation.insert_args_before_last(endpoint);
+    // One argument each: `--image` takes every value that follows it, the `-` included.
+    let images = images
+        .iter()
+        .map(|image| format!("--image={}", image.path.display()));
+    invocation.insert_args_before_last(images.collect());
     Ok(PreparedLaunch {
         invocation,
         mode: LaunchMode::DirectCli,
         driver_plan: None,
+        text_only: None,
     })
 }
 

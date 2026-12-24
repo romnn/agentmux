@@ -970,6 +970,19 @@ One thing reaches a Claude delegate even when isolated: `--setting-sources ""` d
 suppress `CLAUDE.md` discovery, so a project's own instruction file is part of the delegate's
 prompt. `agentmux` says so in the result rather than hiding it.
 
+### Asking about an image
+
+`agentmux start --delegate codex --attach shot.png "What is wrong with this page?"` asks the question
+with the image itself, and `ask` and `follow-up` take `--attach` too. Repeat it for more images: PNG
+or JPEG, up to 10 MiB together. The MCP tools take absolute paths as `attachments`. agentmux keeps a
+copy with the turn, so the file can change or go afterwards, and the delegate need not be allowed to
+read it. The transcript names each image under the question.
+
+A delegate that would not see the images is not asked at all. That is opencode, `agy` with
+`workspace_write`, and a pi model that takes no images. Steers and queued follow-ups are text only.
+Put a log or other text in the question, or name a file the delegate can read. Why is in
+[ADR 0068](adr/0068-a-question-carries-its-images-to-every-launch.md).
+
 ### Steering a running turn
 
 `steer` adds an instruction to the turn that is running now. The delegate reads it before its next

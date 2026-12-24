@@ -76,6 +76,7 @@
 pub mod accounting;
 pub mod appserver;
 mod atomic_file;
+pub mod attachment;
 pub mod config;
 pub mod delegate;
 pub mod driver;

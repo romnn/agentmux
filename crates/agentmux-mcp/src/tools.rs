@@ -3,6 +3,7 @@
 //! Changes when the tool API changes.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,7 +26,7 @@ use strum::VariantArray as _;
 
 use crate::params::{
     DelegateParams, ListParams, ModelsParams, PermissionParams, QuestionParams, QuotaParams,
-    invalid_delegate, label, run_id, working_dir,
+    attachments, invalid_delegate, label, run_id, working_dir,
 };
 use crate::render;
 
@@ -186,6 +187,13 @@ pub struct FollowUpParams {
     /// brief.
     pub question: String,
 
+    /// Images this question is asked with, as on `start`: absolute paths of PNG or JPEG files, up
+    /// to 10 MiB together.
+    /// The delegate still has those of the earlier turns.
+    #[serde(default)]
+    #[schemars(with = "Vec<String>")]
+    pub attachments: Option<Vec<PathBuf>>,
+
     /// Seconds to wait for the answer.
     /// Defaults to 45; capped at 540.
     #[serde(default)]
@@ -288,7 +296,9 @@ pub struct WaitParams {
 }
 
 /// Arguments for `steer`: which running consultation, and what to tell it.
+// An argument it does not have, such as `attachments`, is refused rather than dropped.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SteerParams {
     /// The consultation id, from `ask`, `start` or `list`.
     /// Its turn must still be running; a finished consultation takes `follow_up` instead.
@@ -319,7 +329,9 @@ pub struct SteerParams {
 }
 
 /// Queue a question for a separate consultation turn.
+// An argument it does not have, such as `attachments`, is refused rather than dropped.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct QueueFollowUpParams {
     /// The consultation that will receive the next turn.
     pub run_id: String,
@@ -621,7 +633,13 @@ impl AgentMux {
             .transcript_bytes;
         let status = self
             .store
-            .follow_up_with(&id, &params.question, overrides, label.as_ref())
+            .follow_up_with(
+                &id,
+                &params.question,
+                &attachments(params.attachments.as_deref())?,
+                overrides,
+                label.as_ref(),
+            )
             .map_err(|error| run_error(&error))?;
         self.store
             .wait_until_terminal(
@@ -955,6 +973,7 @@ impl AgentMux {
         let request = StartRequest {
             delegate: delegate.build()?,
             question: question.text()?,
+            attachments: question.attachments()?,
             cwd: question.working_dir(old.map(|meta| meta.cwd))?,
             retention: question.retention(),
             env: question.environment(),
@@ -1009,6 +1028,7 @@ fn run_error(error: &agentmux::run::RunError) -> ErrorData {
         | RunError::StillRunning { .. }
         | RunError::NoSuchTurn { .. }
         | RunError::Delegate(_)
+        | RunError::Attachment(_)
         // The caller is a delegate that inherited its account's MCP servers and found agentmux
         // among them; the remedy is to answer, not to retry.
         | RunError::Recursive
@@ -1885,6 +1905,7 @@ mod tests {
                 }),
             },
             question: "q".to_owned(),
+            attachments: Vec::new(),
             cwd: state_directory.path().to_path_buf(),
             retention: Retention::Ttl,
             env: BTreeMap::new(),
@@ -1973,5 +1994,37 @@ mod tests {
             some(eq(ErrorCode::INVALID_PARAMS))
         );
         Ok(())
+    }
+
+    /// A tool that takes no images refuses `attachments` rather than sending the text alone, and a
+    /// relative path is refused, since it would name a file of the server's.
+    #[gtest]
+    fn an_attachment_is_never_dropped() {
+        let call = serde_json::json!({
+            "run_id": "20260101T000000-00000000", "message": "m", "question": "q",
+            "attachments": ["/shot.png"],
+        });
+        let without = |field: &str| {
+            let mut call = call.clone();
+            call.as_object_mut().map(|call| call.remove(field));
+            call
+        };
+        expect_that!(
+            serde_json::from_value::<SteerParams>(without("question"))
+                .map_err(|error| error.to_string()),
+            err(contains_substring("unknown field `attachments`"))
+        );
+        expect_that!(
+            serde_json::from_value::<super::QueueFollowUpParams>(without("message"))
+                .map_err(|error| error.to_string()),
+            err(contains_substring("unknown field `attachments`"))
+        );
+
+        expect_that!(
+            super::attachments(Some(&["shot.png".into()])).map_err(|error| error.message),
+            err(contains_substring(
+                "takes absolute paths; you passed shot.png"
+            ))
+        );
     }
 }

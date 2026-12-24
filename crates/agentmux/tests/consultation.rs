@@ -77,6 +77,7 @@ fn request(delegate: Delegate, question: &str) -> StartRequest {
     StartRequest {
         delegate,
         question: question.to_owned(),
+        attachments: Vec::new(),
         cwd: PathBuf::from("/work/project"),
         retention: Retention::Ttl,
         env: BTreeMap::new(),
@@ -650,6 +651,7 @@ fn an_agy_follow_up_cannot_change_its_isolation() -> Result<()> {
         let refused = harness.store.follow_up_with(
             &run.run_id,
             "Again?",
+            &[],
             PermissionOptions {
                 isolation: Some(asked),
                 ..PermissionOptions::default()
@@ -919,6 +921,7 @@ async fn a_label_follows_the_consultation_until_a_follow_up_renames_it() -> Resu
     let renamed = harness.store.follow_up_with(
         &started.run_id,
         "review the rework",
+        &[],
         PermissionOptions::default(),
         Some(&label("RE-REVIEW after rework")?),
     )?;
@@ -2102,6 +2105,7 @@ fn an_inheriting_account_is_recorded_and_stays_recorded() -> Result<()> {
                 permissions: Permissions::Claude(ClaudePermissions::default()),
             },
             question: "q".to_owned(),
+            attachments: Vec::new(),
             cwd: home.path().to_path_buf(),
             retention: Retention::Ttl,
             env: BTreeMap::new(),
@@ -2180,6 +2184,7 @@ fn a_consultation_on_the_cli_login_stays_there_when_a_default_appears() -> Resul
                 permissions: Permissions::Claude(ClaudePermissions::default()),
             },
             question: "q".to_owned(),
+            attachments: Vec::new(),
             cwd: home.path().to_path_buf(),
             retention: Retention::Ttl,
             env: BTreeMap::new(),
@@ -2534,6 +2539,7 @@ fn a_checkout_selected_account_does_not_widen_request_env_through_the_store() ->
                 permissions: Permissions::Claude(ClaudePermissions::default()),
             },
             question: "q".to_owned(),
+            attachments: Vec::new(),
             cwd: repo.clone(),
             retention: Retention::Ttl,
             env: [("NODE_OPTIONS".to_owned(), "--require /tmp/x.js".to_owned())]
@@ -2712,6 +2718,7 @@ fn a_configured_rewrite_decides_which_model_runs_and_is_recorded() -> Result<()>
     let started = store.start(&StartRequest {
         delegate: asked,
         question: "q".to_owned(),
+        attachments: Vec::new(),
         cwd: home.path().to_path_buf(),
         retention: Retention::Ttl,
         env: BTreeMap::new(),
@@ -2796,6 +2803,7 @@ fn a_default_effort_fills_in_only_what_the_caller_left_out() -> Result<()> {
         store.start(&StartRequest {
             delegate,
             question: "q".to_owned(),
+            attachments: Vec::new(),
             cwd: home.path().to_path_buf(),
             retention: Retention::Ttl,
             env: BTreeMap::new(),
@@ -3204,6 +3212,7 @@ fn codex_request(model: &str, cwd: &Path) -> Result<StartRequest> {
             }),
         },
         question: "q".to_owned(),
+        attachments: Vec::new(),
         cwd: cwd.to_path_buf(),
         retention: Retention::Ttl,
         env: BTreeMap::new(),

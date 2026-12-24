@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 
+use crate::attachment::{self, Image, KeptImage};
 use crate::config::{NamedProvider, RefusedModel, ResolvedModel};
 use crate::delegate::{
     AccountChoice, Admitted, Billing, Delegate, DelegateError, DriverPlan, Invocation, Isolation,
@@ -69,6 +70,9 @@ pub struct StartRequest {
     ///
     /// The delegate is asked it with [`TURN_END_NOTICE`] appended, and the transcript shows both.
     pub question: String,
+    /// The images the question is asked with, in their order: PNG or JPEG files, which are read
+    /// before anything is started.
+    pub attachments: Vec<PathBuf>,
     /// The directory the delegate reads the project from.
     ///
     /// Made absolute before it is recorded, because the record outlives the process that made it
@@ -103,6 +107,8 @@ pub(super) struct NextTurn<'a> {
     pub(super) index: u32,
     /// The question, which becomes the child's stdin.
     pub(super) question: &'a str,
+    /// The images that go with the question.
+    pub(super) images: &'a [Image],
     /// The delegate's own session to continue, for a follow-up.
     pub(super) resume: Option<&'a SessionRef>,
     /// The label the caller gave the turn, when it gave one.
@@ -125,6 +131,13 @@ pub(super) enum Resolution<'a> {
 }
 
 impl Resolution<'_> {
+    fn attempt(self) -> Option<ResumeAttempt> {
+        match self {
+            Self::Configured(_) => None,
+            Self::Inherited(inherited) => Some(inherited.attempt),
+        }
+    }
+
     fn agy_launch(self) -> crate::config::AgyLaunch {
         match self {
             Self::Configured(config) => config.agy.defaults.launch.unwrap_or_default(),
@@ -345,6 +358,7 @@ impl RunStore {
             ))
             .into());
         }
+        let images = attachment::read(&request.attachments)?;
         let (run_id, dir) = self.create_run_dir()?;
         let meta = Meta {
             env: request.env.clone(),
@@ -378,6 +392,7 @@ impl RunStore {
                         delegate: &meta.delegate,
                         index: 0,
                         question: &question,
+                        images: &images,
                         resume: None,
                         label: request.label.as_ref(),
                     };
@@ -531,11 +546,12 @@ impl RunStore {
     /// announced a session id, or ended without the delegate saying anything, and when the
     /// vendor no longer holds its session.
     pub fn follow_up(&self, run_id: &RunId, question: &str) -> Result<RunStatus, RunError> {
-        self.follow_up_with(run_id, question, PermissionOptions::default(), None)
+        self.follow_up_with(run_id, question, &[], PermissionOptions::default(), None)
     }
 
-    /// Continue a consultation, with the isolation or permissions `overrides` names in place of
-    /// the ones its newest turn ran with, and `label` in place of its newest turn's label.
+    /// Continue a consultation with a question and the images at `attachments`, with the isolation
+    /// or permissions `overrides` names in place of the ones its newest turn ran with, and `label`
+    /// in place of its newest turn's label.
     ///
     /// What `overrides` leaves out keeps what the newest turn ran with, or what `start` recorded
     /// for a turn launched before agentmux kept that; the machine file's defaults are not
@@ -557,9 +573,11 @@ impl RunStore {
         &self,
         run_id: &RunId,
         question: &str,
+        attachments: &[PathBuf],
         overrides: PermissionOptions,
         label: Option<&RunLabel>,
     ) -> Result<RunStatus, RunError> {
+        let images = attachment::read(attachments)?;
         // Asked before the lock, which would otherwise leave a lock file for a run that is not
         // there.
         self.meta(run_id)?;
@@ -582,6 +600,7 @@ impl RunStore {
                 delegate: &delegate,
                 index,
                 question,
+                images: &images,
                 resume: Some(&session),
                 label,
             };
@@ -1154,11 +1173,12 @@ impl RunStore {
             delegate,
             index,
             question,
+            images,
             resume,
             label,
         } = *next;
         // Asked of the consultation's vendor, as its supervisor asks when it picks the file.
-        write_question(turn, index, meta.delegate.vendor(), question)?;
+        let images = write_question(turn, index, meta.delegate.vendor(), question, images)?;
 
         let read_dirs = self.read_dirs(meta);
         let plan = TurnPlan {
@@ -1169,10 +1189,6 @@ impl RunStore {
             billing: meta.billing,
             read_dirs: &read_dirs,
             cwd: &meta.cwd,
-        };
-        let auto_resume = match resolution {
-            Resolution::Configured(_) => None,
-            Resolution::Inherited(inherited) => Some(inherited.attempt),
         };
         let admitted = resolution.resolve(delegate, meta, &self.host_env)?;
         let agy_dir = self.check_agy_resume(meta, next, &admitted)?;
@@ -1222,6 +1238,7 @@ impl RunStore {
             invocation,
             mode: launch_mode,
             driver_plan,
+            ..
         } = admitted.prepare(
             invocation,
             &LaunchRequest {
@@ -1239,6 +1256,7 @@ impl RunStore {
                 opencode_provider: meta.opencode_provider.as_ref(),
                 opencode_config_dir: account_config_dir.as_deref(),
                 codex_temp,
+                images: &images,
             },
         )?;
         if let Some(driver_plan) = &driver_plan {
@@ -1261,7 +1279,7 @@ impl RunStore {
             cli_version,
             agentmux_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             delegate: Some(delegate.clone()),
-            auto_resume,
+            auto_resume: resolution.attempt(),
             label: label.cloned(),
         };
         self.start_child(turn, meta, index, &invocation, &record)
@@ -1406,13 +1424,14 @@ impl RunStore {
 }
 
 /// Write turn `index`'s question, and beside it the record a `vendor` CLI reads in its place when
-/// it reads one, which the transcript never shows.
+/// it reads one, which the transcript never shows, and the images that go with it.
 fn write_question(
     turn: &TurnDir,
     index: u32,
     vendor: Vendor,
     question: &str,
-) -> Result<(), RunError> {
+    images: &[Image],
+) -> Result<Vec<KeptImage>, RunError> {
     std::fs::write(turn.question(), question)
         .map_err(RunError::io(format!("writing turn {index} question")))?;
     if let Some(encode) = vendor.question_encoder() {
@@ -1420,7 +1439,8 @@ fn write_question(
             format!("writing turn {index} encoded question"),
         ))?;
     }
-    Ok(())
+    attachment::keep(turn, images)
+        .map_err(RunError::io(format!("keeping turn {index}'s attachments")))
 }
 
 /// Claim a turn index by creating its directory.

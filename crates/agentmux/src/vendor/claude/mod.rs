@@ -42,17 +42,23 @@ const CLAUDE_STREAM_INPUT_ARGS: [&str; 5] = [
 /// starts as itself rather than through a Windows `.cmd` shim, whose process a cancellation could
 /// not stop the CLI through; otherwise it reads its question once.
 pub(crate) fn prepare(mut invocation: Invocation, request: &LaunchRequest<'_>) -> PreparedLaunch {
-    let mode = if request.supervisor && crate::launch::starts_natively(&invocation) {
+    let (mode, text_only) = if request.supervisor && crate::launch::starts_natively(&invocation) {
         invocation.push_args(&CLAUDE_STREAM_INPUT_ARGS);
         invocation.set_env("CLAUDE_CODE_SDK_READS_SESSION_STATE", "1");
-        LaunchMode::ClaudeStreamInput
+        (LaunchMode::ClaudeStreamInput, None)
     } else {
-        LaunchMode::DirectCli
+        (
+            LaunchMode::DirectCli,
+            Some(
+                "a Claude that agentmux does not supervise, or that a `.cmd` shim starts, reads text alone",
+            ),
+        )
     };
     PreparedLaunch {
         invocation,
         mode,
         driver_plan: None,
+        text_only,
     }
 }
 

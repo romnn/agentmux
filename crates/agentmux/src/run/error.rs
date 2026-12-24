@@ -21,6 +21,9 @@ pub enum RunError {
     /// A delegate argument was rejected.
     #[error(transparent)]
     Delegate(#[from] DelegateError),
+    /// A file could not be attached to the question.
+    #[error(transparent)]
+    Attachment(#[from] crate::attachment::AttachmentError),
     /// The machine's account configuration could not be loaded.
     #[error(transparent)]
     Config(#[from] crate::config::ConfigError),

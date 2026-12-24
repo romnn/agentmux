@@ -113,6 +113,7 @@ dependencies = [
  "agentmux",
  "agentmux-chat",
  "agentmux-mcp",
+ "base64",
  "chrono",
  "clap",
  "codex-app-server-mock",

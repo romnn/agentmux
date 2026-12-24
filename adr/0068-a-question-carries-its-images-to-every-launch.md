@@ -1,0 +1,42 @@
+# 68. A question carries its images to every way a delegate is launched, or is refused
+
+**Status:** accepted · **Date:** 2026-12-24
+
+## Context
+
+A question was a string from the caller to the delegate's CLI, so a caller could not ask about a screenshot.
+Claude Code, Codex, agy over ACP, pi and opencode all take images beside a prompt, each in its own form, and a delegate can be launched in eight ways, not all of which carry more than text.
+An image lost on the way is worse than one refused: the delegate answers anyway, and nothing in the answer says that it saw none.
+
+## Decision
+
+**The store reads the images, and keeps copies with the question.**
+`start`, `ask` and `follow_up` name PNG or JPEG files (`attachments`, `--attach`).
+They are read before anything is started, up to 10 MiB together, and typed by their content.
+The copies and a record of them sit in the turn's directory beside `question.md` (`crates/agentmux/src/attachment.rs`), and whatever launches or drives the delegate reads them there.
+The caller's files can change or go once the call returns, and a delegate need not be allowed to read them.
+
+**Every launch says whether it carries them.**
+`PreparedLaunch::text_only` gives the reason a launch cannot, and `Delegate::prepare` refuses the turn with it before anything runs.
+A new way to launch a delegate does not compile until it answers.
+Those that refuse today are a Claude without a supervisor, agy without ACP, which every `workspace_write` turn is, and opencode.
+
+**pi is asked whether the model takes images.**
+pi puts a placeholder in an image's place for a model that takes none, and the model answers without having seen it, so the driver refuses the turn instead.
+For the other CLIs the vendor's own refusal stands.
+
+**Text is not attached.**
+A caller can put it in the question, and a delegate can read a file.
+
+**Steers and queued follow-ups stay text.**
+Their MCP tools refuse an argument they do not have, so one sent there is not dropped.
+
+## Consequences
+
+- The transcript names each image under its question, with its type and size, from the first time the turn is shown.
+- An image is part of the same message as the question, so a session that kept one kept the other.
+  A follow-up and an automatic resume need nothing of their own, which the scripted-model tests check for Claude, Codex, agy and pi.
+- agy records an attached image by its path through the profile it runs on, so that profile now has one path for all turns of a consultation.
+- A CLI that echoes its input writes the images into the turn's capture.
+- opencode's prompt endpoint takes files too.
+  It is left out until a test shows that its model gets the image, and what it does for a model that takes none.

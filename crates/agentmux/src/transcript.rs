@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::attachment::Attachment;
 use crate::left_running::LeftRunning;
 
 /// What the vendor reported about the account's usage window as a turn ran.
@@ -574,6 +575,9 @@ pub struct Turn {
     pub index: u32,
     /// The question as asked.
     pub question: String,
+    /// The images the question was asked with, in their order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
     /// Everything the delegate said, in order, including hook injections.
     pub messages: Vec<Message>,
     /// Whether the delegate called a tool in this turn.
@@ -783,6 +787,7 @@ impl Turn {
         Self {
             index,
             question: question.into(),
+            attachments: Vec::new(),
             messages: Vec::new(),
             used_tools: false,
             delegate_questions: Vec::new(),
@@ -1049,6 +1054,11 @@ pub fn describe_unsaved_session_store(store: &Path) -> String {
 ///
 /// Only what was fixed at the launch may go here: this is rendered under the first fold of the
 /// turn, and anything added later would move every byte below it.
+/// The name of an attached file as a line of the transcript shows it, whatever characters it has.
+fn attached_name(name: &str) -> String {
+    name.escape_debug().to_string()
+}
+
 fn render_question(turn: &Turn) -> String {
     let mut out = indoc::formatdoc!(
         "
@@ -1060,6 +1070,22 @@ fn render_question(turn: &Turn) -> String {
         turn.index.saturating_add(1),
         turn.question.trim_end()
     );
+    for Attachment {
+        name,
+        media_type,
+        bytes,
+    } in &turn.attachments
+    {
+        let _ = indoc::writedoc!(
+            out,
+            "
+
+            > **Attached:** {} ({}, {bytes} bytes)
+        ",
+            attached_name(name),
+            media_type.media_type()
+        );
+    }
     if let Some(label) = &turn.label {
         let _ = indoc::writedoc!(
             out,

@@ -4,6 +4,8 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use googletest::prelude::*;
 use serde_json::Value;
 
@@ -379,6 +381,41 @@ pub async fn continue_fresh(
         some(eq(id.as_str()))
     )
     .with_failure_message(|| format!("status: {new}"))
+}
+
+/// A PNG, as the vendors' requests carry one.
+const IMAGE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mP4z8CAFTEMLQkAKP8/wc53yE8AAAAASUVORK5CYII=";
+
+/// Ask with an image from outside the checkout, with `delegate` as the delegate arguments: the
+/// model gets the image itself although the file is gone once `start` returns, the transcript
+/// names it, and a follow-up without one still shows the model the first turn's, which is what a
+/// turn that resumes the session relies on.
+pub async fn attach_an_image(
+    agentmux: &Agentmux,
+    endpoint: &Endpoint<Heard>,
+    checkout: &Path,
+    delegate: &[&str],
+) -> Result<()> {
+    let image = checkout.with_file_name("shot.png");
+    std::fs::write(&image, STANDARD.decode(IMAGE).or_fail()?).or_fail()?;
+    let attach = ["--attach", image.to_str().or_fail()?, FIRST];
+    let id = agentmux
+        .start(checkout, &[delegate, &attach].concat())
+        .await?;
+    std::fs::remove_file(&image).or_fail()?;
+    settled(agentmux, checkout, &id, 1, FIRST_ANSWER).await?;
+    let shown = endpoint.requests_with(IMAGE);
+    verify_that!(shown, gt(0))?;
+    let transcript =
+        std::fs::read_to_string(agentmux.run_dir(&id).join("transcript.md")).or_fail()?;
+    verify_that!(
+        transcript,
+        contains_substring("> **Attached:** shot.png (image/png, 74 bytes)")
+    )?;
+
+    agentmux.json(checkout, &["follow-up", &id, SECOND]).await?;
+    settled(agentmux, checkout, &id, 2, SECOND_ANSWER).await?;
+    verify_that!(endpoint.requests_with(IMAGE), gt(shown))
 }
 
 /// What a question queued and then withdrawn asks, which the model is never to see.

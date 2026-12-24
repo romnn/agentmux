@@ -59,6 +59,7 @@ async fn consult_in(
         .start(&StartRequest {
             delegate,
             question: question.to_owned(),
+            attachments: Vec::new(),
             cwd: cwd.to_path_buf(),
             retention: Retention::UntilReleased,
             env: BTreeMap::new(),

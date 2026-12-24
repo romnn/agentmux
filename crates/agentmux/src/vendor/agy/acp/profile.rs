@@ -6,13 +6,28 @@ use crate::delegate::SandboxMode;
 
 use super::Plan;
 
+/// Where the consultation's directory holds the [`Profile`].
+const PROFILE_DIR: &str = "agy-profile";
+
+/// The profile agy runs a turn on, removed when the turn ends.
+///
+/// Its path is the same for every turn of a consultation, because agy records what it keeps in
+/// `brain`, an attached image included, by its path through here, and reads it back from there in
+/// the turns after.
 pub(super) struct Profile(tempfile::TempDir);
 
 impl Profile {
     pub(super) fn open(plan: &Plan) -> io::Result<Self> {
+        let path = plan.run_dir.join(PROFILE_DIR);
+        // A driver that was killed leaves its own, which holds only links and copies.
+        match std::fs::remove_dir_all(&path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
         let directory = tempfile::Builder::new()
-            .prefix("acp-")
-            .tempdir_in(&plan.turn_dir)?;
+            .prefix(PROFILE_DIR)
+            .rand_bytes(0)
+            .tempdir_in(&plan.run_dir)?;
         let config = directory.path().join("antigravity-cli");
         std::fs::create_dir(&config)?;
         std::fs::create_dir(directory.path().join("tmp"))?;

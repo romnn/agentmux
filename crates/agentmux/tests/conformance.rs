@@ -126,6 +126,7 @@ fn request(vendor: Vendor) -> Result<StartRequest> {
     Ok(StartRequest {
         delegate,
         question: "Review the auth module.".to_owned(),
+        attachments: Vec::new(),
         cwd: PathBuf::from("/work/project"),
         retention: Retention::Ttl,
         env: BTreeMap::new(),

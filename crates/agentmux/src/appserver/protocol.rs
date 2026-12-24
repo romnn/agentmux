@@ -9,6 +9,7 @@ use codex_app_server_protocol::envelope::{EncodeError, Message, RequestId};
 use codex_app_server_protocol::methods::{self, AnyServerRequest};
 use codex_app_server_protocol::{Method as _, ServerRequest, TypedResponse, types as wire};
 
+use crate::attachment::KeptImage;
 use crate::delegate::SandboxMode;
 use crate::delegate::SessionRef;
 
@@ -194,16 +195,23 @@ fn text_input(text: &str) -> Vec<wire::UserInput> {
     }))]
 }
 
-/// `turn/start`'s parameters, with the sandbox policy [`turn_sandbox_policy`] decides.
+/// `turn/start`'s parameters, which ask `question` with `images`, with the sandbox policy [`turn_sandbox_policy`] decides.
 pub(super) fn turn_start_params(
     thread_id: &ThreadId,
     question: &str,
+    images: &[KeptImage],
     sandbox_policy: Option<wire::SandboxPolicy>,
 ) -> wire::TurnStartParams {
+    let images = images.iter().map(|image| {
+        wire::UserInput::LocalImage(Box::new(wire::LocalImageUserInput {
+            detail: None,
+            path: image.path.to_string_lossy().into_owned(),
+        }))
+    });
     // Everything else is the thread's, which `thread/start` or `thread/resume` already set.
     wire::TurnStartParams {
         thread_id: thread_id.as_str().to_owned(),
-        input: text_input(question),
+        input: images.chain(text_input(question)).collect(),
         approval_policy: None,
         approvals_reviewer: None,
         client_user_message_id: None,

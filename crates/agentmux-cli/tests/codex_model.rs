@@ -357,6 +357,7 @@ async fn a_codex_turn_on_an_api_account_runs_its_command() -> Result<()> {
                 }),
             },
             question: command.to_owned(),
+            attachments: Vec::new(),
             cwd: checkout.clone(),
             retention: Retention::UntilReleased,
             env: BTreeMap::new(),
@@ -468,6 +469,22 @@ async fn a_codex_consultation_runs_through_the_commands() -> Result<()> {
             mode,
         )
         .await?;
+    }
+    Ok(())
+}
+
+/// Codex, over the app-server and with `codex exec` alike, is shown the images attached to a
+/// question; see [`lifecycle::attach_an_image`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Codex installed; CI's codex job runs it"]
+async fn a_codex_question_carries_its_images() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    for (settings, mode, _) in LAUNCHES {
+        // Names the launch a failure below belongs to.
+        eprintln!("launch {mode}");
+        let (agentmux, endpoint, checkout) = harness(&root.path().join(mode), Gate::default())?;
+        lifecycle::attach_an_image(&agentmux, &endpoint, &checkout, &delegate(settings)).await?;
     }
     Ok(())
 }

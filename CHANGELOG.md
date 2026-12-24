@@ -12,6 +12,12 @@
 - **`sandbox` says that agy's sandbox can block the network,** and what to ask for when a
   delegate's commands need it, in the MCP parameter and in `--sandbox`'s help.
 
+- **A question can be asked with images,** PNG or JPEG: `--attach` on `start`, `ask` and `follow-up`,
+  and `attachments` on their MCP tools, for `claude`, `codex`, `agy` and `pi` delegates.
+
+- **agy still finds the files it kept in earlier turns of a consultation,** such as its artifacts,
+  where it recorded them under a path that was gone by the next turn.
+
 - **A Codex steer is reported accepted once it has joined the conversation,** not when codex queues
   it, so one the turn ended without is unconfirmed, and two identical steers are told apart.
 
