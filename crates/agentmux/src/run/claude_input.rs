@@ -161,9 +161,7 @@ impl ClaudeInput {
             return;
         }
         if self.lifetime.saw_result() {
-            if !self.questions.is_empty()
-                && let Some(claim) = self.mailbox.claim_answer()
-            {
+            if let Some(claim) = self.mailbox.claim_answer() {
                 self.answer_question(claim);
             }
             return;
@@ -575,6 +573,35 @@ mod tests {
         asking.written.send(Ok(())).or_fail()?;
         assert_that!(asking.step()?, none());
         assert_that!(asking.input.mailbox.is_sent(&late), eq(false));
+        assert_that!(
+            asking.input.mailbox.reply(&late).or_fail()?,
+            some(matches_pattern!(SteerReply::Rejected {
+                reason: contains_substring("no longer waiting"),
+            }))
+        );
+        Ok(())
+    }
+
+    /// Claude can ask from background work after its first result.
+    /// An answer to a question that no longer waits is refused then too, rather than left unread
+    /// until its caller gives up.
+    #[gtest]
+    fn a_late_answer_is_refused_after_the_first_result() -> Result<()> {
+        let mut asking = Asking::new()?;
+        for line in [
+            r#"{"type":"system","subtype":"session_state_changed","state":"running"}"#,
+            r#"{"type":"result","subtype":"success"}"#,
+        ] {
+            asking
+                .input
+                .handle_capture(&serde_json::from_str(line).or_fail()?);
+        }
+        asking.input.questions.clear();
+        let late = asking.answer(Some("Left"))?;
+
+        // Claude is still at work, so its input stays open.
+        assert_that!(asking.step()?, none());
+        assert_that!(asking.input.lifetime.closed(), eq(false));
         assert_that!(
             asking.input.mailbox.reply(&late).or_fail()?,
             some(matches_pattern!(SteerReply::Rejected {
