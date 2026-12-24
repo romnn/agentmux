@@ -42,6 +42,8 @@ pub(crate) struct Plan {
     sandbox: SandboxMode,
     model: ModelId,
     effort: Option<Effort>,
+    /// Written as `resume` for the reason [`crate::appserver::DriverPlan::from_session`] is.
+    #[serde(rename = "resume")]
     from_session: Option<FromSession>,
     billing: Billing,
 }

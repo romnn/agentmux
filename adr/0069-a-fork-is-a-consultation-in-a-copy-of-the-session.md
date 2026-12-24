@@ -69,7 +69,7 @@ Five other shapes were dropped:
 - Both consultations work in the same directory.
 - A turn asked of a consultation while a fork reads its session shows as running, and its delegate starts that much later.
   Its supervisor's log names the fork it waits for.
-- A fork whose CLI never announces a session holds that turn up until the CLI has gone, so cancelling the fork lets it start.
+- A fork whose CLI never announces a session holds that turn up until the CLI has gone.
 - A consultation that was asked something runs, and is not forked until that turn has settled, even while the turn still waits for an earlier fork.
 - A fork whose supervisor died between starting its CLI and recording it can never settle ([0025](0025-eager-settlement-and-terminal-waiting.md)), and nothing can go on with it.
   It is not waited for, although its CLI may still be reading.

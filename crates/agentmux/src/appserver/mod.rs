@@ -184,7 +184,10 @@ pub struct DriverPlan {
     /// The directory the delegate reads the project from.
     pub cwd: PathBuf,
     /// The thread to take up, for a follow-up or a fork.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ///
+    /// Written as `resume`, which held a bare id before a thread could be forked, so a driver of
+    /// another version fails on it rather than overlooks it and begins a new thread.
+    #[serde(rename = "resume", default, skip_serializing_if = "Option::is_none")]
     pub from_session: Option<FromSession>,
     /// The pricing the turn may run on.
     ///
