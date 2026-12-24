@@ -92,10 +92,8 @@ pub(crate) fn read_spend(usage: &Usage, cli_version: Option<&str>) -> ReadSpend 
 /// Credential variables the Claude CLI reads.
 ///
 /// Withheld when an account is named, so the account authenticates as itself rather than as
-/// whatever key is exported.
-/// With no account named they are not forwarded either, because every one of them is a
-/// [billing name](crate::delegate::is_billing_env_name) and a delegate without an account runs on
-/// its subscription.
+/// whatever key or token is exported: Claude prefers each of them to the login in its
+/// configuration directory.
 ///
 /// `CLAUDE_CONFIG_DIR` is deliberately not among them, although it is where a login lives.
 /// The process that launches agentmux is usually a Claude Code session, and that variable is how
@@ -109,6 +107,7 @@ pub(crate) const CREDENTIAL_KEYS: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_OAUTH_TOKEN",
 ];
 
 /// The variables a Claude account's fields map onto.

@@ -89,6 +89,10 @@
 - **A Claude consultation that continues another may edit its working directory,** where it was
   refused in every mode but `plan`.
 
+- **Breaking: a named Claude account no longer runs on a `CLAUDE_CODE_OAUTH_TOKEN` from `[launch]`,**
+  which Claude prefers to the account's own login: an account that is to run on a token sets it in
+  its own `env`.
+
 - **Breaking: a caller may preapprove only the Claude calls the machine file allows,** in follow-ups
   of older consultations too: to keep using `--allowed-tools`, list the calls in
   `[claude.limits].allowed_tools`, those that `[claude.defaults].allowed_tools` names included.

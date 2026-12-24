@@ -931,6 +931,53 @@ fn an_account_withholds_a_credential_the_machine_layer_forwarded() -> Result<()>
     Ok(())
 }
 
+/// A subscription token the machine layer hands out is for a delegate that names no account: a
+/// named one runs on its own login, which Claude would pass over for the token, or on the token
+/// the account itself sets.
+#[gtest]
+fn a_named_claude_account_does_not_get_the_machine_layers_subscription_token() -> Result<()> {
+    const TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+    let dir = tempfile::tempdir().or_fail()?;
+    let mut config = config_with_personal(dir.path())?;
+    let personal = AccountAlias::parse("personal").or_fail()?;
+    let token_of = |account: AccountChoice, config: &Config| -> Result<Option<String>> {
+        let invocation = build_with(
+            &Delegate {
+                model: model("claude-opus-5")?,
+                effort: Some(effort("xhigh")?),
+                account,
+                isolation: None,
+                permissions: Permissions::Claude(ClaudePermissions::default()),
+            },
+            None,
+            config,
+        )?;
+        Ok(invocation.env().get(TOKEN).cloned())
+    };
+
+    config
+        .launch
+        .env
+        .insert(TOKEN.to_owned(), Secret::new("of-the-default-login"));
+    assert_that!(
+        token_of(AccountChoice::Default, &config)?,
+        some(eq("of-the-default-login"))
+    );
+    let named = AccountChoice::Named(personal.clone());
+    assert_that!(token_of(named.clone(), &config)?, none());
+
+    config
+        .accounts
+        .get_mut(&Vendor::Claude)
+        .and_then(|accounts| accounts.get_mut(&personal))
+        .or_fail()?
+        .launch
+        .env
+        .insert(TOKEN.to_owned(), Secret::new("of-the-account"));
+    assert_that!(token_of(named, &config)?, some(eq("of-the-account")));
+    Ok(())
+}
+
 /// The three environment layers apply in order, each overriding the one before.
 ///
 /// Stated as one test because the ordering is the contract: a machine-wide setting is a default, an
