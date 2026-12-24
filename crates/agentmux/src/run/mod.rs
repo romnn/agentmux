@@ -6,13 +6,16 @@
 //!
 //! ```text
 //! runs/<run_id>.lock           held while the run is folded, its render published and its turns
-//!                              settled, a turn is claimed or its delegate started, a steer is
-//!                              submitted, the follow-up queue changes, a cancellation is marked
-//!                              or recorded, or the run is removed
+//!                              settled, a turn is claimed or its delegate started, a fork of it
+//!                              is launched, a steer is submitted, the follow-up queue changes, a
+//!                              cancellation is marked or recorded, or the run is removed
 //! runs/<run_id>/
 //!   meta.json                  delegate, cwd, retention, created_at, and the consultation this
 //!                              one continues
 //!   continued-by.json          the consultation that continued this one in a fresh session
+//!   forked-from.md             the transcript of the consultation this one forked, as it was then
+//!   forking/<run_id>           present from a fork's launch until its CLI is seen to have read
+//!                              this consultation's session
 //!   transcript.md              the rendered transcript, a cache of the fold below
 //!   follow-ups.json            pending questions, their dispatch claim, and the worker identity
 //!   follow-up-worker.json      what the queue worker runs, with no environment in it
@@ -59,6 +62,8 @@
 //! `agentmux supervise`, which starts the delegate itself and settles the turn the moment the
 //! delegate has gone; one opened without launches the delegate directly, and its turns settle
 //! when they are next read.
+//! Only a supervisor holds a turn's delegate back while a fork reads the consultation's session
+//! ([`RunStore::fork`]).
 //!
 //! A supervised turn that fails because the model was overloaded, or because the usage window ran
 //! out and the vendor said when it reopens, is resumed by its own supervisor, which waits and then

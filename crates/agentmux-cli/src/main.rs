@@ -70,16 +70,14 @@ async fn follow_up(store: &RunStore, args: &FollowUpArgs, json: bool) -> Result<
     exit_as(report::WaitStatus::of_turn(waited))
 }
 
-async fn fork(store: &RunStore, args: &NextQuestionArgs, json: bool) -> Result<()> {
-    let status = store
-        .fork(
-            args.run_id.id(),
-            &args.text()?,
-            &args.attach,
-            args.permissions.options()?,
-            args.label.as_ref(),
-        )
-        .await?;
+fn fork(store: &RunStore, args: &NextQuestionArgs, json: bool) -> Result<()> {
+    let status = store.fork(
+        args.run_id.id(),
+        &args.text()?,
+        &args.attach,
+        args.permissions.options()?,
+        args.label.as_ref(),
+    )?;
     report::status(&status, json)
 }
 
@@ -221,7 +219,7 @@ async fn run_command(cli: Cli, store: RunStore) -> Result<()> {
             report::transcript(&status, &page, cli.json)
         }
         Command::FollowUp(args) => follow_up(&store, &args, cli.json).await,
-        Command::Fork(args) => fork(&store, &args, cli.json).await,
+        Command::Fork(args) => fork(&store, &args, cli.json),
         Command::ContinueFresh(args) => continue_fresh(&store, &args, cli.json),
         Command::QueueFollowUp(args) => {
             let entry = store.queue_follow_up(args.run_id.id(), &args.text()?)?;

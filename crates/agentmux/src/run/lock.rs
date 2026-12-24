@@ -5,7 +5,8 @@
 //! by a write, which another process could act between.
 //! So each one runs while a [`LockedRun`] is held, and only [`RunStore::lock`] makes one.
 //! Folding a turn (which may settle it), recovering a late reply, publishing the render,
-//! committing a turn's settlement and claiming a turn are methods of [`LockedRun`].
+//! committing a turn's settlement, claiming a turn, and noting a fork or asking which forks have
+//! yet to read the session are methods of [`LockedRun`].
 //! Marking and recording a cancellation, finalizing a turn, a supervisor's admission and the
 //! start of its delegate, removing the run, the retention sweep and submitting a steer are
 //! methods of [`RunStore`] that hold one across their check and write.

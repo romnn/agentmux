@@ -67,15 +67,10 @@ impl Machine {
     }
 
     /// Fork `source`, changing nothing: the fork, or the refusal.
-    async fn fork(
-        &self,
-        source: &RunStatus,
-        question: &str,
-    ) -> std::result::Result<RunStatus, String> {
+    fn fork(&self, source: &RunStatus, question: &str) -> std::result::Result<RunStatus, String> {
         let same = PermissionOptions::default();
         self.store
             .fork(&source.run_id, question, &[], same, None)
-            .await
             .map_err(|refusal| refusal.to_string())
     }
 }
@@ -83,8 +78,7 @@ impl Machine {
 /// A fork is a consultation of its own in a fork of the native session: it holds its own turn and
 /// what that spent, names what it forked, keeps that one's transcript, and can be forked too.
 #[gtest]
-#[tokio::test]
-async fn a_fork_is_a_consultation_of_its_own() -> Result<()> {
+fn a_fork_is_a_consultation_of_its_own() -> Result<()> {
     let machine = Machine::new([
         answer(SOURCE, 0.5),
         answer(FORK, 0.75),
@@ -93,10 +87,7 @@ async fn a_fork_is_a_consultation_of_its_own() -> Result<()> {
     let source = machine.start(Vendor::Claude, PermissionOptions::default())?;
     let transcript = std::fs::read_to_string(&source.transcript_path).or_fail()?;
 
-    let fork = machine
-        .fork(&source, "And without the cache?")
-        .await
-        .or_fail()?;
+    let fork = machine.fork(&source, "And without the cache?").or_fail()?;
     assert_that!(fork.run_id, not(eq(&source.run_id)));
     assert_that!(fork.turns, eq(1));
     assert_that!(fork.cost_usd, some(approx_eq(0.25)));
@@ -129,7 +120,7 @@ async fn a_fork_is_a_consultation_of_its_own() -> Result<()> {
         eq(&transcript)
     );
 
-    let again = machine.fork(&fork, "And with both?").await.or_fail()?;
+    let again = machine.fork(&fork, "And with both?").or_fail()?;
     assert_that!(again.cost_usd, some(approx_eq(0.25)));
     let launches = machine.launcher.launches();
     assert_that!(
@@ -141,15 +132,14 @@ async fn a_fork_is_a_consultation_of_its_own() -> Result<()> {
 
 /// A consultation that cannot be forked is refused, and nothing is left behind.
 #[gtest]
-#[tokio::test]
-async fn a_fork_that_cannot_be_made_is_refused() -> Result<()> {
+fn a_fork_that_cannot_be_made_is_refused() -> Result<()> {
     // Its delegate is still at work
     let machine = Machine::new([Script::running(indoc::formatdoc! {r#"
         {{"type":"system","subtype":"init","session_id":"{SOURCE}"}}
     "#})])?;
     let running = machine.start(Vendor::Claude, PermissionOptions::default())?;
     assert_that!(
-        machine.fork(&running, "And now?").await,
+        machine.fork(&running, "And now?"),
         err(contains_substring("still running"))
     );
 
@@ -162,7 +152,7 @@ async fn a_fork_that_cannot_be_made_is_refused() -> Result<()> {
     };
     let headless = machine.start(Vendor::Agy, writer)?;
     assert_that!(
-        machine.fork(&headless, "And now?").await,
+        machine.fork(&headless, "And now?"),
         err(contains_substring("agy cannot fork a session"))
     );
     assert_that!(

@@ -711,11 +711,13 @@ impl AgentMux {
                        different things, or try a question you may want to take back. Everything \
                        else is as for `follow_up`: the delegate, account, permissions and working \
                        directory carry over, so two delegates that may write share one working \
-                       tree. Returns the new consultation's id once it has its session, usually \
-                       within seconds; collect it with `wait`. An `agy` delegate that may write \
-                       runs without ACP and cannot fork."
+                       tree. Returns the new consultation's id at once; collect it with `wait`. \
+                       Whatever you ask the old consultation next is no part of the fork: that \
+                       turn's delegate starts once the fork has read the session, usually within \
+                       seconds. An `agy` delegate that may write runs without ACP and cannot \
+                       fork."
     )]
-    async fn fork(
+    fn fork(
         &self,
         Parameters(params): Parameters<ForkParams>,
     ) -> Result<CallToolResult, ErrorData> {
@@ -734,7 +736,6 @@ impl AgentMux {
                 params.permissions.options()?,
                 label(params.label.as_deref())?.as_ref(),
             )
-            .await
             .map_err(|error| run_error(&error))?;
         Ok(text(render::status(&status)))
     }

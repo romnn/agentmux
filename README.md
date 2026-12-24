@@ -533,6 +533,10 @@ question, and counts only what it spends itself. The transcript of what it forke
 as `forked-from.md`, and its `status` names the consultation and the turn as `forked_from`. Two
 delegates that may write share one working tree, so give the second something to read.
 
+`fork` returns at once, like `start`. Whatever you ask the old consultation next is no part of the
+fork, however soon you ask it: that turn's delegate starts once the fork has read the session, which
+usually takes seconds.
+
 `agy` with `workspace_write` cannot be forked, since only agy's ACP can. Hand such a consultation
 over with `start --continues` instead. Why it works this way is in
 [ADR 0069](adr/0069-a-fork-is-a-consultation-in-a-copy-of-the-session.md).

@@ -384,8 +384,9 @@ pub async fn continue_fresh(
 }
 
 /// Fork a finished consultation, with `delegate` as its delegate arguments, on a launch that runs
-/// as `mode`: the fork's model is shown the first answer, its spend is its own alone, and a
-/// follow-up of each consultation shows the model nothing the other was asked since.
+/// as `mode`, and ask the consultation something else at once: the fork's model is shown the first
+/// answer, its spend is its own alone, and a follow-up of each consultation shows the model
+/// nothing the other was asked since.
 pub async fn fork(
     agentmux: &Agentmux,
     endpoint: &Endpoint<Heard>,
@@ -406,6 +407,13 @@ pub async fn fork(
         .or_fail()?
         .to_owned();
     verify_that!(fork, not(eq(&id)))?;
+    // Asked while the fork's CLI may still be reading the session this turn goes on with.
+    let source_alone = "Asked of the source alone.";
+    let question = format!("{SECOND} {source_alone}");
+    agentmux
+        .json(checkout, &["follow-up", &id, &question])
+        .await?;
+    settled(agentmux, checkout, &id, 2, SECOND_ANSWER).await?;
     settled(agentmux, checkout, &fork, 1, SECOND_ANSWER).await?;
     verify_that!(launched(agentmux, &fork, "0001")?, some(eq(mode)))?;
     let forked = agentmux.json(checkout, &["status", &fork]).await?;
@@ -418,13 +426,7 @@ pub async fn fork(
     verify_that!(forked.get("usage"), eq(source.get("usage")))
         .with_failure_message(|| format!("status: {forked}"))?;
 
-    // Only a request in the fork's own session would hold its answer.
-    let source_alone = "Asked of the source alone.";
-    let question = format!("{SECOND} {source_alone}");
-    agentmux
-        .json(checkout, &["follow-up", &id, &question])
-        .await?;
-    settled(agentmux, checkout, &id, 2, SECOND_ANSWER).await?;
+    // Only a request in a session that has taken a second turn would hold the answer to one.
     verify_that!(endpoint.requests_with(SECOND_ANSWER), eq(0))?;
     // And only one in the source's would hold what that was asked since.
     let of_source = endpoint.requests_with(source_alone);

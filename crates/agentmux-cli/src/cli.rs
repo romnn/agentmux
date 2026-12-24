@@ -105,7 +105,7 @@ pub enum Command {
     /// Ask a finished consultation a question in a new one, whose delegate begins with everything
     /// this one's has seen and said, and leave this one as it is.
     ///
-    /// Prints the new consultation, like `start`, once its delegate has a session of its own.
+    /// Prints the new consultation at once, like `start`.
     Fork(NextQuestionArgs),
 
     /// Continue a consultation whose session cannot go on in a new one, which reads its

@@ -32,11 +32,33 @@ Claude and Codex report a session's running total, and a fork's goes on from the
 The record keeps that total, and the accounting starts from it.
 When the old consultation's newest turn reported none, the total is not known, so the fork's first report only sets where the next is counted from.
 
-**A fork that may hold part of a later turn is ended.**
-The CLI reads the old session at some moment before it announces its own, and the old consultation can be asked something meanwhile.
-`fork` returns once the new session is announced, usually within seconds, so a caller that asks one thing after another never gets there.
-For the others, the fork's supervisor looks once, as the session is announced, whether the old consultation has taken a turn since, and if so stops the fork and says to make it again.
-Holding the old consultation's lock over that time was tried first and dropped: every `status` and `list` that reads it would wait as long as the CLI takes to start.
+**The old consultation's next turn starts once every fork has read the session.**
+The CLI of a Claude, Codex or agy fork reads the old session at some moment after its launch, and announces a session of its own after that, usually within seconds.
+A turn the old consultation took meanwhile would change the session under it, and the fork would begin with part of a turn its record places it before.
+So `fork` notes the fork in the old consultation, as `forking/<fork id>`, under the lock a turn is claimed under and before the fork's CLI is launched.
+The supervisor of the old consultation's next turn, whether a follow-up, a queued one or an automatic resume asked for it, admits no delegate while a noted fork still reads (`admit` in `crates/agentmux/src/run/supervise.rs`), and asks again ten times a second.
+It asks under that same lock, in the hold it starts the delegate in, so a note it reads is of a fork that was launched or never will be, and no fork begins between the look and the start.
+A fork has read once its first turn announced a session, and will read nothing once that turn has ended (`LockedRun::forks_reading`).
+That is read from the fork's own turn, which outlives the caller, the fork's supervisor and its CLI, so the death of any of them changes nothing.
+`fork` waits for nothing and returns at once, like `start`.
+The next question is accepted at once too, and any number of forks read together.
+The lock is held for each look alone: the old consultation is read, and its waiting turn cancelled, as ever.
+A turn that forks nothing looks once whether there is a note, before its delegate starts.
+
+Five other shapes were dropped:
+
+- **Holding the old consultation's lock until the fork has a session.**
+  Every `status`, `list` and `wait` of it would wait as long as the CLI takes to start, and a lock held across an await deadlocks the MCP server on one worker thread.
+- **Letting the old consultation go on, and ending a fork that may hold part of the turn.**
+  `fork` waited for the fork's session while the fork's supervisor looked, as the session was announced, whether the old consultation had taken a turn since.
+  Two processes watched for one event: the caller could see the session and ask the next question before the supervisor had looked, and a CLI that left between two looks was never checked.
+  The decision belongs to whoever starts the turn that would do the harm, which makes it once.
+- **Refusing a follow-up while a fork reads.**
+  A caller that forks and then asks at once, the ordinary sequence, would be refused by a race.
+- **A second lock on the session, shared by the supervisors of forks and taken alone by a turn's.**
+  The system releases it when a fork's supervisor dies, while its CLI reads on, and a supervisor that waits for a lock cannot see its turn cancelled.
+- **Copying the vendor's session under the lock, as for pi and opencode.**
+  That needs the layout of three private session stores, which change with the CLIs' releases.
 
 ## Consequences
 
@@ -45,4 +67,12 @@ Holding the old consultation's lock over that time was tried first and dropped: 
 - The footer of a fork's turn quotes the vendor's own figure, as every footer does, and for Claude's price and Codex's tokens that figure includes the session it forked.
 - agy records an attached image by a path in the consultation it was attached in, so a fork loses it when that consultation is pruned.
 - Both consultations work in the same directory.
-- An agentmux from before this shows a fork without the line in its header that names the old consultation, and counts what the old one spent as the fork's.
+- A turn asked of a consultation while a fork reads its session shows as running, and its delegate starts that much later.
+  Its supervisor's log names the fork it waits for.
+- A fork whose CLI never announces a session holds that turn up until the fork's own turn ends, so cancelling the fork lets it start.
+- A fork whose supervisor died between starting its CLI and recording it can never settle ([0025](0025-eager-settlement-and-terminal-waiting.md)), and nothing can go on with it.
+  It is not waited for, although its CLI may still be reading.
+- A store opened without a supervisor starts every delegate at once and waits for no fork.
+  Only tests open one.
+- Nothing holds back a session that is resumed outside agentmux.
+- An agentmux from before this shows a fork without the line in its header that names the old consultation, counts what the old one spent as the fork's, and starts a turn without waiting for a fork.

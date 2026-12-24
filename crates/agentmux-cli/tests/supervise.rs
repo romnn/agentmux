@@ -1481,3 +1481,233 @@ fn cancel_stops_a_pending_automatic_resume() -> Result<()> {
     );
     Ok(())
 }
+
+/// The session `fixtures::CLAUDE_HAPPY` announces.
+const HAPPY_SESSION: &str = "85ff2d6a-ec24-47cf-a4f8-486a5bb06814";
+
+impl Machine {
+    /// Have the fake answer the first question at once, then run as each of `forks` says, in the
+    /// order the forks are made, and answer at once from then on.
+    fn forked_by(&self, forks: &[serde_json::Value]) -> Result<()> {
+        let answer = serde_json::json!({ "stdout": fixtures::CLAUDE_HAPPY });
+        let config = serde_json::json!({
+            "stdout": fixtures::CLAUDE_HAPPY,
+            "sessions_in": self.root.path(),
+            "later": forks.iter().chain([&answer]).collect::<Vec<_>>(),
+        });
+        std::fs::write(self.bin.join("fake-delegate.json"), config.to_string()).or_fail()
+    }
+
+    /// A fork's run of the fake as a CLI that takes its time to read the session it forks: it
+    /// says nothing until it is released, and then answers in a session of its own.
+    fn late_fork(&self) -> serde_json::Value {
+        serde_json::json!({
+            "release_path": self.release,
+            "stdout_on_release": fixtures::CLAUDE_HAPPY
+                .replace(HAPPY_SESSION, "9f1c21f8-1b3d-4a7e-9a0c-2d6f4b8e5c10"),
+        })
+    }
+
+    /// Start a consultation and wait until its first turn has settled.
+    fn start_and_settle(&self) -> Result<String> {
+        let run_id = self.start()?;
+        verify_that!(
+            until_exists(&self.marker(&run_id), Duration::from_secs(20)),
+            eq(true)
+        )?;
+        Ok(run_id)
+    }
+
+    /// Fork the consultation, as a caller's `agentmux fork` does, and return the fork's id once
+    /// that command has exited.
+    fn fork(&self, run_id: &str) -> Result<String> {
+        let forked = run_in_background(self.agentmux(&["fork", "--json", run_id, "And fast?"]))?;
+        started_run(&forked.finish(COMMAND_LIMIT)?)
+    }
+
+    /// Fork the consultation, and return the fork's id once its CLI has been started.
+    fn fork_and_start(&self, run_id: &str) -> Result<String> {
+        let fork = self.fork(run_id)?;
+        let launch = self.run_dir(&fork).join("turns/0001/launch.json");
+        verify_that!(until_exists(&launch, Duration::from_secs(20)), eq(true))?;
+        Ok(fork)
+    }
+
+    /// Ask the consultation something else, in the background.
+    fn follow_up(&self, run_id: &str) -> Result<Running> {
+        run_in_background(self.agentmux(&["follow-up", run_id, "--wait", "50", "And again."]))
+    }
+
+    /// Ask the consultation something else, in the background, and wait a second past the launch
+    /// of that turn's supervisor, which asks ten times a second whether it may start the delegate.
+    fn follow_up_and_pause(&self, run_id: &str) -> Result<Running> {
+        let following = self.follow_up(run_id)?;
+        let supervisor = self.run_dir(run_id).join("turns/0002/supervisor.json");
+        verify_that!(until_exists(&supervisor, Duration::from_secs(20)), eq(true))?;
+        std::thread::sleep(Duration::from_secs(1));
+        Ok(following)
+    }
+
+    /// Wait for the consultation's newest turn to settle, and return the status `wait` exits with.
+    fn wait_for(&self, run_id: &str) -> Result<Option<i32>> {
+        let waited = self.spawn_wait(run_id, &[])?;
+        Ok(waited.finish(Duration::from_secs(20))?.status.code())
+    }
+
+    /// Whether the delegate of the consultation's second turn has been started.
+    fn second_turn_has_started(&self, run_id: &str) -> bool {
+        self.run_dir(run_id).join("turns/0002/launch.json").exists()
+    }
+
+    /// What each run of the fake was started with, in order.
+    fn fake_runs(&self) -> Result<Vec<Vec<String>>> {
+        std::fs::read_to_string(self.bin.join("fake-delegate-argv.jsonl"))
+            .or_fail()?
+            .lines()
+            .map(|line| serde_json::from_str(line).or_fail())
+            .collect()
+    }
+}
+
+/// A consultation asked something while two forks of it have yet to read its session takes the
+/// turn at once, and starts that turn's delegate, which changes the session, only once the CLI of
+/// each fork has a session of its own.
+#[gtest]
+fn a_turn_asked_while_forks_read_the_session_starts_after_they_have() -> Result<()> {
+    let machine = machine(&FakeRun {
+        stdout: fixtures::CLAUDE_HAPPY,
+        stderr: "",
+        exit_code: 0,
+    })?;
+    machine.forked_by(&[machine.late_fork(), machine.late_fork()])?;
+    let run_id = machine.start_and_settle()?;
+    let forks = [
+        machine.fork_and_start(&run_id)?,
+        machine.fork_and_start(&run_id)?,
+    ];
+
+    let following = machine.follow_up_and_pause(&run_id)?;
+    assert_that!(machine.second_turn_has_started(&run_id), eq(false));
+    assert_that!(machine.fake_runs()?, len(eq(3)));
+
+    machine.release()?;
+    let followed = following.finish(COMMAND_LIMIT)?;
+    assert_that!(followed.status.code(), some(eq(0)), "{}", followed.stderr);
+    let forks_a_session = || contains(eq("--fork-session"));
+    assert_that!(
+        machine.fake_runs()?,
+        elements_are![
+            not(forks_a_session()),
+            forks_a_session(),
+            forks_a_session(),
+            all!(contains(eq(HAPPY_SESSION)), not(forks_a_session()))
+        ]
+    );
+    for fork in &forks {
+        assert_that!(machine.wait_for(fork)?, some(eq(0)));
+    }
+    // Nothing is left of a fork that has read.
+    assert_that!(
+        std::fs::read_dir(machine.run_dir(&run_id).join("forking"))
+            .or_fail()?
+            .count(),
+        eq(0)
+    );
+    Ok(())
+}
+
+/// Whether a fork has read the session is told by the fork's own turn, so one whose supervisor
+/// died is waited for all the same.
+#[gtest]
+fn a_fork_whose_supervisor_died_is_still_waited_for() -> Result<()> {
+    let machine = machine(&FakeRun {
+        stdout: fixtures::CLAUDE_HAPPY,
+        stderr: "",
+        exit_code: 0,
+    })?;
+    machine.forked_by(&[machine.late_fork()])?;
+    let run_id = machine.start_and_settle()?;
+    let fork = machine.fork_and_start(&run_id)?;
+
+    let supervisor = supervisor_pid(&machine, &fork)?;
+    let mut system = sysinfo::System::new().or_fail()?;
+    let pid = sysinfo::Pid::from_u32(supervisor);
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+    assert_that!(
+        system.process(pid).is_some_and(sysinfo::Process::kill),
+        eq(true)
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while is_running(supervisor) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_that!(is_running(supervisor), eq(false));
+
+    let following = machine.follow_up_and_pause(&run_id)?;
+    assert_that!(machine.second_turn_has_started(&run_id), eq(false));
+
+    machine.release()?;
+    let followed = following.finish(COMMAND_LIMIT)?;
+    assert_that!(followed.status.code(), some(eq(0)), "{}", followed.stderr);
+    // The fork's turn is left to its next reader, as any turn whose supervisor died.
+    assert_that!(machine.wait_for(&fork)?, some(eq(0)));
+    Ok(())
+}
+
+/// A fork whose CLI left without ever announcing a session will read nothing any more, and holds
+/// nothing up.
+#[gtest]
+fn a_fork_whose_cli_left_without_a_session_holds_nothing_up() -> Result<()> {
+    let machine = machine(&FakeRun {
+        stdout: fixtures::CLAUDE_HAPPY,
+        stderr: "",
+        exit_code: 0,
+    })?;
+    machine.forked_by(&[serde_json::json!({ "stderr": "boom", "exit_code": 3 })])?;
+    let run_id = machine.start_and_settle()?;
+    let fork = machine.fork(&run_id)?;
+
+    let followed = machine.follow_up(&run_id)?.finish(COMMAND_LIMIT)?;
+    assert_that!(followed.status.code(), some(eq(0)), "{}", followed.stderr);
+    assert_that!(machine.wait_for(&fork)?, some(eq(10)));
+    Ok(())
+}
+
+/// A caller forks a consultation and asks it something else at once, and neither is refused: the
+/// fork's CLI is started first, and a fork made afterwards begins after the turn taken since.
+#[gtest]
+fn a_fork_and_a_question_asked_at_once_both_run() -> Result<()> {
+    let machine = machine(&FakeRun {
+        stdout: fixtures::CLAUDE_HAPPY,
+        stderr: "",
+        exit_code: 0,
+    })?;
+    // Its CLI announces a session and leaves at once.
+    machine.forked_by(&[serde_json::json!({ "stdout": fixtures::CLAUDE_HAPPY })])?;
+    let run_id = machine.start_and_settle()?;
+
+    let fork = machine.fork(&run_id)?;
+    let followed = machine.follow_up(&run_id)?.finish(COMMAND_LIMIT)?;
+    assert_that!(followed.status.code(), some(eq(0)), "{}", followed.stderr);
+    assert_that!(machine.wait_for(&fork)?, some(eq(0)));
+    let forks_a_session = || contains(eq("--fork-session"));
+    assert_that!(
+        machine.fake_runs()?,
+        elements_are![
+            not(forks_a_session()),
+            forks_a_session(),
+            not(forks_a_session())
+        ]
+    );
+
+    let again = machine.fork(&run_id)?;
+    assert_that!(machine.wait_for(&again)?, some(eq(0)));
+    let status = run_in_background(machine.agentmux(&["status", "--json", &again]))?
+        .finish(COMMAND_LIMIT)?;
+    let status: serde_json::Value = serde_json::from_str(&status.stdout).or_fail()?;
+    assert_that!(
+        status.pointer("/forked_from/turn"),
+        some(eq(&serde_json::json!(2)))
+    );
+    Ok(())
+}
