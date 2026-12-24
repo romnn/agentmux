@@ -7,6 +7,7 @@
 
 pub mod driver;
 pub mod fold;
+pub(crate) mod models;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

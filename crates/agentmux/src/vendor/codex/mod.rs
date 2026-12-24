@@ -2,6 +2,7 @@
 //! `codex app-server` run with.
 
 pub mod fold;
+pub(crate) mod models;
 pub mod quota;
 
 use std::collections::BTreeMap;

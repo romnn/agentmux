@@ -1001,6 +1001,22 @@ pub fn quota(reported: &agentmux::run::QuotaReport, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// The models a delegate can run.
+///
+/// # Errors
+///
+/// Returns an error only when the JSON form cannot be serialised.
+pub fn models(catalog: &agentmux::models::ModelCatalog, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(catalog)?);
+        return Ok(());
+    }
+    for line in report::model_catalog(catalog) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
 /// `result --json` and `transcript --json`: the consultation's state with the page beside it.
 #[derive(Serialize)]
 struct TranscriptJson<'a> {

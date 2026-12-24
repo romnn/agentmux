@@ -1,6 +1,7 @@
 //! Anthropic's `claude` CLI: its permission mode and tool lists, and the arguments it runs with.
 
 pub mod fold;
+pub(crate) mod models;
 pub(crate) mod questions;
 pub mod quota;
 
@@ -443,12 +444,22 @@ pub(crate) fn claude_args(
     args.push("--include-partial-messages".to_owned());
     // The permission mode and the tool list are not part of isolation and stay either way: what
     // the delegate may *do* is a separate question from whose configuration it loads.
-    if !isolation.inherits() {
-        args.push("--setting-sources".to_owned());
-        args.push(String::new());
-        args.push("--strict-mcp-config".to_owned());
-        args.push("--mcp-config".to_owned());
-        args.push(EMPTY_MCP_CONFIG.to_owned());
-    }
+    args.extend(isolation_args(isolation));
     args
+}
+
+/// The arguments that keep the user's settings, hooks and MCP servers out of an isolated Claude.
+fn isolation_args(isolation: Isolation) -> Vec<String> {
+    if isolation.inherits() {
+        return Vec::new();
+    }
+    [
+        "--setting-sources",
+        "",
+        "--strict-mcp-config",
+        "--mcp-config",
+        EMPTY_MCP_CONFIG,
+    ]
+    .map(str::to_owned)
+    .into()
 }

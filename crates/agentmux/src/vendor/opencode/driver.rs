@@ -159,42 +159,48 @@ impl OpencodePlan {
             .is_some_and(|named| named.provider.api_key_env.is_some())
     }
 
-    /// What opencode runs with over the launch's environment: the consultation's own home, the
-    /// switches that keep the project's configuration and the user's Claude Code files out,
-    /// `password`, the plan's provider with `key`, a keyed provider's key, and the user's
-    /// configuration directory when the consultation loads it.
+    /// What opencode runs with over the launch's environment: [`home_env`] for the consultation's
+    /// own home, `password`, and the plan's provider with `key`, a keyed provider's key.
     fn server_env(&self, password: &str, key: Option<&str>) -> BTreeMap<String, String> {
-        let below = |name: &str| self.home.join(name).to_string_lossy().into_owned();
         let provider = self.provider.as_ref().map(config_content);
         let key = key
             .filter(|_| self.keyed())
             .map(|key| (KEY_ENV, key.to_owned()));
-        [
-            ("HOME", below("")),
-            ("USERPROFILE", below("")),
-            ("APPDATA", below("appdata")),
-            ("LOCALAPPDATA", below("localappdata")),
-            ("XDG_CONFIG_HOME", below("config")),
-            ("XDG_DATA_HOME", below("data")),
-            ("XDG_STATE_HOME", below("state")),
-            ("XDG_CACHE_HOME", below("cache")),
-            ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".to_owned()),
-            ("OPENCODE_DISABLE_CLAUDE_CODE", "1".to_owned()),
-            ("OPENCODE_DISABLE_FREE_MODELS", "1".to_owned()),
-            ("OPENCODE_DISABLE_MODELS_FETCH", "1".to_owned()),
-            ("OPENCODE_PASSWORD", password.to_owned()),
-        ]
-        .into_iter()
-        .chain(provider.map(|content| ("OPENCODE_CONFIG_CONTENT", content)))
-        .chain(
-            self.user_config
-                .as_ref()
-                .map(|dir| ("OPENCODE_CONFIG_DIR", dir.to_string_lossy().into_owned())),
-        )
-        .chain(key)
-        .map(|(name, value)| (name.to_owned(), value))
-        .collect()
+        let mut env = home_env(&self.home, self.user_config.as_deref());
+        env.extend(
+            [("OPENCODE_PASSWORD", password.to_owned())]
+                .into_iter()
+                .chain(provider.map(|content| ("OPENCODE_CONFIG_CONTENT", content)))
+                .chain(key)
+                .map(|(name, value)| (name.to_owned(), value)),
+        );
+        env
     }
+}
+
+/// What gives opencode `home` for its own: every directory it keeps something in, the switches
+/// that keep the project's configuration and the user's Claude Code files out, and `user_config`,
+/// the configuration directory it may read.
+pub(super) fn home_env(home: &Path, user_config: Option<&Path>) -> BTreeMap<String, String> {
+    let below = |name: &str| home.join(name).to_string_lossy().into_owned();
+    [
+        ("HOME", below("")),
+        ("USERPROFILE", below("")),
+        ("APPDATA", below("appdata")),
+        ("LOCALAPPDATA", below("localappdata")),
+        ("XDG_CONFIG_HOME", below("config")),
+        ("XDG_DATA_HOME", below("data")),
+        ("XDG_STATE_HOME", below("state")),
+        ("XDG_CACHE_HOME", below("cache")),
+        ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".to_owned()),
+        ("OPENCODE_DISABLE_CLAUDE_CODE", "1".to_owned()),
+        ("OPENCODE_DISABLE_FREE_MODELS", "1".to_owned()),
+        ("OPENCODE_DISABLE_MODELS_FETCH", "1".to_owned()),
+    ]
+    .into_iter()
+    .chain(user_config.map(|dir| ("OPENCODE_CONFIG_DIR", dir.to_string_lossy().into_owned())))
+    .map(|(name, value)| (name.to_owned(), value))
+    .collect()
 }
 
 /// opencode's configuration for `provider` alone, in opencode 2.4.1's shape: an OpenAI-compatible

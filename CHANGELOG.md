@@ -5,6 +5,9 @@
 - **`quota` says when each Codex window resets,** as it does for claude and agy, with the time left,
   and names the window `weekly` or `5h` rather than by its minutes.
 
+- **`agentmux models` and the `models` tool list the models a delegate can run,** with the efforts each
+  takes and this machine's aliases and blocks, by asking its CLI, without a model turn.
+
 - **`sandbox` says that agy's sandbox can block the network,** and what to ask for when a
   delegate's commands need it, in the MCP parameter and in `--sandbox`'s help.
 

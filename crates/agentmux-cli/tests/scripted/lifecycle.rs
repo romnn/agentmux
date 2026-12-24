@@ -557,7 +557,7 @@ async fn queue_while_held(
 }
 
 /// The tools `agentmux mcp` offers, one for each command a consultation goes through.
-const TOOLS: [&str; 15] = [
+const TOOLS: [&str; 16] = [
     "ask",
     "start",
     "status",
@@ -572,6 +572,7 @@ const TOOLS: [&str; 15] = [
     "resume_follow_up_queue",
     "cancel",
     "list",
+    "models",
     "quota",
 ];
 

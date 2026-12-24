@@ -18,6 +18,7 @@ use chrono::Utc;
 
 use crate::accounting::{Spend, Tokens, Totals};
 use crate::delegate::{AccountAlias, Billing, Delegate, Vendor};
+use crate::models::{Listing, ModelCatalog};
 use crate::quota::{AccountQuota, Observation, Origin, Refresh};
 use crate::run::{
     AUTO_RESUME_QUESTION, AutoResume, HookReopening, RunStatus, TurnLeftRunning, TurnQuestion,
@@ -787,6 +788,48 @@ pub fn quota_block(quota: &[AccountQuota], delegate: &Delegate) -> Vec<String> {
         }
         lines.extend(report);
     }
+    lines
+}
+
+/// One delegate's models, a line each: what to pass as `model`, what it runs when that differs, its
+/// name, its efforts, and what to use instead of a blocked one.
+///
+/// An empty list and a CLI that could not be asked read differently, since only the first says
+/// that there is nothing to run.
+#[must_use]
+pub fn model_catalog(catalog: &ModelCatalog) -> Vec<String> {
+    let account = catalog.account.as_ref().map_or_else(
+        || "the CLI's own login".to_owned(),
+        |account| format!("account {account}"),
+    );
+    let vendor = catalog.vendor;
+    let models = match &catalog.listing {
+        Listing::Unavailable { reason } => {
+            return vec![format!(
+                "{vendor} on {account}: its models cannot be listed: {reason}"
+            )];
+        }
+        Listing::Listed { models } => models,
+    };
+    let mut lines = vec![format!("{vendor} on {account}: {} model(s)", models.len())];
+    lines.extend(models.iter().map(|listed| {
+        let runs = listed.runs.as_ref().map(|model| format!("runs {model}"));
+        let efforts =
+            (!listed.efforts.is_empty()).then(|| format!("effort {}", listed.efforts.join("|")));
+        let blocked = listed
+            .blocked
+            .as_ref()
+            .map(|advice| format!("blocked: {advice}"));
+        let details: Vec<String> = [runs, listed.name.clone(), efforts, blocked]
+            .into_iter()
+            .flatten()
+            .collect();
+        if details.is_empty() {
+            format!("  {}", listed.model)
+        } else {
+            format!("  {}  {}", listed.model, details.join(" · "))
+        }
+    }));
     lines
 }
 

@@ -81,6 +81,7 @@ pub mod delegate;
 pub mod driver;
 pub mod launch;
 pub mod left_running;
+pub mod models;
 pub mod quota;
 pub mod report;
 pub mod run;

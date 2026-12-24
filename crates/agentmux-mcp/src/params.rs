@@ -375,6 +375,46 @@ pub struct QuestionParams {
     pub label: Option<String>,
 }
 
+/// The directory `cwd` names, defaulting to the server's own.
+///
+/// # Errors
+///
+/// Returns an invalid-params error when `cwd` is not an existing directory.
+pub(crate) fn working_dir(cwd: Option<&str>) -> Result<std::path::PathBuf, ErrorData> {
+    let Some(cwd) = cwd else {
+        return std::env::current_dir().map_err(|error| {
+            ErrorData::internal_error(
+                format!(
+                    "agentmux cannot determine its own working directory: {error}. Pass \
+                         `cwd` explicitly."
+                ),
+                None,
+            )
+        });
+    };
+    let path = std::path::PathBuf::from(cwd);
+    if !path.is_absolute() {
+        return Err(ErrorData::invalid_params(
+            format!(
+                "`cwd` must be an absolute path; you passed {cwd:?}. A relative path resolves \
+                 against agentmux's own directory rather than yours, so it silently picks a \
+                 checkout you did not choose. Pass the absolute path, or omit `cwd`."
+            ),
+            None,
+        ));
+    }
+    if !path.is_dir() {
+        return Err(ErrorData::invalid_params(
+            format!(
+                "`cwd` {cwd} is not a directory. Pass an absolute path to the project the \
+                     delegate should read, or omit it to use agentmux's own directory."
+            ),
+            None,
+        ));
+    }
+    Ok(path)
+}
+
 impl QuestionParams {
     /// The question, rejected if empty.
     ///
@@ -404,46 +444,15 @@ impl QuestionParams {
     ///
     /// # Errors
     ///
-    /// Returns an invalid-params error when `cwd` is not an existing directory.
+    /// Returns the errors of [`working_dir`].
     pub fn working_dir(
         &self,
         continued: Option<std::path::PathBuf>,
     ) -> Result<std::path::PathBuf, ErrorData> {
-        let Some(cwd) = &self.cwd else {
-            if let Some(continued) = continued {
-                return Ok(continued);
-            }
-            return std::env::current_dir().map_err(|error| {
-                ErrorData::internal_error(
-                    format!(
-                        "agentmux cannot determine its own working directory: {error}. Pass \
-                             `cwd` explicitly."
-                    ),
-                    None,
-                )
-            });
-        };
-        let path = std::path::PathBuf::from(cwd);
-        if !path.is_absolute() {
-            return Err(ErrorData::invalid_params(
-                format!(
-                    "`cwd` must be an absolute path; you passed {cwd:?}. A relative path resolves \
-                     against agentmux's own directory rather than yours, so it silently picks a \
-                     checkout you did not choose. Pass the absolute path, or omit `cwd`."
-                ),
-                None,
-            ));
+        match (&self.cwd, continued) {
+            (None, Some(continued)) => Ok(continued),
+            (cwd, _) => working_dir(cwd.as_deref()),
         }
-        if !path.is_dir() {
-            return Err(ErrorData::invalid_params(
-                format!(
-                    "`cwd` {cwd} is not a directory. Pass an absolute path to the project the \
-                         delegate should read, or omit it to use agentmux's own directory."
-                ),
-                None,
-            ));
-        }
-        Ok(path)
     }
 
     /// The label, checked.
@@ -490,6 +499,29 @@ pub fn run_id(value: &str) -> Result<RunId, ErrorData> {
             None,
         )
     })
+}
+
+/// Arguments for `models`: whose models to list.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ModelsParams {
+    /// Which delegate CLI to ask, as `start` takes it.
+    #[schemars(schema_with = "vendor_schema")]
+    pub delegate: Vendor,
+
+    /// The account to ask for, as `start` takes it.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub account: Option<String>,
+
+    /// The directory you would pass to `start`, whose project file can choose the account.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub cwd: Option<String>,
+
+    /// List only the models whose identifier or name contains this, such as `ollama/`.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub filter: Option<String>,
 }
 
 /// Arguments for `quota`: which vendor's accounts to ask about.

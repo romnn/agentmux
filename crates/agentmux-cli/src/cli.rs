@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::collections::BTreeMap;
 
 use agentmux::delegate::SandboxMode;
-use agentmux::delegate::{Billing, Delegate, Isolation, PermissionOptions, Vendor};
+use agentmux::delegate::{AccountAlias, Billing, Delegate, Isolation, PermissionOptions, Vendor};
 use agentmux::run::{Retention, RunId, RunLabel};
 use agentmux::transcript::TurnState;
 use agentmux::vendor::claude::{ClaudePermissionMode, ClaudeTool};
@@ -142,6 +142,13 @@ pub enum Command {
 
     /// Report what each configured account has left of its usage windows.
     Quota(QuotaArgs),
+
+    /// List the models a delegate can run, as its own CLI reports them, without a model turn.
+    ///
+    /// The CLI is asked as a consultation would launch it, so its list can differ from the one you
+    /// get by running it yourself.
+    /// This machine's aliases come first, and a blocked model says what to use instead.
+    Models(ModelsArgs),
 
     /// Serve the tools over stdio, for an MCP host to launch.
     Mcp(McpArgs),
@@ -279,6 +286,26 @@ pub struct QuotaArgs {
     /// Every vendor is asked when omitted.
     #[arg(long, value_enum)]
     pub delegate: Option<Vendor>,
+}
+
+/// Whose models to list.
+#[derive(Debug, Args)]
+pub struct ModelsArgs {
+    /// Which CLI to ask.
+    #[arg(long, value_enum)]
+    pub delegate: Vendor,
+
+    /// The account to ask for; omitted, the one a consultation would use.
+    #[arg(long, value_parser = AccountAlias::parse)]
+    pub account: Option<AccountAlias>,
+
+    /// The directory a consultation would work in, whose project file can choose the account.
+    /// Defaults to the current directory.
+    #[arg(long, short = 'C')]
+    pub cwd: Option<PathBuf>,
+
+    /// List only the models whose identifier or name contains this.
+    pub filter: Option<String>,
 }
 
 /// Open a new or existing consultation in the terminal.

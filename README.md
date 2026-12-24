@@ -136,6 +136,7 @@ takes; see [Waiting for a consultation](#waiting-for-a-consultation).
 | `cancel`         | Stop a running consultation or a pending automatic resume, keeping what was collected      |
 | `list`           | Recent consultations with their ids, labels and totals, by `label`, `state` or `since`     |
 | `quota`          | What each configured account has left, in the vendor's own numbers — free, no tokens       |
+| `models`         | The models a delegate can run, and the efforts each takes — free, no tokens                |
 
 ### Use from the command line
 
@@ -182,6 +183,9 @@ agentmux status <run-id> --json | jq -r .outcome.state
 # Which accounts this machine has, and what each has left.
 agentmux accounts
 agentmux quota
+
+# The models a delegate can run, here those whose name contains "opus".
+agentmux models --delegate claude opus
 ```
 
 ### Chat in the terminal
@@ -292,6 +296,17 @@ the rest of the file takes effect. The same warning is what a misspelling gets �
 `config_dir` can leave that account on the CLI's own login, and an account left with nothing
 understood is refused — so read the `ignored` lines: the two need
 opposite fixes, and only one of them is fixed by upgrading.
+
+### Listing models
+
+`agentmux models --delegate <vendor>`, and the `models` tool, ask the delegate's own CLI which models
+it can run, and list the reasoning efforts each takes where the CLI says so. It costs no model turn.
+The CLI is asked as a consultation would launch it, on the account you name or the default one, so
+the list can differ from the one you get by running the CLI yourself: a pi or opencode delegate, for
+example, does not load your own configuration unless you ask for it. This machine's aliases come
+first, with what each one runs, and a blocked model says what to use instead. A list that cannot be
+had says why, which does not mean that there are no models. Why is in
+[ADR 0067](adr/0067-models-are-listed-by-asking-the-delegates-cli.md).
 
 ### Model rewrites
 

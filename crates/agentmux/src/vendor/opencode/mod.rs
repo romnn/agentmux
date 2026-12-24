@@ -7,15 +7,16 @@
 
 pub mod driver;
 pub mod fold;
+pub(crate) mod models;
 mod questions;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::accounting::{ReadSpend, Scope, Tokens};
 use crate::delegate::{
-    Billing, Delegate, DelegateError, DriverPlan, Invocation, LaunchRequest, PreparedLaunch,
-    SessionRef, Vendor,
+    Billing, Delegate, DelegateError, DriverPlan, Invocation, Isolation, LaunchRequest,
+    PreparedLaunch, SessionRef, Vendor,
 };
 use crate::run::LaunchMode;
 use crate::transcript::Usage;
@@ -67,6 +68,32 @@ fn user_config_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
     Some(config.join("opencode"))
 }
 
+/// The configuration directory opencode reads under `isolation`: none when isolated, and otherwise
+/// `account_dir`, its account's, else the user's own.
+///
+/// # Errors
+///
+/// Returns [`DelegateError::Environment`] when that is the user's and `env` names no home.
+fn user_config(
+    isolation: Isolation,
+    account_dir: Option<&Path>,
+    env: &BTreeMap<String, String>,
+) -> Result<Option<PathBuf>, DelegateError> {
+    if !isolation.inherits() {
+        return Ok(None);
+    }
+    let dir = account_dir
+        .map(Path::to_path_buf)
+        .or_else(|| user_config_dir(env));
+    dir.map(Some).ok_or_else(|| {
+        DelegateError::Environment(
+            "opencode cannot find the user's configuration: neither XDG_CONFIG_HOME nor a home is \
+             set"
+            .to_owned(),
+        )
+    })
+}
+
 /// How a run store launches `invocation`, opencode's own command for one turn of `delegate`:
 /// always through the driver, with the home in `opencode/` of the consultation's directory, the
 /// session a first turn names, the provider the consultation is pinned to, and the user's
@@ -93,18 +120,11 @@ pub(crate) fn prepare(
             continues: false,
         },
     };
-    // An inheriting turn reads its account's directory, else the user's own.
-    let user_config = match (request.isolation.inherits(), request.opencode_config_dir) {
-        (false, _) => None,
-        (true, Some(dir)) => Some(dir.to_path_buf()),
-        (true, None) => Some(user_config_dir(invocation.env()).ok_or_else(|| {
-            DelegateError::Environment(
-                "opencode cannot find the user's configuration: neither XDG_CONFIG_HOME nor a \
-                 home is set"
-                    .to_owned(),
-            )
-        })?),
-    };
+    let user_config = user_config(
+        request.isolation,
+        request.opencode_config_dir,
+        invocation.env(),
+    )?;
     let plan = OpencodePlan {
         program: Vendor::Opencode.program().to_owned(),
         args: invocation.args().to_vec(),

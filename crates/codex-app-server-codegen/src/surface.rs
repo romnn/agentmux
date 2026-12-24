@@ -40,6 +40,7 @@ macro_rules! surface {
                 "turn/start" = TurnStart(TurnStartParams) => TurnStartResponse,
                 "turn/steer" = TurnSteer(TurnSteerParams) => TurnSteerResponse,
                 "turn/interrupt" = TurnInterrupt(TurnInterruptParams) => TurnInterruptResponse,
+                "model/list" = ModelList(ModelListParams) => ModelListResponse,
                 "account/rateLimits/read" =
                     GetAccountRateLimits(GetAccountRateLimitsParams?) => GetAccountRateLimitsResponse,
             }

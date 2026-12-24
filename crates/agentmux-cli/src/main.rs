@@ -155,6 +155,17 @@ async fn run_command(cli: Cli, store: RunStore) -> Result<()> {
             let config = agentmux::config::Config::load(store.host_env(), &cwd)?;
             report::accounts(&config, store.host_env(), cli.json)
         }
+        Command::Models(args) => {
+            let cwd = match &args.cwd {
+                Some(cwd) => cwd.clone(),
+                None => std::env::current_dir().wrap_err("determining the working directory")?,
+            };
+            let mut catalog = store.models(args.delegate, args.account.as_ref(), &cwd)?;
+            if let Some(filter) = &args.filter {
+                catalog.retain_matching(filter);
+            }
+            report::models(&catalog, cli.json)
+        }
         Command::Quota(args) => report::quota(&store.quota(args.delegate)?, cli.json),
         Command::Mcp(args) => serve(store, &args).await,
         #[cfg(feature = "chat")]

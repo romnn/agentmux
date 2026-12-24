@@ -100,6 +100,7 @@ mod id;
 mod label;
 pub(crate) mod layout;
 mod lock;
+mod models;
 mod publish;
 mod quota;
 mod records;

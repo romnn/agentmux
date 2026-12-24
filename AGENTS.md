@@ -17,7 +17,7 @@ findings too: push back on one that needs an unusual setup or an unstable vendor
 ## Crate layout
 
 Each crate is under `crates/`; the `agentmux` library's modules are `accounting`, `config`,
-`delegate`, `driver`, `launch`, `left_running`, `run`, `stream`, `transcript`, `quota`,
+`delegate`, `driver`, `launch`, `left_running`, `models`, `run`, `stream`, `transcript`, `quota`,
 `appserver` and `vendor`, with one module per vendor CLI.
 
 | Crate                       | What it is                                                       |

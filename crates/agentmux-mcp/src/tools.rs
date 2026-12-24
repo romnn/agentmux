@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agentmux::delegate::Vendor;
+use agentmux::delegate::{AccountAlias, Vendor};
 use agentmux::run::{
     ListFilter, RunError, RunId, RunStatus, RunStore, SettledOrAsked, StartRequest, TurnRef,
     parse_since,
@@ -24,7 +24,8 @@ use serde::Deserialize;
 use strum::VariantArray as _;
 
 use crate::params::{
-    DelegateParams, ListParams, PermissionParams, QuestionParams, QuotaParams, label, run_id,
+    DelegateParams, ListParams, ModelsParams, PermissionParams, QuestionParams, QuotaParams,
+    invalid_delegate, label, run_id, working_dir,
 };
 use crate::render;
 
@@ -819,6 +820,35 @@ impl AgentMux {
             .list(params.limit.unwrap_or(20).clamp(1, 200), &filter)
             .map_err(|error| run_error(&error))?;
         Ok(text(render::list(&runs, filter.filters())))
+    }
+
+    #[tool(
+        description = "List the models a delegate can run, with the reasoning efforts each takes \
+                       where its CLI says so. Use it when you do not know a `model` identifier. \
+                       It spends no tokens. This machine's aliases come first, and a blocked \
+                       model says what to use instead. A list that is unavailable does not mean \
+                       that the delegate has no models."
+    )]
+    fn models(
+        &self,
+        Parameters(params): Parameters<ModelsParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let account = params.account.as_deref().map(AccountAlias::parse);
+        let account = account
+            .transpose()
+            .map_err(|error| invalid_delegate(&error))?;
+        let mut catalog = self
+            .store
+            .models(
+                params.delegate,
+                account.as_ref(),
+                &working_dir(params.cwd.as_deref())?,
+            )
+            .map_err(|error| run_error(&error))?;
+        if let Some(filter) = &params.filter {
+            catalog.retain_matching(filter);
+        }
+        Ok(text(agentmux::report::model_catalog(&catalog).join("\n")))
     }
 
     #[tool(

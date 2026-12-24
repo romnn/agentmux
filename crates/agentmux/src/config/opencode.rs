@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{ConfigError, check_env_name};
 use crate::delegate::{Billing, Delegate, DelegateError, Effort, Vendor};
+use crate::models::NativeModel;
 
 /// `[opencode]` in a machine file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +118,29 @@ impl OpencodeConfig {
             id: id.to_owned(),
             provider: provider.clone(),
         }))
+    }
+
+    /// `found`, the models opencode finds for itself, with the ones the machine file declares
+    /// before them.
+    ///
+    /// Only the declared models of a configured provider count, as for [`Self::selected_by`].
+    pub(crate) fn with_declared(&self, found: Vec<NativeModel>) -> Vec<NativeModel> {
+        let declared = self.providers.iter().flat_map(|(id, provider)| {
+            provider
+                .models
+                .iter()
+                .map(move |(model, limits)| NativeModel {
+                    id: format!("{id}/{model}"),
+                    resolved: None,
+                    name: None,
+                    efforts: limits.efforts.iter().map(ToString::to_string).collect(),
+                })
+        });
+        let own = found.into_iter().filter(|model| {
+            let provider = model.id.split_once('/').map(|(provider, _)| provider);
+            provider.is_none_or(|provider| !self.providers.contains_key(provider))
+        });
+        declared.chain(own).collect()
     }
 
     pub(super) fn canonicalise_env_names(&mut self) {
