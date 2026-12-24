@@ -16,9 +16,7 @@ use agentmux::delegate::{
     AccountAlias, AccountChoice, Delegate, DelegateError, Effort, Invocation, Isolation, ModelId,
     PermissionOptions, Permissions, SessionRef, TurnPlan, Vendor,
 };
-use agentmux::run::{
-    ListFilter, NotResumable, Retention, RunError, RunStore, StartRequest, Successor,
-};
+use agentmux::run::{ListFilter, NotResumable, Retention, RunError, RunStore, StartRequest};
 use agentmux::testing::{Script, ScriptedLauncher, fixtures};
 use agentmux::vendor::claude::{ClaudePermissionMode, ClaudePermissions, ClaudeTool};
 use agentmux::vendor::codex::{CodexPermissions, codex_supports_permission_profiles};
@@ -2072,11 +2070,9 @@ fn a_fresh_continuation_keeps_the_permissions_it_ran_with() -> Result<()> {
             permission_mode = "plan"
             tools = ["Read", "Edit"]"#},
     ))?;
-    machine.store.continue_fresh(
-        &started.run_id,
-        None,
-        Successor::Same(PermissionOptions::default()),
-    )?;
+    machine
+        .store
+        .continue_fresh(&started.run_id, None, PermissionOptions::default())?;
 
     let tools = |args: &[String]| {
         args.windows(2)

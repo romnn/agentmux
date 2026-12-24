@@ -46,7 +46,7 @@ fn string_enum_schema<T: VariantArray + Serialize>(description: &str) -> Schema 
     })
 }
 
-pub(crate) fn vendor_schema(_generator: &mut SchemaGenerator) -> Schema {
+fn vendor_schema(_generator: &mut SchemaGenerator) -> Schema {
     string_enum_schema::<Vendor>("Which delegate CLI to run.")
 }
 
@@ -326,9 +326,20 @@ pub struct QuestionParams {
     /// A one-line question gets a one-line answer.
     pub question: String,
 
+    /// The id of a settled consultation this one takes over from, such as one whose account ran
+    /// out of quota: the delegate named here first reads its transcript and working tree, so
+    /// `question` need only say what to do next.
+    /// Each one's `status` names the other.
+    /// Nothing else is taken over: delegate, account and permissions are this call's.
+    /// `cancel` a pending automatic resume of the old one first.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub continues: Option<String>,
+
     /// Absolute path to the checkout the delegate reads; it is the only project directory it
     /// sees.
-    /// Defaults to the directory agentmux was started in, which is **not** where you are working
+    /// Defaults to the working directory of the consultation it `continues`, and otherwise to the
+    /// directory agentmux was started in, which is **not** where you are working
     /// if you are in a git worktree or a nested checkout — pass it explicitly then, or the
     /// delegate returns a confident review of code that was never under review.
     #[serde(default)]
@@ -388,13 +399,20 @@ impl QuestionParams {
         self.env.clone().unwrap_or_default()
     }
 
-    /// The working directory, defaulting to the server's own.
+    /// The working directory, defaulting to `continued`, that of the consultation this one takes
+    /// over from, or else to the server's own.
     ///
     /// # Errors
     ///
     /// Returns an invalid-params error when `cwd` is not an existing directory.
-    pub fn working_dir(&self) -> Result<std::path::PathBuf, ErrorData> {
+    pub fn working_dir(
+        &self,
+        continued: Option<std::path::PathBuf>,
+    ) -> Result<std::path::PathBuf, ErrorData> {
         let Some(cwd) = &self.cwd else {
+            if let Some(continued) = continued {
+                return Ok(continued);
+            }
             return std::env::current_dir().map_err(|error| {
                 ErrorData::internal_error(
                     format!(

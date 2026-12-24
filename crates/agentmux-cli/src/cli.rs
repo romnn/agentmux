@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{Billing, Delegate, Isolation, PermissionOptions, Vendor};
-use agentmux::run::{Retention, RunId, RunLabel, Successor};
+use agentmux::run::{Retention, RunId, RunLabel};
 use agentmux::transcript::TurnState;
 use agentmux::vendor::claude::{ClaudePermissionMode, ClaudeTool};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -463,8 +463,16 @@ pub struct QuestionArgs {
     #[arg(long, short = 'f', conflicts_with = "question")]
     pub file: Option<PathBuf>,
 
+    /// A settled consultation this one takes over from, such as one whose account ran out of
+    /// quota: the delegate named here first reads its transcript and working tree.
+    /// Each one's `status` names the other, and nothing else is taken over.
+    /// `cancel` a pending automatic resume of the old one first.
+    #[arg(long, value_name = "RUN_ID")]
+    pub continues: Option<RunIdArg>,
+
     /// The directory the delegate reads the project from.
-    /// Defaults to the current directory.
+    /// Defaults to that of the consultation it `--continues`, and otherwise to the current
+    /// directory.
     #[arg(long, short = 'C')]
     pub cwd: Option<PathBuf>,
 
@@ -501,7 +509,8 @@ impl QuestionArgs {
         supplied_text(self.question.as_deref(), self.file.as_deref())
     }
 
-    /// The directory the delegate reads from, made absolute.
+    /// The directory the delegate reads from, made absolute: `--cwd`, or else `continued`, that
+    /// of the consultation this one takes over from, or else the current directory.
     ///
     /// Absolute because the consultation outlives this process: a follow-up from another
     /// directory must read the same checkout, and a path recorded relative to this one would
@@ -511,11 +520,14 @@ impl QuestionArgs {
     ///
     /// Returns an error when the current directory cannot be determined, or `--cwd` is not a
     /// directory.
-    pub fn working_dir(&self) -> Result<PathBuf> {
-        let dir = match &self.cwd {
-            Some(dir) => std::path::absolute(dir)
+    pub fn working_dir(&self, continued: Option<PathBuf>) -> Result<PathBuf> {
+        let dir = match (&self.cwd, continued) {
+            (Some(dir), _) => std::path::absolute(dir)
                 .wrap_err_with(|| format!("resolving --cwd {}", dir.display()))?,
-            None => std::env::current_dir().wrap_err("determining the working directory")?,
+            (None, Some(continued)) => continued,
+            (None, None) => {
+                std::env::current_dir().wrap_err("determining the working directory")?
+            }
         };
         if !dir.is_dir() {
             bail!(
@@ -716,53 +728,13 @@ pub struct ContinueFreshArgs {
     #[arg(long, short = 'f', conflicts_with = "question")]
     pub file: Option<PathBuf>,
 
-    /// Hand the consultation to this CLI, or to the same one under another model or account.
-    /// It is launched as `start` launches one, with this machine's defaults for what you omit.
-    /// Omitted, the old consultation's delegate carries on.
-    #[arg(long, value_enum, requires = "model")]
-    pub delegate: Option<Vendor>,
-
-    /// The named delegate's model, as `start` takes it.
-    #[arg(long, requires = "delegate")]
-    pub model: Option<String>,
-
-    /// The named delegate's reasoning effort, as `start` takes it.
-    #[arg(long, requires = "delegate")]
-    pub effort: Option<String>,
-
-    /// The account the named delegate authenticates as, as `start` takes it.
-    #[arg(long, requires = "delegate")]
-    pub account: Option<String>,
-
     /// Changes to the isolation or permissions the new consultation runs with; whatever is
-    /// omitted keeps what the old one's newest turn ran with, or takes this machine's default
-    /// for a delegate you name.
+    /// omitted keeps what the old one's newest turn ran with.
     #[command(flatten)]
     pub permissions: PermissionArgs,
 }
 
 impl ContinueFreshArgs {
-    /// Who runs the new consultation: the delegate the caller named, or the old one's.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for what [`DelegateArgs::build`] refuses.
-    pub fn successor(&self) -> Result<Successor> {
-        let permissions = self.permissions.options()?;
-        let (Some(vendor), Some(model)) = (self.delegate, &self.model) else {
-            return Ok(Successor::Same(permissions));
-        };
-        Delegate::from_parts(
-            vendor,
-            model,
-            self.effort.as_deref(),
-            self.account.as_deref(),
-            permissions,
-        )
-        .map(Successor::Named)
-        .wrap_err("invalid delegate arguments")
-    }
-
     /// The question, from wherever it was supplied, or `None` when none was.
     ///
     /// Unlike the other commands this never reads stdin, because the question is optional.

@@ -9,11 +9,9 @@ use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{
     AccountChoice, Delegate, Effort, ModelId, PermissionOptions, Permissions, Vendor,
 };
-use agentmux::run::{
-    Retention, RunError, RunLabel, RunStore, StartRequest, Successor, TURN_END_NOTICE,
-};
+use agentmux::run::{Retention, RunError, RunLabel, RunStore, StartRequest, TURN_END_NOTICE};
 use agentmux::testing::{Script, ScriptedLauncher, fixtures};
-use agentmux::vendor::claude::ClaudePermissions;
+use agentmux::vendor::claude::{ClaudePermissionMode, ClaudePermissions};
 use agentmux::vendor::codex::CodexPermissions;
 use googletest::prelude::*;
 
@@ -110,7 +108,7 @@ fn a_session_the_filter_keeps_refusing_continues_afresh() -> Result<()> {
     let fresh = harness.store.continue_fresh(
         &old.run_id,
         Some("Finish the limit check."),
-        Successor::Same(PermissionOptions::default()),
+        PermissionOptions::default(),
     )?;
     assert_that!(fresh.run_id, not(eq(&old.run_id)));
     assert_that!(fresh.continues, some(eq(&old.run_id)));
@@ -139,7 +137,7 @@ fn a_session_the_filter_keeps_refusing_continues_afresh() -> Result<()> {
             contains_substring(old.run_id.as_str()),
             contains_substring(copy.to_string_lossy().as_ref()),
             contains_substring("uncommitted work"),
-            contains_substring("a content filter kept refusing its turns"),
+            contains_substring("which a content filter kept refusing"),
             ends_with(
                 indoc::formatdoc! {"
                     Finish the limit check.
@@ -170,13 +168,17 @@ fn a_session_the_filter_keeps_refusing_continues_afresh() -> Result<()> {
     Ok(())
 }
 
-/// Another delegate the caller names takes the consultation up as a started one would: with the
-/// machine file's defaults and an environment of its own, in the same directory and under the same
-/// label, and it reads the old transcript, which names who ran before.
+/// A consultation is handed to another delegate by starting that one: it runs as the request says,
+/// with the machine file's defaults and nothing the old one was given, and it reads the old
+/// transcript, which names who ran before.
+///
+/// Claude may edit what `--add-dir` grants, which is its own copy of that transcript, so one that
+/// edits its working directory is admitted as any started one is.
 #[gtest]
-fn another_delegate_takes_a_consultation_up() -> Result<()> {
+fn another_delegate_takes_a_consultation_over() -> Result<()> {
     let harness = harness([
         Script::completed(fixtures::CODEX_HAPPY),
+        Script::completed(fixtures::CLAUDE_HAPPY),
         Script::completed(fixtures::CLAUDE_HAPPY),
     ])?;
     let config = harness.dir.path().join("home/.config/agentmux");
@@ -195,30 +197,32 @@ fn another_delegate_takes_a_consultation_up() -> Result<()> {
         "#},
     )
     .or_fail()?;
-    let mut started = request(codex()?)?;
-    started.env = BTreeMap::from([("PROBE".to_owned(), "old".to_owned())]);
-    let old = harness.store.start(&started)?;
+    let mut first = request(codex()?)?;
+    first.env = BTreeMap::from([("PROBE".to_owned(), "old".to_owned())]);
+    let old = harness.store.start(&first)?;
 
-    let claude = Delegate {
+    let mut second = request(Delegate {
         model: ModelId::parse("opus").or_fail()?,
         effort: None,
         account: AccountChoice::Default,
         isolation: None,
-        permissions: Permissions::Claude(ClaudePermissions::default()),
-    };
-    let fresh = harness.store.continue_fresh(
-        &old.run_id,
-        Some("Check that finding."),
-        Successor::Named(claude),
-    )?;
+        permissions: Permissions::Claude(ClaudePermissions {
+            permission_mode: Some(ClaudePermissionMode::AcceptEdits),
+            ..ClaudePermissions::default()
+        }),
+    })?;
+    second.question = "Check that finding.".to_owned();
+    second.label = Some(RunLabel::parse("CHECK yaml limits").or_fail()?);
+    let new = harness.store.start_continuing(&old.run_id, &second)?;
 
-    // Its own model rules and default effort, and nothing the old one was given for itself
-    assert_that!(fresh.delegate.vendor(), eq(Vendor::Claude));
-    assert_that!(fresh.delegate.model.as_str(), eq("claude-opus-5"));
+    // As the request and the machine file say
+    assert_that!(new.delegate.vendor(), eq(Vendor::Claude));
+    assert_that!(new.delegate.model.as_str(), eq("claude-opus-5"));
     assert_that!(
-        fresh.delegate.effort.as_ref().map(Effort::as_str),
+        new.delegate.effort.as_ref().map(Effort::as_str),
         some(eq("xhigh"))
     );
+    assert_that!(new.label, eq(&second.label));
     let launches = harness.launcher.launches();
     let [before, after] = launches.as_slice() else {
         return fail!("each consultation should have launched once");
@@ -226,14 +230,12 @@ fn another_delegate_takes_a_consultation_up() -> Result<()> {
     assert_that!(before.env.get("PROBE"), some(eq("old")));
     assert_that!(after.env.get("PROBE"), none());
 
-    // What it carries on: the place, the purpose, and the transcript, which names the old delegate
-    assert_that!(fresh.cwd, eq(&old.cwd));
-    assert_that!(fresh.label, eq(&old.label));
-    assert_that!(fresh.continues, some(eq(&old.run_id)));
-    let copy = copy_dir_of(&fresh.transcript_path)?.join("transcript.md");
+    // The handover: the brief, the transcript's copy, and the links both ways
+    let copy = copy_dir_of(&new.transcript_path)?.join("transcript.md");
     assert_that!(
         after.question,
         all![
+            contains_substring(format!("{}, whose last turn completed.", old.run_id)),
             contains_substring(copy.to_string_lossy().as_ref()),
             contains_substring("Check that finding."),
         ]
@@ -242,6 +244,14 @@ fn another_delegate_takes_a_consultation_up() -> Result<()> {
         std::fs::read_to_string(&copy).or_fail()?,
         contains_substring("- delegate: codex gpt-6-astra effort=high")
     );
+    assert_that!(new.continues, some(eq(&old.run_id)));
+    assert_that!(
+        harness.store.status(&old.run_id)?.continued_by,
+        some(eq(&new.run_id))
+    );
+
+    // Its follow-ups are its own, in the mode it was started in.
+    harness.store.follow_up(&new.run_id, "And the fix?")?;
     Ok(())
 }
 
@@ -253,11 +263,9 @@ fn a_fresh_session_with_no_question_carries_on() -> Result<()> {
         Script::completed(fixtures::CODEX_HAPPY),
     ])?;
     let old = harness.store.start(&request(codex()?)?)?;
-    harness.store.continue_fresh(
-        &old.run_id,
-        None,
-        Successor::Same(PermissionOptions::default()),
-    )?;
+    harness
+        .store
+        .continue_fresh(&old.run_id, None, PermissionOptions::default())?;
     let launches = harness.launcher.launches();
     let brief = launches.last().or_fail()?;
     assert_that!(
@@ -288,11 +296,10 @@ fn a_claude_delegate_may_read_the_old_transcript() -> Result<()> {
         permissions: Permissions::Claude(ClaudePermissions::default()),
     };
     let old = harness.store.start(&request(claude)?)?;
-    let fresh = harness.store.continue_fresh(
-        &old.run_id,
-        Some("go on"),
-        Successor::Same(PermissionOptions::default()),
-    )?;
+    let fresh =
+        harness
+            .store
+            .continue_fresh(&old.run_id, Some("go on"), PermissionOptions::default())?;
     let copy_dir = copy_dir_of(&fresh.transcript_path)?;
     let copy = std::fs::read_to_string(copy_dir.join("transcript.md")).or_fail()?;
 
@@ -337,11 +344,9 @@ fn a_running_consultation_is_not_continued_afresh() -> Result<()> {
     let harness = harness([Script::running("")])?;
     let old = harness.store.start(&request(codex()?)?)?;
     assert_that!(
-        harness.store.continue_fresh(
-            &old.run_id,
-            None,
-            Successor::Same(PermissionOptions::default())
-        ),
+        harness
+            .store
+            .continue_fresh(&old.run_id, None, PermissionOptions::default()),
         err(matches_pattern!(RunError::StillRunning { .. }))
     );
     assert_that!(harness.launcher.launches(), len(eq(1)));
@@ -357,11 +362,9 @@ async fn a_delegate_that_survived_its_cancellation_is_not_continued_beside() -> 
     let old = harness.store.start(&request(codex()?)?)?;
     harness.store.cancel(&old.run_id).await?;
     assert_that!(
-        harness.store.continue_fresh(
-            &old.run_id,
-            None,
-            Successor::Same(PermissionOptions::default())
-        ),
+        harness
+            .store
+            .continue_fresh(&old.run_id, None, PermissionOptions::default()),
         err(matches_pattern!(RunError::StillRunning { .. }))
     );
     assert_that!(harness.launcher.launches(), len(eq(1)));
@@ -391,18 +394,15 @@ fn a_fresh_session_takes_the_permissions_it_is_asked_for() -> Result<()> {
 
     // Past the built-in limit, refused before anything starts.
     assert_that!(
-        harness.store.continue_fresh(
-            &old.run_id,
-            None,
-            Successor::Same(sandbox(SandboxMode::DangerFullAccess))
-        ),
+        harness
+            .store
+            .continue_fresh(&old.run_id, None, sandbox(SandboxMode::DangerFullAccess)),
         err(displays_as(contains_substring("exceeds")))
     );
-    let fresh = harness.store.continue_fresh(
-        &old.run_id,
-        None,
-        Successor::Same(sandbox(SandboxMode::WorkspaceWrite)),
-    )?;
+    let fresh =
+        harness
+            .store
+            .continue_fresh(&old.run_id, None, sandbox(SandboxMode::WorkspaceWrite))?;
     assert_that!(
         fresh.delegate.permissions,
         matches_pattern!(Permissions::Codex(matches_pattern!(CodexPermissions {

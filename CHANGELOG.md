@@ -43,6 +43,12 @@
 - **`continue_fresh` can hand a consultation to another delegate, model or account:** name them with
   `delegate` and `model`, and the new one reads the old transcript and working tree.
 
+- **`start` and `ask` can take a settled consultation over with another delegate, model or account:**
+  with `continues` (`--continues`), the new one reads the old transcript and working tree first.
+
+- **A Claude consultation that continues another may edit its working directory,** where it was
+  refused in every mode but `plan`.
+
 ## v0.8.0
 
 - **Breaking: `wait` exits 13 for a completed turn that left work running,** where it exited 0;

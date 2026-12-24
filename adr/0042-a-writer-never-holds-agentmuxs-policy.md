@@ -40,8 +40,8 @@ handed as is.
 ## Consequences
 
 - A builder runs in a project directory, not the home.
-- A Claude continuation in an edit-permitting mode is refused; a new `start` that quotes what it
-  needs of the earlier consultation is not.
+- A Claude continuation in an edit-permitting mode was refused, until it was granted only its own
+  copy of the earlier transcript ([0066](0066-start-can-continue-a-consultation-with-another-delegate.md)).
 - Codex's `workspace_write` writes only what agentmux grants: `writable_roots` is pinned empty, so
   the user's configuration adds no place, and of the temporary directories it adds, `/tmp` and
   `TMPDIR` are excluded when they overlap the state directory or a machine-file location, either

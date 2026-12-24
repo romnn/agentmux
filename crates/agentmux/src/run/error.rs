@@ -73,8 +73,7 @@ pub enum RunError {
     #[error(
         "cannot launch {vendor}: it may write {}, which overlaps {}, {what}, so it could change \
          it. Choose a working directory apart from it, or ask for a mode that only reads: \
-         sandbox=\"read_only\", or permission_mode=\"plan\" for claude; a continuation that \
-         is refused can be a new `start` that quotes what it needs of the earlier consultation.",
+         sandbox=\"read_only\", or permission_mode=\"plan\" for claude.",
         cwd.display(),
         held.display()
     )]

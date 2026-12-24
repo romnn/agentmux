@@ -134,8 +134,8 @@ A new decision gets a record with the next number.
   turns inherit it.
 - [0029](0029-continue-in-a-fresh-session.md): A session that cannot go on is continued by a new
   consultation that reads the old one.
-- [0066](0066-continue-fresh-hands-a-consultation-to-a-named-delegate.md): `continue_fresh` hands a
-  consultation to a delegate the caller names, launched as `start` launches one.
+- [0066](0066-start-can-continue-a-consultation-with-another-delegate.md): `start` can
+  continue a consultation, which hands it to another delegate.
 - [0030](0030-refuse-to-launch-from-a-replaced-executable.md): A store refuses to launch once the
   executable it launches from has been replaced.
 - [0031](0031-spend-derived-from-vendor-reports.md): What a consultation spent is derived from the

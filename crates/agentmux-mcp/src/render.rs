@@ -471,8 +471,8 @@ fn recovery_advice(
             };
             return Cow::Owned(format!(
                 "Nothing to fix in your call, {window}. Retry with a different `account` — \
-                 {candidates}, listed below with what each has left — or `start` the same \
-                 question against another vendor."
+                 {candidates}, listed below with what each has left — or another vendor. \
+                 `start` with `continues` hands it over with this transcript."
             ));
         }
         if let Some(limit) = exhausted_window {
@@ -548,8 +548,8 @@ fn rate_limit_advice(limit: &UsageWindow) -> String {
     } else {
         format!(
             "Nothing to fix in your call, and waiting is not worth it: the window{window} does \
-             not reopen for {}. `start` the same question against another vendor, or against a \
-             model this account has not exhausted.",
+             not reopen for {}. `start` another vendor, or a model this account has not \
+             exhausted, with `continues` naming this consultation, so it reads this transcript.",
             duration(remaining)
         )
     }
@@ -568,8 +568,8 @@ fn fixed_advice(kind: FailureKind) -> &'static str {
              try again."
         }
         FailureKind::RateLimited => {
-            "Nothing to fix in your call. Wait, or `start` the same question against the other \
-             vendor."
+            "Nothing to fix in your call. Wait, or `start` another vendor with `continues` naming \
+             this consultation, so it reads this transcript."
         }
         FailureKind::BudgetExceeded => {
             "The account is out of credit or over a cap. Nothing to retry until that changes."

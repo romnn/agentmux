@@ -182,11 +182,21 @@ pub(super) struct Inherited<'a> {
 /// How a consultation comes to be started.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Admission<'a> {
-    /// By a caller's `start`, which takes the machine file's defaults for whatever it leaves out.
-    New,
-    /// By [`RunStore::continue_fresh`], continuing a consultation with a first question of its
-    /// own, as its newest turn ran or by a delegate the caller named.
-    Continuing(&'a Continuation),
+    /// By a caller's `start`, which takes the machine file's defaults for whatever it leaves out,
+    /// and may continue a consultation.
+    New(Option<&'a Continuation>),
+    /// By [`RunStore::continue_fresh`], continuing a consultation as its newest turn ran.
+    AsBefore(&'a Continuation),
+}
+
+impl<'a> Admission<'a> {
+    /// What the new consultation starts from, where it continues another.
+    fn continuation(self) -> Option<&'a Continuation> {
+        match self {
+            Self::New(continuation) => continuation,
+            Self::AsBefore(continuation) => Some(continuation),
+        }
+    }
 }
 
 /// What the machine's configuration decided about a requested delegate.
@@ -282,7 +292,7 @@ impl RunStore {
     /// Under a supervisor, a delegate that then cannot be started is a failed turn, kept with the
     /// reason.
     pub fn start(&self, request: &StartRequest) -> Result<RunStatus, RunError> {
-        self.begin(request, Admission::New)
+        self.begin(request, Admission::New(None))
     }
 
     /// Begin a consultation as `admission` says.
@@ -314,11 +324,7 @@ impl RunStore {
             delegate,
             rewritten_from,
         } = Self::pin_defaults(&request.delegate, &config, admission)?;
-        let continues = match admission {
-            Admission::New => None,
-            Admission::Continuing(continuation) => Some(&continuation.from),
-        };
-        self.refuse_writable_policy(&delegate, &cwd, continues)?;
+        self.refuse_writable_policy(&delegate, &cwd)?;
         let opencode_provider = config.opencode.selected_by(&delegate)?;
         // Refused before anything is written: a key the request carries would be recorded.
         if let Some(NamedProvider { id, provider }) = &opencode_provider
@@ -357,16 +363,13 @@ impl RunStore {
             cwd,
             retention: request.retention,
             created_at: Utc::now(),
-            continues: match admission {
-                Admission::New => None,
-                Admission::Continuing(continuation) => Some(continuation.from.clone()),
-            },
+            continues: admission
+                .continuation()
+                .map(|continuation| continuation.from.clone()),
         };
-        let question = match admission {
-            Admission::New => Ok(request.question.clone()),
-            Admission::Continuing(continuation) => {
-                continuation.brief_in(&self.continuation_dir(&run_id), &meta.cwd)
-            }
+        let question = match admission.continuation() {
+            None => Ok(request.question.clone()),
+            Some(continuation) => continuation.brief_in(&self.continuation_dir(&run_id), &meta.cwd),
         };
         let started = question.and_then(|question| {
             let question = with_turn_end_notice(&question);
@@ -444,9 +447,9 @@ impl RunStore {
     /// The permissions are filled from the machine file's defaults and held to its limits, and
     /// what the limits let run is what is recorded.
     ///
-    /// A consultation [continuing](Admission::Continuing) another as that one's newest turn ran
-    /// has neither an effort nor a permission it left to its CLI's own default filled from the
-    /// file's defaults now; only the model rules and the limits apply to it afresh.
+    /// One that runs [as another did before](Admission::AsBefore) runs as that one's newest turn
+    /// did, so neither an effort nor a permission it left to its CLI's own default is filled from
+    /// the file's defaults now; only the model rules and the limits apply to it afresh.
     ///
     /// # Errors
     ///
@@ -457,10 +460,7 @@ impl RunStore {
         config: &crate::config::Config,
         admission: Admission<'_>,
     ) -> Result<Pinned, RunError> {
-        let fill_defaults = match admission {
-            Admission::New => true,
-            Admission::Continuing(continuation) => continuation.by_named_delegate,
-        };
+        let fill_defaults = matches!(admission, Admission::New(_));
         let isolation = delegate.resolved_isolation(config);
         let mut pinned = delegate.clone();
         if pinned.account == AccountChoice::Default {
@@ -599,7 +599,7 @@ impl RunStore {
         }
         let ran_with = delegate.isolation;
         let delegate = delegate.with_options(overrides)?.held_to_limits(&config)?;
-        self.refuse_writable_policy(&delegate, &meta.cwd, meta.continues.as_ref())?;
+        self.refuse_writable_policy(&delegate, &meta.cwd)?;
         match delegate.permissions {
             // Isolation decides which home agy runs in, and so where its conversation is kept.
             Permissions::Agy { .. } if delegate.isolation != ran_with => {
@@ -864,11 +864,11 @@ impl RunStore {
         Ok(directory)
     }
 
-    /// Refuse a `delegate` that may write its working directory `cwd` when a directory it may
-    /// write holds agentmux's machine file, where one would be read, or its state directory.
+    /// Refuse a `delegate` that may write its working directory `cwd` when that holds agentmux's
+    /// machine file, where one would be read, or its state directory.
     ///
-    /// Those directories are `cwd`, and the prior run's directory a continuation of `continues` is
-    /// granted for a Claude delegate, whose `--add-dir` it may edit as it edits `cwd`.
+    /// Claude may also edit the directory `--add-dir` grants a consultation that continues
+    /// another, which holds only that consultation's own copy of the other's transcript.
     /// Every symlink on the way to the machine file or the state directory counts where the link
     /// is, which a writer could replace, and where it points.
     /// Codex's own writable roots are not checked here but pinned: see [`Self::codex_temp_roots`].
@@ -876,34 +876,28 @@ impl RunStore {
         &self,
         delegate: &Delegate,
         cwd: &Path,
-        continues: Option<&RunId>,
     ) -> Result<(), RunError> {
         if !delegate.writes_working_directory() {
             return Ok(());
         }
-        let mut writable = vec![cwd.to_path_buf()];
-        if delegate.vendor() == Vendor::Claude {
-            writable.extend(continues.map(|id| self.run_dir(id)));
-        }
+        let dir = resolved(cwd);
         let store = resolved(&self.root);
         let (store_links, machine_files) = self.protected_locations();
-        for dir in writable.iter().map(|dir| resolved(dir)) {
-            let refusal = |held: &Path, what| RunError::WorkingDirectoryHoldsPolicy {
-                vendor: delegate.vendor(),
-                cwd: dir.clone(),
-                held: held.to_path_buf(),
-                what,
-            };
-            // Inside the store too: there a delegate rewrites runs' records.
-            if dir.starts_with(&store) {
-                return Err(refusal(&store, "agentmux's state directory"));
-            }
-            if let Some(held) = store_links.iter().find(|path| path.starts_with(&dir)) {
-                return Err(refusal(held, "agentmux's state directory"));
-            }
-            if let Some(held) = machine_files.iter().find(|path| path.starts_with(&dir)) {
-                return Err(refusal(held, "where agentmux reads its machine file"));
-            }
+        let refusal = |held: &Path, what| RunError::WorkingDirectoryHoldsPolicy {
+            vendor: delegate.vendor(),
+            cwd: dir.clone(),
+            held: held.to_path_buf(),
+            what,
+        };
+        // Inside the store too: there a delegate rewrites runs' records.
+        if dir.starts_with(&store) {
+            return Err(refusal(&store, "agentmux's state directory"));
+        }
+        if let Some(held) = store_links.iter().find(|path| path.starts_with(&dir)) {
+            return Err(refusal(held, "agentmux's state directory"));
+        }
+        if let Some(held) = machine_files.iter().find(|path| path.starts_with(&dir)) {
+            return Err(refusal(held, "where agentmux reads its machine file"));
         }
         Ok(())
     }

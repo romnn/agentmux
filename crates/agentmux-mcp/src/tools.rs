@@ -6,9 +6,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agentmux::delegate::{Delegate, Vendor};
+use agentmux::delegate::Vendor;
 use agentmux::run::{
-    ListFilter, RunError, RunId, RunStore, SettledOrAsked, StartRequest, Successor, TurnRef,
+    ListFilter, RunError, RunId, RunStatus, RunStore, SettledOrAsked, StartRequest, TurnRef,
     parse_since,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -24,8 +24,7 @@ use serde::Deserialize;
 use strum::VariantArray as _;
 
 use crate::params::{
-    DelegateParams, ListParams, PermissionParams, QuestionParams, QuotaParams, invalid_delegate,
-    label, run_id, vendor_schema,
+    DelegateParams, ListParams, PermissionParams, QuestionParams, QuotaParams, label, run_id,
 };
 use crate::render;
 
@@ -236,65 +235,11 @@ pub struct ContinueFreshParams {
     #[schemars(with = "String")]
     pub question: Option<String>,
 
-    /// Hand the consultation to this CLI, or to the same one under another model or account.
-    /// Pass `model` with it.
-    /// It is launched as `start` launches one, with this machine's defaults for what you omit.
-    /// Omitted, the old consultation's delegate carries on.
-    #[serde(default)]
-    #[schemars(schema_with = "vendor_schema")]
-    pub delegate: Option<Vendor>,
-
-    /// The named delegate's model, as `start` takes it.
-    #[serde(default)]
-    #[schemars(with = "String")]
-    pub model: Option<String>,
-
-    /// The named delegate's reasoning effort, as `start` takes it.
-    #[serde(default)]
-    #[schemars(with = "String")]
-    pub effort: Option<String>,
-
-    /// The account the named delegate authenticates as, as `start` takes it.
-    #[serde(default)]
-    #[schemars(with = "String")]
-    pub account: Option<String>,
-
     /// Changes to the isolation or permissions the new consultation runs with; whatever is
-    /// omitted keeps what the old one's newest turn ran with, or takes this machine's default for
-    /// a delegate you name.
+    /// omitted keeps what the old one's newest turn ran with.
     #[serde(flatten)]
     #[schemars(flatten)]
     pub permissions: PermissionParams,
-}
-
-impl ContinueFreshParams {
-    /// Who runs the new consultation: the delegate the caller named, or the old one's.
-    ///
-    /// # Errors
-    ///
-    /// Returns an invalid-params error when a part of a delegate is given without its `delegate`
-    /// and `model`, and for what [`DelegateParams::build`](crate::params::DelegateParams::build)
-    /// refuses.
-    fn successor(&self) -> Result<Successor, ErrorData> {
-        let permissions = self.permissions.options()?;
-        match (self.delegate, &self.model, &self.effort, &self.account) {
-            (None, None, None, None) => Ok(Successor::Same(permissions)),
-            (Some(vendor), Some(model), effort, account) => Delegate::from_parts(
-                vendor,
-                model,
-                effort.as_deref(),
-                account.as_deref(),
-                permissions,
-            )
-            .map(Successor::Named)
-            .map_err(|error| invalid_delegate(&error)),
-            _ => Err(ErrorData::invalid_params(
-                "to continue with another delegate, model or account, pass both `delegate` and \
-                 `model`, with `effort` and `account` as `start` takes them",
-                None,
-            )),
-        }
-    }
 }
 
 /// Arguments for `wait`: which turn to wait for, and which page of the transcript to return.
@@ -399,22 +344,6 @@ fn text(body: String) -> CallToolResult {
 }
 
 /// The consultation `ask` and `start` begin.
-fn start_request(
-    delegate: &DelegateParams,
-    question: &QuestionParams,
-) -> Result<StartRequest, ErrorData> {
-    Ok(StartRequest {
-        delegate: delegate.build()?,
-        question: question.text()?,
-        cwd: question.working_dir()?,
-        retention: question.retention(),
-        env: question.environment(),
-        billing: delegate.billing,
-        force_codex_exec: delegate.force_codex_exec,
-        label: question.label()?,
-    })
-}
-
 fn wait(seconds: Option<u64>, default: u64) -> Duration {
     Duration::from_secs(seconds.unwrap_or(default).min(MAX_WAIT_SECONDS))
 }
@@ -458,10 +387,7 @@ impl AgentMux {
         &self,
         Parameters(params): Parameters<AskParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let status = self
-            .store
-            .start(&start_request(&params.delegate, &params.question)?)
-            .map_err(|error| run_error(&error))?;
+        let status = self.begin(&params.delegate, &params.question)?;
 
         self.store
             .wait_until_terminal(
@@ -484,10 +410,7 @@ impl AgentMux {
         &self,
         Parameters(params): Parameters<StartParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let status = self
-            .store
-            .start(&start_request(&params.delegate, &params.question)?)
-            .map_err(|error| run_error(&error))?;
+        let status = self.begin(&params.delegate, &params.question)?;
         Ok(text(render::status(&status)))
     }
 
@@ -714,32 +637,33 @@ impl AgentMux {
     }
 
     #[tool(
-        description = "Continue a consultation in a new one: when its own session cannot go on — \
+        description = "Continue a consultation in a new one when its own session cannot go on — \
                        typically when a content filter refused two or more turns in a row, which \
                        suggests the session's context rather than your wording is what it \
-                       refuses — or to hand it to another delegate, model or account. By itself \
-                       it runs as the old consultation's newest turn ran — delegate, account, \
-                       effort, permissions, working directory and label — under the model the \
-                       old one asked for and this machine's current model rules. The permission \
-                       changes it is given are applied as `follow_up` applies them, and an agy \
-                       delegate's `ignore_user_config` may change too, since the session is new. \
-                       With `delegate` and `model` it launches that delegate as `start` does, \
-                       keeping only the working directory, retention and label. The first \
-                       question gives the old transcript's path, says the working tree may hold \
-                       the old consultation's uncommitted work, and then asks `question`. Each \
-                       consultation's `status` names the other. Returns the new consultation's \
-                       id immediately, like `start`; collect it with `wait`."
+                       refuses. For another delegate, model or account, use `start` with \
+                       `continues` instead. Starts a new consultation run as the old one's newest turn ran — \
+                       delegate, account, effort, permissions, working directory and label — \
+                       with the permission changes it is given applied, as `follow_up` applies \
+                       them: what it is not given keeps what the newest turn ran with, and an agy \
+                       delegate's `ignore_user_config` may change, since the session is new. It \
+                       runs the model the old one asked for under this machine's current model \
+                       rules, and its first question gives the old transcript's path, says the \
+                       working tree may \
+                       hold the old consultation's uncommitted work, and then asks `question`. \
+                       Each consultation's `status` names the other. Returns the new \
+                       consultation's id immediately, like `start`; collect it with `wait`."
     )]
     fn continue_fresh(
         &self,
         Parameters(params): Parameters<ContinueFreshParams>,
     ) -> Result<CallToolResult, ErrorData> {
+        let overrides = params.permissions.options()?;
         let status = self
             .store
             .continue_fresh(
                 &run_id(&params.run_id)?,
                 params.question.as_deref(),
-                params.successor()?,
+                overrides,
             )
             .map_err(|error| run_error(&error))?;
         Ok(text(render::status(&status)))
@@ -988,6 +912,32 @@ async fn wait_reporting_progress<T>(
 }
 
 impl AgentMux {
+    /// Begin the consultation `ask` or `start` asks for, which may take over from another.
+    fn begin(
+        &self,
+        delegate: &DelegateParams,
+        question: &QuestionParams,
+    ) -> Result<RunStatus, ErrorData> {
+        let old_id = question.continues.as_deref().map(run_id).transpose()?;
+        let old = old_id.as_ref().map(|id| self.store.meta(id)).transpose();
+        let old = old.map_err(|error| run_error(&error))?;
+        let request = StartRequest {
+            delegate: delegate.build()?,
+            question: question.text()?,
+            cwd: question.working_dir(old.map(|meta| meta.cwd))?,
+            retention: question.retention(),
+            env: question.environment(),
+            billing: delegate.billing,
+            force_codex_exec: delegate.force_codex_exec,
+            label: question.label()?,
+        };
+        match &old_id {
+            Some(id) => self.store.start_continuing(id, &request),
+            None => self.store.start(&request),
+        }
+        .map_err(|error| run_error(&error))
+    }
+
     /// The transcript of a consultation once a wait has ended, or its state if it is still going.
     ///
     /// One reading of the files serves both, so the state and the page agree.
@@ -1425,14 +1375,14 @@ mod tests {
     use agentmux::delegate::SandboxMode;
     use agentmux::delegate::{AccountChoice, Delegate, Effort, Isolation, ModelId, Permissions};
     use agentmux::driver::mailbox::{Mailbox, SteerReply};
-    use agentmux::run::{Retention, RunStore, StartRequest};
+    use agentmux::run::{ListFilter, Retention, RunStore, StartRequest};
     use agentmux::testing::{Script, ScriptedLauncher};
     use agentmux::vendor::codex::CodexPermissions;
     use googletest::prelude::*;
     use rmcp::handler::server::wrapper::Parameters;
     use rmcp::model::ErrorCode;
 
-    use super::{AgentMux, ContinueFreshParams, SteerParams, Successor, Vendor};
+    use super::{AgentMux, ContinueFreshParams, SteerParams};
     use crate::params::QuotaParams;
 
     /// `continue_fresh` takes a permission change at the top level of its arguments, as
@@ -1447,47 +1397,6 @@ mod tests {
         assert_that!(
             params.permissions.options().or_fail()?.sandbox,
             some(eq(SandboxMode::DangerFullAccess))
-        );
-        Ok(())
-    }
-
-    /// Another delegate is named in full, by `delegate` and `model`: a part of one alone is
-    /// refused, rather than changing the old delegate or being dropped.
-    #[gtest]
-    fn continue_fresh_names_another_delegate_in_full() -> Result<()> {
-        let successor = |given: serde_json::Value| -> Result<_> {
-            let mut params = serde_json::json!({"run_id": "20261204T015502-26fcd5d5"});
-            let fields = params.as_object_mut().or_fail()?;
-            fields.extend(given.as_object().or_fail()?.clone());
-            let params: ContinueFreshParams = serde_json::from_value(params).or_fail()?;
-            Ok(params.successor())
-        };
-
-        let named = successor(serde_json::json!({
-            "delegate": "claude", "model": "opus", "account": "work",
-        }))?;
-        let Ok(Successor::Named(delegate)) = named else {
-            return fail!("the delegate should be the one named");
-        };
-        assert_that!(delegate.vendor(), eq(Vendor::Claude));
-        assert_that!(delegate.model.as_str(), eq("opus"));
-        assert_that!(delegate.effort, none());
-
-        for part in [
-            serde_json::json!({"delegate": "claude"}),
-            serde_json::json!({"model": "opus"}),
-            serde_json::json!({"account": "work"}),
-            serde_json::json!({"effort": "high"}),
-        ] {
-            let refused = successor(part)?;
-            assert_that!(
-                refused.map_err(|error| error.message),
-                err(contains_substring("pass both `delegate` and `model`"))
-            );
-        }
-        assert_that!(
-            successor(serde_json::json!({}))?,
-            ok(matches_pattern!(Successor::Same(_)))
         );
         Ok(())
     }
@@ -1867,6 +1776,40 @@ mod tests {
             reason = "holds the store's temporary directory until the test ends; never read"
         )]
         state_directory: tempfile::TempDir,
+    }
+
+    /// `start` with `continues` hands a settled consultation to the delegate it names, in the old
+    /// one's working directory unless the call names another.
+    #[gtest]
+    fn a_started_consultation_can_take_another_over() -> Result<()> {
+        let state = tempfile::tempdir().or_fail()?;
+        let project = tempfile::tempdir().or_fail()?;
+        let other = tempfile::tempdir().or_fail()?;
+        let settled = || Script::completed(agentmux::testing::fixtures::CLAUDE_HAPPY);
+        let launcher = Arc::new(ScriptedLauncher::new([settled(), settled(), settled()]));
+        let env = [("PATH".to_owned(), "/usr/bin".to_owned())].into();
+        let store = Arc::new(RunStore::open(state.path(), launcher, env).or_fail()?);
+        let server = AgentMux::new(Arc::clone(&store));
+        let start = |more: serde_json::Value| -> Result<_> {
+            let mut arguments = serde_json::json!({
+                "delegate": "claude", "model": "opus", "question": "Review it.",
+            });
+            let given = more.as_object().or_fail()?.clone();
+            arguments.as_object_mut().or_fail()?.extend(given);
+            let params = serde_json::from_value(arguments).or_fail()?;
+            server.start(Parameters(params)).or_fail()?;
+            let newest = store.list(1, &ListFilter::default()).or_fail()?;
+            store.status(&newest.first().or_fail()?.run_id).or_fail()
+        };
+
+        let old = start(serde_json::json!({"cwd": project.path()}))?;
+        let here = start(serde_json::json!({"continues": old.run_id}))?;
+        assert_that!(here.continues, some(eq(&old.run_id)));
+        assert_that!(here.cwd, eq(&old.cwd));
+
+        let elsewhere = start(serde_json::json!({"continues": old.run_id, "cwd": other.path()}))?;
+        assert_that!(elsewhere.cwd, not(eq(&old.cwd)));
+        Ok(())
     }
 
     /// A server over a store whose one Codex turn is running, driven over the app-server, with

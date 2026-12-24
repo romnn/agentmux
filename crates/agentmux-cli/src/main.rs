@@ -14,13 +14,14 @@ use std::time::Duration;
 use agentmux::delegate::Vendor;
 use agentmux::driver::mailbox::QuestionReply;
 use agentmux::launch::ProcessLauncher;
-use agentmux::run::{AutoResumePolicy, RunStore, StartRequest};
+use agentmux::run::{AutoResumePolicy, RunStatus, RunStore, StartRequest};
 use clap::Parser as _;
 use color_eyre::eyre::{Result, WrapErr as _, bail};
 use strum::VariantArray as _;
 
 use crate::cli::{
-    Cli, CodexLaunchArg, Command, ContinueFreshArgs, DelegateArgs, McpArgs, QuestionArgs, SteerArgs,
+    Cli, CodexLaunchArg, Command, ContinueFreshArgs, DelegateArgs, McpArgs, QuestionArgs, RunIdArg,
+    SteerArgs,
 };
 
 /// musl's allocator serialises enough under the multi-threaded runtime to show up in wall-clock
@@ -29,26 +30,35 @@ use crate::cli::{
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// The consultation `ask` and `start` begin.
+/// Begin the consultation `ask` or `start` asks for, which may take over from another.
 ///
 /// `--codex-launch exec` needs no field here: a store that drives nothing records `exec` on every
 /// consultation it starts.
-fn start_request(delegate: &DelegateArgs, question: &QuestionArgs) -> Result<StartRequest> {
-    Ok(StartRequest {
+fn begin(store: &RunStore, delegate: &DelegateArgs, question: &QuestionArgs) -> Result<RunStatus> {
+    let old_id = question.continues.as_ref().map(RunIdArg::id);
+    let old = old_id.map(|id| store.meta(id)).transpose()?;
+    let request = StartRequest {
         delegate: delegate.build()?,
         question: question.text()?,
-        cwd: question.working_dir()?,
+        cwd: question.working_dir(old.map(|meta| meta.cwd))?,
         retention: question.retention(),
         env: question.environment()?,
         billing: delegate.billing,
         force_codex_exec: false,
         label: question.label.clone(),
+    };
+    Ok(match old_id {
+        Some(id) => store.start_continuing(id, &request)?,
+        None => store.start(&request)?,
     })
 }
 
 fn continue_fresh(store: &RunStore, args: &ContinueFreshArgs, json: bool) -> Result<()> {
-    let status =
-        store.continue_fresh(args.run_id.id(), args.text()?.as_deref(), args.successor()?)?;
+    let status = store.continue_fresh(
+        args.run_id.id(),
+        args.text()?.as_deref(),
+        args.permissions.options()?,
+    )?;
     report::status(&status, json)
 }
 
@@ -150,7 +160,7 @@ async fn run_command(cli: Cli, store: RunStore) -> Result<()> {
         #[cfg(feature = "chat")]
         Command::Chat(args) => chat::run(store, *args, cli.json).await,
         Command::Ask(args) => {
-            let status = store.start(&start_request(&args.delegate, &args.question)?)?;
+            let status = begin(&store, &args.delegate, &args.question)?;
             let waited = store
                 .wait_until_terminal(&status.run_id, Duration::from_secs(args.wait))
                 .await?;
@@ -158,7 +168,7 @@ async fn run_command(cli: Cli, store: RunStore) -> Result<()> {
             exit_as(report::WaitStatus::of_turn(waited))
         }
         Command::Start(args) => {
-            let status = store.start(&start_request(&args.delegate, &args.question)?)?;
+            let status = begin(&store, &args.delegate, &args.question)?;
             report::status(&status, cli.json)
         }
         Command::Status(args) => report::status(&store.status(args.run_id.id())?, cli.json),
