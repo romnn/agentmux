@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::delegate::Vendor;
-use crate::quota::{Observation, Origin, PROBE_TIMEOUT, ProbeRequest, probe_command};
+use crate::quota::{Observation, Origin, PROBE_TIMEOUT, ProbeRequest, spawn_probe};
 
 /// Ask agy's `/usage` command, which it answers locally without spending a turn.
 ///
@@ -31,10 +31,7 @@ pub(crate) fn probe(request: &ProbeRequest<'_>) -> Observation {
 fn agy_usage(request: &ProbeRequest<'_>) -> Result<serde_json::Value, String> {
     let mut errors = tempfile::tempfile()
         .map_err(|error| format!("cannot make a file for `agy --print /usage`: {error}"))?;
-    let stderr = errors
-        .try_clone()
-        .map_err(|error| format!("cannot hand `agy --print /usage` its output: {error}"))?;
-    ask_usage(request, stderr).map_err(|reason| {
+    ask_usage(request, &errors).map_err(|reason| {
         if asked_to_sign_in(&mut errors) {
             NOT_SIGNED_IN.to_owned()
         } else {
@@ -49,7 +46,7 @@ fn agy_usage(request: &ProbeRequest<'_>) -> Result<serde_json::Value, String> {
 /// inherited a pipe could hold it open past the deadline, where a file is read for what it holds.
 fn ask_usage(
     request: &ProbeRequest<'_>,
-    stderr: std::fs::File,
+    stderr: &std::fs::File,
 ) -> Result<serde_json::Value, String> {
     use std::io::{Read as _, Seek as _};
     use std::process::Stdio;
@@ -57,18 +54,15 @@ fn ask_usage(
     let unavailable = |what: &str, error: std::io::Error| format!("{what}: {error}");
     let mut output = tempfile::tempfile()
         .map_err(|error| unavailable("cannot make a file for `agy --print /usage`", error))?;
-    let stdout = output
-        .try_clone()
-        .map_err(|error| unavailable("cannot hand `agy --print /usage` its output", error))?;
-    let mut command = probe_command(request, Vendor::Agy.program());
-    command
-        .args(["--print", "/usage", "--output-format", "json"])
-        .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(stderr);
-    let mut child = command
-        .spawn()
-        .map_err(|error| unavailable("cannot run `agy --print /usage`", error))?;
+    let mut child = spawn_probe(request, |command| {
+        command
+            .args(["--print", "/usage", "--output-format", "json"])
+            .stdin(Stdio::null())
+            .stdout(output.try_clone()?)
+            .stderr(stderr.try_clone()?)
+            .spawn()
+    })
+    .map_err(|error| unavailable("cannot run `agy --print /usage`", error))?;
 
     let deadline = std::time::Instant::now() + PROBE_TIMEOUT;
     let status = loop {

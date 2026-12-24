@@ -65,15 +65,6 @@ pub enum LaunchError {
         /// The directory that was asked for.
         path: PathBuf,
     },
-    /// The pipe the child was to read its input from could not be handed to it.
-    #[error("cannot hand `{program}` its input: {source}")]
-    Input {
-        /// The executable that was to read it.
-        program: String,
-        /// The underlying failure.
-        #[source]
-        source: std::io::Error,
-    },
     /// The delegate CLI could not be executed.
     #[error("cannot run `{program}`: {source}. Is it installed and on PATH?")]
     Spawn {
@@ -351,7 +342,7 @@ impl ProcessLauncher {
 
 /// A child's stdin, opened once for every attempt to start it.
 enum OpenedInput<'a> {
-    Question { file: File, path: &'a Path },
+    Question(File),
     Pipe(&'a std::io::PipeReader),
 }
 
@@ -421,10 +412,7 @@ impl Launcher for ProcessLauncher {
             });
         }
         let input = match spec.input {
-            LaunchInput::Question(path) => OpenedInput::Question {
-                file: open_read(path)?,
-                path,
-            },
+            LaunchInput::Question(path) => OpenedInput::Question(open_read(path)?),
             LaunchInput::Pipe(pipe) => OpenedInput::Pipe(pipe),
         };
         let stdout = open_append(spec.events)?;
@@ -437,39 +425,23 @@ impl Launcher for ProcessLauncher {
             scrub_billing_env(&mut env);
         }
 
-        let spawn = |program: &str| -> Result<Child, LaunchError> {
-            let clone = |file: &File, path: &Path| {
-                file.try_clone().map_err(|source| LaunchError::Io {
-                    path: path.to_owned(),
-                    source,
-                })
-            };
+        let program = spec.invocation.program();
+        let child = spawn_cli(program, |program| {
             let mut command = std::process::Command::new(program);
             command
                 .args(spec.invocation.args())
                 .current_dir(spec.cwd)
                 .stdin(match &input {
-                    OpenedInput::Question { file, path } => {
-                        std::process::Stdio::from(clone(file, path)?)
-                    }
-                    OpenedInput::Pipe(pipe) => {
-                        std::process::Stdio::from(pipe.try_clone().map_err(|source| {
-                            LaunchError::Input {
-                                program: program.to_owned(),
-                                source,
-                            }
-                        })?)
-                    }
+                    OpenedInput::Question(file) => std::process::Stdio::from(file.try_clone()?),
+                    OpenedInput::Pipe(pipe) => std::process::Stdio::from(pipe.try_clone()?),
                 })
-                .stdout(clone(&stdout, spec.events)?)
-                .stderr(clone(&stderr, spec.stderr)?);
-            // env_clear plus the allowlist the delegate built.
-            // Never a denylist: the host that launched agentmux is itself an agent session, and
-            // its environment carries that session's identity.
-            command.env_clear();
-            for (key, value) in &env {
-                command.env(key, value);
-            }
+                .stdout(stdout.try_clone()?)
+                .stderr(stderr.try_clone()?)
+                // env_clear plus the allowlist the delegate built.
+                // Never a denylist: the host that launched agentmux is itself an agent session,
+                // and its environment carries that session's identity.
+                .env_clear()
+                .envs(&env);
             #[cfg(unix)]
             command.process_group(0);
             // Detached from this process's console and its Ctrl+C, the Windows counterpart of a
@@ -477,35 +449,21 @@ impl Launcher for ProcessLauncher {
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt as _;
-                /// `DETACHED_PROCESS`: no console is inherited.
-                const DETACHED_PROCESS: u32 = 0x0000_0008;
+                /// `CREATE_NO_WINDOW`: a console of its own, without a window.
+                ///
+                /// Not `DETACHED_PROCESS`, which gives it none: Windows then opens one, with a
+                /// window, for every console program it starts.
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
                 /// `CREATE_NEW_PROCESS_GROUP`: a console Ctrl+C is not delivered to it.
                 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-                command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+                command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
             }
-            command.spawn().map_err(|source| LaunchError::Spawn {
-                program: program.to_owned(),
-                source,
-            })
-        };
-
-        keep_std_handles_from_children();
-        let program = spec.invocation.program();
-        let child = match spawn(program) {
-            Ok(child) => child,
-            // An npm-installed CLI on Windows is a `.cmd` shim, which `Command` does not find
-            // by its bare name.
-            #[cfg(windows)]
-            Err(LaunchError::Spawn { source, .. })
-                if source.kind() == std::io::ErrorKind::NotFound =>
-            {
-                spawn(&format!("{program}.cmd")).map_err(|_| LaunchError::Spawn {
-                    program: program.to_owned(),
-                    source,
-                })?
-            }
-            Err(error) => return Err(error),
-        };
+            command.spawn()
+        })
+        .map_err(|source| LaunchError::Spawn {
+            program: program.to_owned(),
+            source,
+        })?;
         let pid = child.id();
         // Read before the handle is put away, so a child that has already exited is still a
         // zombie holding its pid and its start time is still on record.
@@ -740,10 +698,14 @@ cfg_select! {
 
 /// Start a vendor's CLI by its bare name through `spawn`, or by the `.cmd` shim npm installs it as
 /// on Windows, which `Command` does not find by that name.
+///
+/// Every CLI is started through this, so none is handed this process's own standard handles, which
+/// may be a caller's pipes or a turn's capture files.
 pub(crate) fn spawn_cli<T>(
     program: &str,
     spawn: impl Fn(&str) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
+    keep_std_handles_from_children();
     match spawn(program) {
         Err(error) if cfg!(windows) && error.kind() == std::io::ErrorKind::NotFound => {
             spawn(&format!("{program}.cmd")).map_err(|_| error)
@@ -786,8 +748,7 @@ pub(crate) fn keep_std_handles_from_children() {
             std::io::stderr().as_raw_handle(),
         ];
         for handle in handles {
-            // A process without one, such as a detached supervisor's missing console, has none to
-            // keep.
+            // A process without one, such as one that has no console, has none to keep.
             if handle.is_null() {
                 continue;
             }
@@ -923,7 +884,7 @@ fn run_bounded(
     // the CLI itself has exited, and reading it would then outlast the deadline, where a file is
     // read for what it holds.
     let mut output_file = tempfile::tempfile().ok()?;
-    let spawn = |program: &str| {
+    let mut child = spawn_cli(invocation.program(), |program| {
         std::process::Command::new(program)
             .args(args)
             .current_dir(cwd)
@@ -933,15 +894,8 @@ fn run_bounded(
             .stdout(Stdio::from(output_file.try_clone()?))
             .stderr(Stdio::null())
             .spawn()
-    };
-    keep_std_handles_from_children();
-    let program = invocation.program();
-    let spawned = spawn(program);
-    // An npm-installed CLI on Windows is a `.cmd` shim, which `Command` does not find by its bare
-    // name.
-    #[cfg(windows)]
-    let spawned = spawned.or_else(|_| spawn(&format!("{program}.cmd")));
-    let mut child = spawned.ok()?;
+    })
+    .ok()?;
 
     let deadline = std::time::Instant::now() + timeout;
     loop {

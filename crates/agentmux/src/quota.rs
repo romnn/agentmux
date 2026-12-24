@@ -379,8 +379,9 @@ impl QuotaProbe for SystemProbe {
     }
 }
 
-/// The environment a probe child runs with: the delegate's own base, plus the directory that
-/// selects the account.
+/// Start the vendor's CLI for a probe through `spawn`, which adds the arguments and stdio.
+///
+/// Its environment is the delegate's own base, plus the directory that selects the account.
 ///
 /// The same base as a delegate, so a probe on a managed network has the proxy and CA settings a
 /// delegate has, and a probe on Windows has what a process there needs to start at all.
@@ -388,18 +389,20 @@ impl QuotaProbe for SystemProbe {
 /// A probe reads a usage window and never needs a key, so its environment is scrubbed of every
 /// billing variable whatever the account says: the probe of an account on API pricing is never
 /// spawned at all, because [`ProbeTarget::NoSubscriptionWindow`] is answered without one.
-pub(crate) fn probe_command(request: &ProbeRequest<'_>, program: &str) -> std::process::Command {
-    crate::launch::keep_std_handles_from_children();
-    let mut command = std::process::Command::new(program);
-    command.env_clear();
+pub(crate) fn spawn_probe(
+    request: &ProbeRequest<'_>,
+    spawn: impl Fn(&mut std::process::Command) -> std::io::Result<std::process::Child>,
+) -> std::io::Result<std::process::Child> {
     let mut env = base_env(request.host_env);
     scrub_billing_env(&mut env);
-    for (key, value) in env {
-        command.env(key, value);
-    }
-    if let (Some(dir), Some(vars)) = (request.target.config_dir(), credential_vars(request.vendor))
-    {
-        command.env(vars.config_dir, dir);
-    }
-    command
+    crate::launch::spawn_cli(request.vendor.program(), |program| {
+        let mut command = std::process::Command::new(program);
+        command.env_clear().envs(&env);
+        if let (Some(dir), Some(vars)) =
+            (request.target.config_dir(), credential_vars(request.vendor))
+        {
+            command.env(vars.config_dir, dir);
+        }
+        spawn(&mut command)
+    })
 }

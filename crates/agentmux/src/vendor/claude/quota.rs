@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::config::home_dir;
 use crate::delegate::{Vendor, is_billing_env_name};
 use crate::quota::{
-    Observation, Origin, PROBE_TIMEOUT, ProbeRequest, ProbeTarget, Refresh, probe_command,
+    Observation, Origin, PROBE_TIMEOUT, ProbeRequest, ProbeTarget, Refresh, spawn_probe,
 };
 
 /// The window a Claude identity's environment, `env`, lets a probe read.
@@ -159,13 +159,14 @@ enum RefreshProcessOutcome {
 fn refresh_claude_cache(request: &ProbeRequest<'_>) -> RefreshProcessOutcome {
     use std::process::Stdio;
 
-    let mut command = probe_command(request, Vendor::Claude.program());
-    command.args(["--print", "/usage", "--output-format", "text"]);
-    let child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let child = spawn_probe(request, |command| {
+        command
+            .args(["--print", "/usage", "--output-format", "text"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    });
     let mut child = match child {
         Ok(child) => child,
         Err(error) => {

@@ -280,9 +280,6 @@ pub(crate) fn spawn_server(
     for (name, value) in child_env {
         env.insert(crate::config::canonical_env_name(name), value.clone());
     }
-    // The driver's own stdio is the turn's capture files, which the server must not hold beyond
-    // what it is given.
-    crate::launch::keep_std_handles_from_children();
     crate::launch::spawn_cli(program, |program| {
         let (input, to_server) = std::io::pipe()?;
         let child = std::process::Command::new(program)

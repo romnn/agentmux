@@ -183,7 +183,6 @@ impl Query<'_> {
         let cannot_run = |error: std::io::Error| format!("cannot run `{program}`: {error}");
         let mut errors = tempfile::tempfile().map_err(cannot_run)?;
         let stderr = errors.try_clone().map_err(cannot_run)?;
-        crate::launch::keep_std_handles_from_children();
         let deadline = Instant::now() + LISTING_TIMEOUT;
         let mut child = crate::launch::spawn_cli(program, |program| {
             Command::new(program)

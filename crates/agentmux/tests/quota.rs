@@ -763,6 +763,41 @@ fn a_probe_child_is_given_no_billing_credentials() -> Result<()> {
     Ok(())
 }
 
+/// On Windows a CLI that only a `.cmd` shim leads to, as npm installs one, is asked like any other.
+///
+/// agy stands in for the npm-installed CLIs: every probe starts its CLI the same way, and the
+/// workspace builds a `codex` of its own that Windows could find first.
+#[cfg(windows)]
+#[gtest]
+fn a_cli_behind_a_cmd_shim_is_asked() -> Result<()> {
+    let bin = tempfile::tempdir().or_fail()?;
+    std::fs::write(bin.path().join("agy.cmd"), r#"@type "%~dp0usage.json""#).or_fail()?;
+    std::fs::write(
+        bin.path().join("usage.json"),
+        agentmux::testing::fixtures::AGY_USAGE,
+    )
+    .or_fail()?;
+    // Windows names the variable `Path`, and compares names ignoring case.
+    let mut env: BTreeMap<String, String> = std::env::vars()
+        .map(|(name, value)| (name.to_ascii_uppercase(), value))
+        .collect();
+    env.insert("PATH".to_owned(), bin.path().display().to_string());
+
+    let observation = SystemProbe.probe(&ProbeRequest {
+        vendor: Vendor::Agy,
+        target: ProbeTarget::Window { config_dir: None },
+        host_env: &env,
+    });
+    assert_that!(
+        observation,
+        matches_pattern!(Observation::Reported {
+            origin: matches_pattern!(Origin::Live),
+            payload: anything(),
+        })
+    );
+    Ok(())
+}
+
 /// What the real agy probe reports when `agy` on `PATH` prints `output`, writes `errors` to its
 /// standard error and exits with `status`, and the `HOME` it ran in.
 #[cfg(unix)]
