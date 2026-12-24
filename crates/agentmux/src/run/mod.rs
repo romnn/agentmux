@@ -122,7 +122,7 @@ use crate::accounting::Accounting;
 use crate::delegate::{AccountChoice, Billing, SessionRef, Vendor};
 use crate::launch::{Launched, Launcher, Liveness};
 use crate::stream::TurnInput;
-use crate::transcript::{Outcome, Transcript, TurnState};
+use crate::transcript::{Outcome, Transcript, Turn, TurnState};
 
 use executable::Executable;
 use layout::{TurnDir, create_private_dir};
@@ -565,6 +565,7 @@ impl RunStore {
             state.newest.as_ref().map_or(0, |newest| newest.index),
         );
         let outcome = state.transcript.outcome();
+        let turns = &state.transcript.turns;
         let quota = self.quota_for_failure(&turn, &meta, &outcome);
         let delegate_stderr = failure_stderr(&outcome, state.newest.as_ref(), &turn);
 
@@ -589,6 +590,7 @@ impl RunStore {
             },
             delegate,
             cwd: meta.cwd.clone(),
+            activity: turns.last().and_then(Turn::activity).cloned(),
             elapsed: elapsed_since(meta.created_at, &outcome, state.last_activity),
             created_at: meta.created_at,
             turns: u32::try_from(state.transcript.turns.len()).unwrap_or(u32::MAX),
@@ -618,14 +620,8 @@ impl RunStore {
                 .iter()
                 .rev()
                 .find_map(|turn| turn.usage_window.clone()),
-            broke_continuity: state
-                .transcript
-                .turns
-                .iter()
-                .any(|turn| turn.broke_continuity),
-            has_undecoded_app_server_messages: state
-                .transcript
-                .turns
+            broke_continuity: turns.iter().any(|turn| turn.broke_continuity),
+            has_undecoded_app_server_messages: turns
                 .iter()
                 .any(|turn| turn.has_undecoded_app_server_messages),
             transcript_path: self.transcript_path(run_id),

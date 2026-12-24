@@ -23,7 +23,9 @@ use crate::run::{
     AUTO_RESUME_QUESTION, AutoResume, HookReopening, RunStatus, TurnLeftRunning, TurnQuestion,
     describe_delegate,
 };
-use crate::transcript::{EarlierFailure, FailureKind, Outcome, ResumeReason, UsageWindow};
+use crate::transcript::{
+    Activity, EarlierFailure, FailureKind, Outcome, ResumeReason, UsageWindow,
+};
 use crate::vendor::{agy, claude, codex};
 
 /// Render pending follow-ups for clients that show the consultation as text.
@@ -455,6 +457,31 @@ pub fn duration(duration: std::time::Duration) -> String {
 
 /// How many per-turn lines [`spend_lines`] prints at most, newest kept.
 const MAX_SPEND_LINES: usize = 10;
+
+/// What a running delegate's CLI says it is busy with, in one line.
+#[must_use]
+pub fn activity_line(activity: &Activity) -> String {
+    let compacting = activity
+        .compacting
+        .then(|| "summarizing the conversation to make room in the model's context".to_owned());
+    let retrying = activity.retry.as_ref().map(|retry| {
+        let of = retry
+            .max_attempts
+            .map_or_else(String::new, |most| format!(" of {most}"));
+        let at = retry.next_at.map_or_else(String::new, |at| {
+            format!(" at {}", at.format("%Y-%m-%d %H:%M:%S UTC"))
+        });
+        format!(
+            "asking the model again{at}, attempt {}{of}, after: {}",
+            retry.attempt, retry.reason
+        )
+    });
+    compacting
+        .into_iter()
+        .chain(retrying)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
 
 /// What the consultation spent across all its turns, as one line.
 ///

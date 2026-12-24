@@ -45,7 +45,7 @@
 
 use std::fmt::Write as _;
 
-use chrono::DateTime;
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -55,7 +55,7 @@ use crate::stream::{
     Fold, InputTaken, MALFORMED_LINE, StreamInput, TurnInput, classify_reported, complete_lines,
 };
 use crate::transcript::{
-    FailureKind, Message, Outcome, Role, SpendReport, Turn, Usage, UsageWindow,
+    Activity, FailureKind, Message, Outcome, Retry, Role, SpendReport, Turn, Usage, UsageWindow,
 };
 
 /// The prefix the CLI puts on a `user` message a blocking hook injected.
@@ -162,10 +162,42 @@ enum SystemEvent {
     TaskUpdated {},
     BackgroundTasksChanged {},
     SessionStateChanged {},
-    /// That the CLI is requesting a model call, written beside the streamed response.
-    Status {},
+    /// What the CLI is doing: `compacting`, `requesting` a model call, or `null` once either is
+    /// over.
+    Status {
+        status: Option<String>,
+    },
+    /// Where a compaction cut the conversation.
+    CompactBoundary {},
+    /// A model request that failed and is made again after a delay.
+    ApiRetry(ApiRetry),
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiRetry {
+    attempt: u64,
+    max_retries: Option<u64>,
+    retry_delay_ms: Option<i64>,
+    #[serde(default)]
+    error: String,
+    written_at: Option<DateTime<Utc>>,
+}
+
+impl From<ApiRetry> for Retry {
+    fn from(retry: ApiRetry) -> Self {
+        let delay = retry.retry_delay_ms.and_then(TimeDelta::try_milliseconds);
+        Self {
+            attempt: retry.attempt,
+            max_attempts: retry.max_retries,
+            next_at: retry
+                .written_at
+                .zip(delay)
+                .and_then(|(written, delay)| written.checked_add_signed(delay)),
+            reason: retry.error,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -524,8 +556,21 @@ fn fold_system(
         | SystemEvent::TaskNotification {}
         | SystemEvent::TaskUpdated {}
         | SystemEvent::BackgroundTasksChanged {}
-        | SystemEvent::Status {}
+        | SystemEvent::CompactBoundary {}
         | SystemEvent::SessionStateChanged {} => return,
+        SystemEvent::Status { status } => {
+            match status.as_deref() {
+                Some("compacting") => turn.activity.compacting = true,
+                // Over, and with it any retry of its own request.
+                None if turn.activity.compacting => turn.activity = Activity::default(),
+                _ => {}
+            }
+            return;
+        }
+        SystemEvent::ApiRetry(retry) => {
+            turn.activity.retry = Some(retry.into());
+            return;
+        }
     };
     let first = !std::mem::replace(announced, true);
     if let Some(parsed) = init
@@ -653,17 +698,14 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
                     &mut announced,
                 );
             }
+            // A subagent's messages are not the delegate's.
+            Event::Assistant(event) | Event::User(event) if event.parent_tool_use_id.is_some() => {}
             Event::Assistant(event) => {
-                if event.parent_tool_use_id.is_some() {
-                    continue;
-                }
                 went_on(&mut last_result, &mut turn);
+                turn.activity.retry = None;
                 delegate = fold_assistant(event, &mut turn, reopened, &mut streaming);
             }
             Event::User(event) => {
-                if event.parent_tool_use_id.is_some() {
-                    continue;
-                }
                 went_on(&mut last_result, &mut turn);
                 fold_user(
                     event,
@@ -680,6 +722,7 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
             Event::ToolProgress {} | Event::CommandLifecycle {} | Event::Control {} => {}
             Event::RateLimitEvent(event) => fold_rate_limit(&mut turn, event),
             Event::Result(event) => {
+                turn.activity = Activity::default();
                 let outcome =
                     fold_result(&event, &mut turn, &mut session, &mut cli_version, reopened);
                 if matches!(outcome, Outcome::Completed { .. }) {
@@ -726,7 +769,11 @@ fn fold_partial(
         return;
     }
     match event.event {
-        ApiStreamEvent::MessageStart {} => streaming.clear(),
+        // The model answers, which is all that says a retry worked.
+        ApiStreamEvent::MessageStart {} => {
+            turn.activity.retry = None;
+            streaming.clear();
+        }
         ApiStreamEvent::ContentBlockDelta { delta } => match delta {
             ContentDelta::TextDelta { text } if !reopened => streaming.push_str(&text),
             ContentDelta::TextDelta { .. }

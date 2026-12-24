@@ -538,6 +538,35 @@ impl UnrecognisedEvents {
     }
 }
 
+/// What a delegate's CLI reports it is busy with while it adds nothing to its answer.
+///
+/// The two are apart because a CLI can retry the request that a compaction makes.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub struct Activity {
+    /// The failed model request the CLI is making again, inside the turn.
+    ///
+    /// Not the turn agentmux starts after a failed one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry: Option<Retry>,
+    /// Whether it is summarizing the conversation to make room in the model's context.
+    pub compacting: bool,
+}
+
+/// A model request that failed and that a delegate's CLI makes again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Retry {
+    /// Which attempt this is, counted from 1.
+    pub attempt: u64,
+    /// How many the CLI makes before it gives up, when it says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_attempts: Option<u64>,
+    /// When the CLI scheduled it for, when it says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_at: Option<DateTime<Utc>>,
+    /// Why the last request failed, in the CLI's words.
+    pub reason: String,
+}
+
 /// One question put to the delegate and everything that came back.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Turn {
@@ -588,6 +617,11 @@ pub struct Turn {
     /// question is asked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage_window: Option<UsageWindow>,
+    /// What the CLI last said it was busy with; read it through [`Self::activity`].
+    ///
+    /// Not part of a transcript, which keeps what happened and not what is going on.
+    #[serde(skip)]
+    pub(crate) activity: Activity,
     /// The model identifier the vendor itself reported using, when it reported one.
     ///
     /// A requested identifier can be an alias the vendor expands — `sonnet` arrives as
@@ -758,6 +792,7 @@ impl Turn {
             unrecognised: UnrecognisedEvents::default(),
             has_undecoded_app_server_messages: false,
             usage_window: None,
+            activity: Activity::default(),
             resolved_model: None,
             broke_continuity: false,
             recovered: None,
@@ -785,6 +820,13 @@ impl Turn {
         if let Some(message) = self.collect_questions(prompts, asked_at, request_id) {
             self.messages.push(message);
         }
+    }
+
+    /// What the CLI is busy with instead of the answer, while the turn runs.
+    #[must_use]
+    pub fn activity(&self) -> Option<&Activity> {
+        let busy = self.outcome == Outcome::Running && self.activity != Activity::default();
+        busy.then_some(&self.activity)
     }
 
     /// Append questions recovered after the terminal footer may have been published.

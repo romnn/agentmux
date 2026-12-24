@@ -417,7 +417,8 @@ impl AgentMux {
         description = "Report how a consultation is doing: state, elapsed time, message count, \
                        what it spent in tokens and list price, in total and turn by turn, and \
                        whether anything happened that makes the transcript need careful reading. \
-                       Cheap; safe to poll."
+                       A quiet delegate may be asking an overloaded model again or compacting its \
+                       context, which it says where the CLI does. Cheap; safe to poll."
     )]
     fn status(
         &self,

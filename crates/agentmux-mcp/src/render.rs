@@ -96,6 +96,9 @@ pub fn header(status: &RunStatus, caller: Caller, page: Option<&TranscriptPage>)
         messages = status.message_count,
     };
     out.push('\n');
+    if let Some(activity) = &status.activity {
+        let _ = writeln!(out, "activity:   {}", report::activity_line(activity));
+    }
     let _ = write!(out, "usage:      {}", report::usage_line(status));
     for line in report::spend_lines(status) {
         out.push('\n');

@@ -1129,3 +1129,50 @@ fn questions_the_delegate_asked_are_said_above_the_transcript() -> Result<()> {
     );
     Ok(())
 }
+
+/// A Claude that is asking its overloaded model again says so while it runs, and no longer once
+/// the turn is over, whatever the CLI last said.
+#[gtest]
+fn status_says_that_the_delegates_cli_is_retrying() -> Result<()> {
+    let retry = indoc::indoc! {r#"
+        {"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"retry_delay_ms":1500,"error":"overloaded","written_at":"2026-12-24T12:30:22.500Z"}
+    "#};
+    let dir = tempfile::tempdir().or_fail()?;
+    let store = RunStore::open(
+        dir.path(),
+        Arc::new(ScriptedLauncher::new([Script::running(retry)])),
+        env(dir.path()),
+    )
+    .or_fail()?;
+    let running = store
+        .start(&StartRequest {
+            delegate: Delegate {
+                model: ModelId::parse("opus").or_fail()?,
+                effort: None,
+                account: AccountChoice::Default,
+                isolation: None,
+                permissions: Permissions::Claude(ClaudePermissions::default()),
+            },
+            question: "q".to_owned(),
+            cwd: dir.path().to_path_buf(),
+            retention: Retention::Ttl,
+            env: BTreeMap::new(),
+            billing: None,
+            force_codex_exec: false,
+            label: None,
+        })
+        .or_fail()?;
+    assert_that!(
+        agentmux_mcp::render::status(&running),
+        contains_substring(
+            "activity:   asking the model again at 2026-12-24 12:30:24 UTC, attempt 2 of 10, after: overloaded\n"
+        )
+    );
+
+    let (_store, settled, _dir) = consult_claude(retry, "opus")?;
+    assert_that!(
+        agentmux_mcp::render::status(&settled),
+        not(contains_substring("activity:"))
+    );
+    Ok(())
+}
