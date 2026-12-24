@@ -485,9 +485,24 @@ follow-up, such as `sandbox` (`--sandbox`), and what it is not given keeps what 
 consultation's newest turn ran with; unlike a follow-up, it may change an agy delegate's
 `ignore_user_config`, since it starts a new session. The new consultation's `meta.json` records
 `continues`, the old one's `continued-by.json` names its successor, and each one's `status` points
-at the other. A Claude delegate is given `--add-dir` for the old consultation's directory, so it
+at the other. A Claude delegate is given `--add-dir` for its copy of the old transcript, so it
 can read the transcript; an agy delegate reads the whole disk anyway. Why it works this way is in
 [ADR 0029](adr/0029-continue-in-a-fresh-session.md).
+
+### Handing a consultation to another delegate
+
+When an account runs out of quota, or another model should take a finished consultation up, start
+that one with `continues` (`--continues`):
+
+```bash
+agentmux start --continues <run-id> --delegate claude --model opus 'Check the last finding.'
+```
+
+The new delegate gets the old transcript and working tree as `continue_fresh` gives them, and each
+consultation's `status` names the other. Everything else is as for any `start`: the delegate,
+account, permissions and label are the ones you give, and only the working directory defaults to the
+old consultation's. A pending automatic resume of the old one has to be cancelled first. Why is in
+[ADR 0066](adr/0066-start-can-continue-a-consultation-with-another-delegate.md).
 
 ### Environment
 

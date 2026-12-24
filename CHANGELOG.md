@@ -40,6 +40,12 @@
 - **A question agy asks over ACP can be answered while the turn runs,** with `steer --reply-to` as for
   Claude and opencode, where it was declined at once; the transcript shows its options.
 
+- **`start` and `ask` can take a settled consultation over with another delegate, model or account:**
+  with `continues` (`--continues`), the new one reads the old transcript and working tree first.
+
+- **A Claude consultation that continues another may edit its working directory,** where it was
+  refused in every mode but `plan`.
+
 ## v0.8.0
 
 - **Breaking: `wait` exits 13 for a completed turn that left work running,** where it exited 0;

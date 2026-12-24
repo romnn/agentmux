@@ -463,8 +463,16 @@ pub struct QuestionArgs {
     #[arg(long, short = 'f', conflicts_with = "question")]
     pub file: Option<PathBuf>,
 
+    /// A settled consultation this one takes over from, such as one whose account ran out of
+    /// quota: the delegate named here first reads its transcript and working tree.
+    /// Each one's `status` names the other, and nothing else is taken over.
+    /// `cancel` a pending automatic resume of the old one first.
+    #[arg(long, value_name = "RUN_ID")]
+    pub continues: Option<RunIdArg>,
+
     /// The directory the delegate reads the project from.
-    /// Defaults to the current directory.
+    /// Defaults to that of the consultation it `--continues`, and otherwise to the current
+    /// directory.
     #[arg(long, short = 'C')]
     pub cwd: Option<PathBuf>,
 
@@ -501,7 +509,8 @@ impl QuestionArgs {
         supplied_text(self.question.as_deref(), self.file.as_deref())
     }
 
-    /// The directory the delegate reads from, made absolute.
+    /// The directory the delegate reads from, made absolute: `--cwd`, or else `continued`, that
+    /// of the consultation this one takes over from, or else the current directory.
     ///
     /// Absolute because the consultation outlives this process: a follow-up from another
     /// directory must read the same checkout, and a path recorded relative to this one would
@@ -511,11 +520,14 @@ impl QuestionArgs {
     ///
     /// Returns an error when the current directory cannot be determined, or `--cwd` is not a
     /// directory.
-    pub fn working_dir(&self) -> Result<PathBuf> {
-        let dir = match &self.cwd {
-            Some(dir) => std::path::absolute(dir)
+    pub fn working_dir(&self, continued: Option<PathBuf>) -> Result<PathBuf> {
+        let dir = match (&self.cwd, continued) {
+            (Some(dir), _) => std::path::absolute(dir)
                 .wrap_err_with(|| format!("resolving --cwd {}", dir.display()))?,
-            None => std::env::current_dir().wrap_err("determining the working directory")?,
+            (None, Some(continued)) => continued,
+            (None, None) => {
+                std::env::current_dir().wrap_err("determining the working directory")?
+            }
         };
         if !dir.is_dir() {
             bail!(

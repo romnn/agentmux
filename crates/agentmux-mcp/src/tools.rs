@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use agentmux::delegate::Vendor;
 use agentmux::run::{
-    ListFilter, RunError, RunId, RunStore, SettledOrAsked, StartRequest, TurnRef, parse_since,
+    ListFilter, RunError, RunId, RunStatus, RunStore, SettledOrAsked, StartRequest, TurnRef,
+    parse_since,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -342,23 +343,6 @@ fn text(body: String) -> CallToolResult {
     CallToolResult::success(vec![ContentBlock::text(body)])
 }
 
-/// The consultation `ask` and `start` begin.
-fn start_request(
-    delegate: &DelegateParams,
-    question: &QuestionParams,
-) -> Result<StartRequest, ErrorData> {
-    Ok(StartRequest {
-        delegate: delegate.build()?,
-        question: question.text()?,
-        cwd: question.working_dir()?,
-        retention: question.retention(),
-        env: question.environment(),
-        billing: delegate.billing,
-        force_codex_exec: delegate.force_codex_exec,
-        label: question.label()?,
-    })
-}
-
 fn wait(seconds: Option<u64>, default: u64) -> Duration {
     Duration::from_secs(seconds.unwrap_or(default).min(MAX_WAIT_SECONDS))
 }
@@ -402,10 +386,7 @@ impl AgentMux {
         &self,
         Parameters(params): Parameters<AskParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let status = self
-            .store
-            .start(&start_request(&params.delegate, &params.question)?)
-            .map_err(|error| run_error(&error))?;
+        let status = self.begin(&params.delegate, &params.question)?;
 
         self.store
             .wait_until_terminal(
@@ -428,10 +409,7 @@ impl AgentMux {
         &self,
         Parameters(params): Parameters<StartParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let status = self
-            .store
-            .start(&start_request(&params.delegate, &params.question)?)
-            .map_err(|error| run_error(&error))?;
+        let status = self.begin(&params.delegate, &params.question)?;
         Ok(text(render::status(&status)))
     }
 
@@ -661,7 +639,8 @@ impl AgentMux {
         description = "Continue a consultation in a new one when its own session cannot go on — \
                        typically when a content filter refused two or more turns in a row, which \
                        suggests the session's context rather than your wording is what it \
-                       refuses. Starts a new consultation run as the old one's newest turn ran — \
+                       refuses. For another delegate, model or account, use `start` with \
+                       `continues` instead. Starts a new consultation run as the old one's newest turn ran — \
                        delegate, account, effort, permissions, working directory and label — \
                        with the permission changes it is given applied, as `follow_up` applies \
                        them: what it is not given keeps what the newest turn ran with, and an agy \
@@ -932,6 +911,32 @@ async fn wait_reporting_progress<T>(
 }
 
 impl AgentMux {
+    /// Begin the consultation `ask` or `start` asks for, which may take over from another.
+    fn begin(
+        &self,
+        delegate: &DelegateParams,
+        question: &QuestionParams,
+    ) -> Result<RunStatus, ErrorData> {
+        let old_id = question.continues.as_deref().map(run_id).transpose()?;
+        let old = old_id.as_ref().map(|id| self.store.meta(id)).transpose();
+        let old = old.map_err(|error| run_error(&error))?;
+        let request = StartRequest {
+            delegate: delegate.build()?,
+            question: question.text()?,
+            cwd: question.working_dir(old.map(|meta| meta.cwd))?,
+            retention: question.retention(),
+            env: question.environment(),
+            billing: delegate.billing,
+            force_codex_exec: delegate.force_codex_exec,
+            label: question.label()?,
+        };
+        match &old_id {
+            Some(id) => self.store.start_continuing(id, &request),
+            None => self.store.start(&request),
+        }
+        .map_err(|error| run_error(&error))
+    }
+
     /// The transcript of a consultation once a wait has ended, or its state if it is still going.
     ///
     /// One reading of the files serves both, so the state and the page agree.
@@ -1369,7 +1374,7 @@ mod tests {
     use agentmux::delegate::SandboxMode;
     use agentmux::delegate::{AccountChoice, Delegate, Effort, Isolation, ModelId, Permissions};
     use agentmux::driver::mailbox::{Mailbox, SteerReply};
-    use agentmux::run::{Retention, RunStore, StartRequest};
+    use agentmux::run::{ListFilter, Retention, RunStore, StartRequest};
     use agentmux::testing::{Script, ScriptedLauncher};
     use agentmux::vendor::codex::CodexPermissions;
     use googletest::prelude::*;
@@ -1770,6 +1775,47 @@ mod tests {
             reason = "holds the store's temporary directory until the test ends; never read"
         )]
         state_directory: tempfile::TempDir,
+    }
+
+    /// `start` with `continues` hands a settled consultation to the delegate it names, in the old
+    /// one's working directory unless the call names another.
+    #[gtest]
+    fn a_started_consultation_can_take_another_over() -> Result<()> {
+        let state = tempfile::tempdir().or_fail()?;
+        let project = tempfile::tempdir().or_fail()?;
+        let other = tempfile::tempdir().or_fail()?;
+        let settled = || Script::completed(agentmux::testing::fixtures::CLAUDE_HAPPY);
+        let launcher = Arc::new(ScriptedLauncher::new([settled(), settled(), settled()]));
+        let env = [("PATH".to_owned(), "/usr/bin".to_owned())].into();
+        let store = Arc::new(RunStore::open(state.path(), launcher.clone(), env).or_fail()?);
+        let server = AgentMux::new(Arc::clone(&store));
+        let start = |more: serde_json::Value| -> Result<_> {
+            let mut arguments = serde_json::json!({
+                "delegate": "claude", "model": "opus", "question": "Review it.",
+            });
+            let given = more.as_object().or_fail()?.clone();
+            arguments.as_object_mut().or_fail()?.extend(given);
+            let params = serde_json::from_value(arguments).or_fail()?;
+            server.start(Parameters(params)).or_fail()?;
+            let newest = store.list(1, &ListFilter::default()).or_fail()?;
+            store.status(&newest.first().or_fail()?.run_id).or_fail()
+        };
+
+        let old = start(serde_json::json!({"cwd": project.path()}))?;
+        let here = start(serde_json::json!({"continues": old.run_id}))?;
+        assert_that!(here.continues, some(eq(&old.run_id)));
+        assert_that!(here.cwd, eq(&old.cwd));
+
+        let elsewhere = start(serde_json::json!({"continues": old.run_id, "cwd": other.path()}))?;
+        assert_that!(elsewhere.cwd, not(eq(&old.cwd)));
+        // The old one's work is where that one ran, whichever directory the new one runs in.
+        for launch in launcher.launches().iter().skip(1) {
+            assert_that!(
+                launch.question,
+                contains_substring(format!("worked in {}, which", old.cwd.display()))
+            );
+        }
+        Ok(())
     }
 
     /// A server over a store whose one Codex turn is running, driven over the app-server, with

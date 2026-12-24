@@ -361,7 +361,7 @@ impl RunStore {
         delegate.isolation = Some(delegate.recorded_isolation());
         // Checked again, as a caller's follow-up is: what the working directory holds may have
         // changed since the turn it continues was admitted.
-        self.refuse_writable_policy(&delegate, &meta.cwd, meta.continues.as_ref())?;
+        self.refuse_writable_policy(&delegate, &meta.cwd)?;
         let opencode_config_dir = if delegate.vendor() == Vendor::Opencode {
             let path = dir.opencode_plan_path();
             let previous = OpencodePlan::read(&path)

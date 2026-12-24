@@ -23,7 +23,9 @@ still a writer in the working tree the successor would share
 one. It holds the old run's lock ([0020](0020-run-state-locking.md)) from that check until the
 successor is linked, so nothing can remove the old run or begin a turn of it in between.
 
-The new consultation is admitted as `start` admits one, but as `Admission::Continuing`
+[0066](0066-start-can-continue-a-consultation-with-another-delegate.md) adds a second way to begin one,
+from a `start` of its own; what follows is `continue_fresh`.
+The new consultation is admitted as `start` admits one, but as `Admission::AsBefore`
 (`crates/agentmux/src/run/spawn.rs`): it runs as the old newest turn ran — delegate, account,
 effort, isolation and permissions, a turn recorded before isolation was kept counting as isolated
 — and the machine file's defaults are not filled in again, as a follow-up's are not

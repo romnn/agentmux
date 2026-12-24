@@ -7,11 +7,11 @@ use std::sync::Arc;
 
 use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{
-    AccountChoice, Delegate, Effort, ModelId, PermissionOptions, Permissions,
+    AccountChoice, Delegate, Effort, ModelId, PermissionOptions, Permissions, Vendor,
 };
 use agentmux::run::{Retention, RunError, RunLabel, RunStore, StartRequest, TURN_END_NOTICE};
 use agentmux::testing::{Script, ScriptedLauncher, fixtures};
-use agentmux::vendor::claude::ClaudePermissions;
+use agentmux::vendor::claude::{ClaudePermissionMode, ClaudePermissions};
 use agentmux::vendor::codex::CodexPermissions;
 use googletest::prelude::*;
 
@@ -37,7 +37,7 @@ const FLAGGED: &str = indoc::indoc! {r#"
 struct Harness {
     store: RunStore,
     launcher: Arc<ScriptedLauncher>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 fn harness(scripts: impl IntoIterator<Item = Script>) -> Result<Harness> {
@@ -55,7 +55,7 @@ fn harness(scripts: impl IntoIterator<Item = Script>) -> Result<Harness> {
     Ok(Harness {
         store,
         launcher,
-        _dir: dir,
+        dir,
     })
 }
 
@@ -137,7 +137,7 @@ fn a_session_the_filter_keeps_refusing_continues_afresh() -> Result<()> {
             contains_substring(old.run_id.as_str()),
             contains_substring(copy.to_string_lossy().as_ref()),
             contains_substring("uncommitted work"),
-            contains_substring("a content filter kept refusing its turns"),
+            contains_substring("which a content filter kept refusing"),
             ends_with(
                 indoc::formatdoc! {"
                     Finish the limit check.
@@ -165,6 +165,93 @@ fn a_session_the_filter_keeps_refusing_continues_afresh() -> Result<()> {
     let old_now = harness.store.status(&old.run_id)?;
     assert_that!(old_now.continued_by, some(eq(&fresh.run_id)));
     assert_that!(old_now.suggests_continue_fresh(), eq(false));
+    Ok(())
+}
+
+/// A consultation is handed to another delegate by starting that one: it runs as the request says,
+/// with the machine file's defaults and nothing the old one was given, and it reads the old
+/// transcript, which names who ran before.
+///
+/// Claude may edit what `--add-dir` grants, which is its own copy of that transcript, so one that
+/// edits its working directory is admitted as any started one is.
+#[gtest]
+fn another_delegate_takes_a_consultation_over() -> Result<()> {
+    let harness = harness([
+        Script::completed(fixtures::CODEX_HAPPY),
+        Script::completed(fixtures::CLAUDE_HAPPY),
+        Script::completed(fixtures::CLAUDE_HAPPY),
+    ])?;
+    let config = harness.dir.path().join("home/.config/agentmux");
+    std::fs::create_dir_all(&config).or_fail()?;
+    agentmux::testing::write_config_file(
+        config.join("agentmux.toml"),
+        indoc::indoc! {r#"
+            [launch]
+            request_env = ["PROBE"]
+
+            [models.claude]
+            opus = "claude-opus-5"
+
+            [efforts.claude]
+            "claude-opus-5" = "xhigh"
+        "#},
+    )
+    .or_fail()?;
+    let mut first = request(codex()?)?;
+    first.env = BTreeMap::from([("PROBE".to_owned(), "old".to_owned())]);
+    let old = harness.store.start(&first)?;
+
+    let mut second = request(Delegate {
+        model: ModelId::parse("opus").or_fail()?,
+        effort: None,
+        account: AccountChoice::Default,
+        isolation: None,
+        permissions: Permissions::Claude(ClaudePermissions {
+            permission_mode: Some(ClaudePermissionMode::AcceptEdits),
+            ..ClaudePermissions::default()
+        }),
+    })?;
+    second.question = "Check that finding.".to_owned();
+    second.label = Some(RunLabel::parse("CHECK yaml limits").or_fail()?);
+    let new = harness.store.start_continuing(&old.run_id, &second)?;
+
+    // As the request and the machine file say
+    assert_that!(new.delegate.vendor(), eq(Vendor::Claude));
+    assert_that!(new.delegate.model.as_str(), eq("claude-opus-5"));
+    assert_that!(
+        new.delegate.effort.as_ref().map(Effort::as_str),
+        some(eq("xhigh"))
+    );
+    assert_that!(new.label, eq(&second.label));
+    let launches = harness.launcher.launches();
+    let [before, after] = launches.as_slice() else {
+        return fail!("each consultation should have launched once");
+    };
+    assert_that!(before.env.get("PROBE"), some(eq("old")));
+    assert_that!(after.env.get("PROBE"), none());
+
+    // The handover: the brief, the transcript's copy, and the links both ways
+    let copy = copy_dir_of(&new.transcript_path)?.join("transcript.md");
+    assert_that!(
+        after.question,
+        all![
+            contains_substring(format!("{}, whose last turn completed.", old.run_id)),
+            contains_substring(copy.to_string_lossy().as_ref()),
+            contains_substring("Check that finding."),
+        ]
+    );
+    assert_that!(
+        std::fs::read_to_string(&copy).or_fail()?,
+        contains_substring("- delegate: codex gpt-6-astra effort=high")
+    );
+    assert_that!(new.continues, some(eq(&old.run_id)));
+    assert_that!(
+        harness.store.status(&old.run_id)?.continued_by,
+        some(eq(&new.run_id))
+    );
+
+    // Its follow-ups are its own, in the mode it was started in.
+    harness.store.follow_up(&new.run_id, "And the fix?")?;
     Ok(())
 }
 

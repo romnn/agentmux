@@ -1,6 +1,7 @@
-//! Continuing a consultation in a new one, for a consultation whose own session cannot go on.
+//! Continuing a consultation in a new one, for a consultation whose own session cannot go on or
+//! that another delegate is to take up.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 
@@ -11,7 +12,7 @@ use super::RunStore;
 use super::auto_resume::AutoResume;
 use super::error::RunError;
 use super::id::RunId;
-use super::records::{ContinuedBy, write_json};
+use super::records::{ContinuedBy, Meta, write_json};
 use super::spawn::{Admission, StartRequest};
 use super::status::RunStatus;
 
@@ -52,6 +53,62 @@ impl RunStore {
         question: Option<&str>,
         overrides: PermissionOptions,
     ) -> Result<RunStatus, RunError> {
+        let question = question.filter(|text| !text.trim().is_empty()).unwrap_or(
+            "Carry on with the work that consultation was doing, from where it stopped.",
+        );
+        self.hand_over(run_id, |meta, newest, continuation| {
+            let mut delegate = self.current_delegate(meta, Some(newest))?;
+            delegate.isolation = Some(delegate.recorded_isolation());
+            let mut delegate = delegate.with_options(overrides)?;
+            if let Some(asked_for) = &meta.rewritten_from {
+                delegate.model.clone_from(asked_for);
+            }
+            let request = StartRequest {
+                delegate,
+                question: question.to_owned(),
+                cwd: meta.cwd.clone(),
+                retention: meta.retention,
+                env: meta.env.clone(),
+                billing: meta.billing,
+                force_codex_exec: meta.force_codex_exec,
+                label: self.label_of_turn(run_id, newest)?,
+            };
+            self.begin(&request, Admission::AsBefore(continuation))
+        })
+    }
+
+    /// Begin the consultation `request` describes as [`RunStore::start`] does, continuing the
+    /// consultation `run_id`: its first question points the delegate at the old transcript and
+    /// working tree, as [`RunStore::continue_fresh`]'s does, and adds the request's.
+    ///
+    /// For handing a consultation to another delegate, model or account.
+    /// Nothing the old consultation ran with is taken over: the request says it all, the working
+    /// directory included.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RunError::NotFound`] when there is no such consultation,
+    /// [`RunError::StillRunning`] as [`RunStore::continue_fresh`] does, and the errors of
+    /// [`RunStore::start`].
+    pub fn start_continuing(
+        &self,
+        run_id: &RunId,
+        request: &StartRequest,
+    ) -> Result<RunStatus, RunError> {
+        self.hand_over(run_id, |_, _, continuation| {
+            self.begin(request, Admission::New(Some(continuation)))
+        })
+    }
+
+    /// Begin, by `begin`, the consultation that continues `run_id`, and link the two.
+    ///
+    /// `begin` gets the old consultation's record, the index of its newest turn, and what its
+    /// successor starts from.
+    fn hand_over(
+        &self,
+        run_id: &RunId,
+        begin: impl FnOnce(&Meta, u32, &Continuation) -> Result<RunStatus, RunError>,
+    ) -> Result<RunStatus, RunError> {
         let meta = self.meta(run_id)?;
         // Held until the successor is linked, so nothing can remove the consultation, or begin a
         // turn of it, between the reading the brief describes and the link that names the
@@ -76,12 +133,6 @@ impl RunStore {
                 run_id: run_id.clone(),
             });
         }
-        let mut delegate = self.current_delegate(&meta, Some(newest.index))?;
-        delegate.isolation = Some(delegate.recorded_isolation());
-        let mut delegate = delegate.with_options(overrides)?;
-        if let Some(asked_for) = &meta.rewritten_from {
-            delegate.model.clone_from(asked_for);
-        }
         // The transcript as it stands now, read under the lock, which the successor keeps a copy of.
         let published = self.transcript_path(run_id);
         let continuation = Continuation {
@@ -89,20 +140,9 @@ impl RunStore {
             transcript: std::fs::read(&published)
                 .map_err(RunError::io(format!("reading {}", published.display())))?,
             outcome: state.transcript.outcome(),
-            task: question.map(ToOwned::to_owned),
-        };
-        let request = StartRequest {
-            delegate,
-            // The brief, which names the successor's copy, is written once its directory exists.
-            question: String::new(),
             cwd: meta.cwd.clone(),
-            retention: meta.retention,
-            env: meta.env.clone(),
-            billing: meta.billing,
-            force_codex_exec: meta.force_codex_exec,
-            label: self.label_of_turn(run_id, newest.index)?,
         };
-        let status = self.begin(&request, Admission::Continuing(&continuation))?;
+        let status = begin(&meta, newest.index, &continuation)?;
         tracing::info!(%run_id, continued_by = %status.run_id, "continued a consultation afresh");
         write_json(
             &self.continued_by_path(run_id),
@@ -115,8 +155,7 @@ impl RunStore {
     }
 }
 
-/// What a consultation that continues another starts from: the one it continues, that one's
-/// transcript as it stood, and what the brief says besides.
+/// What a consultation that continues another starts from: the one it continues, as it stood.
 #[derive(Debug)]
 pub(super) struct Continuation {
     /// The consultation it continues.
@@ -125,8 +164,8 @@ pub(super) struct Continuation {
     transcript: Vec<u8>,
     /// How that consultation's newest turn ended.
     outcome: Outcome,
-    /// What to do now, when the caller said.
-    task: Option<String>,
+    /// The directory that consultation worked in, which the successor's need not be.
+    cwd: PathBuf,
 }
 
 impl Continuation {
@@ -136,70 +175,49 @@ impl Continuation {
     /// The copy is the successor's, so neither a later turn nor a later continuation of the old
     /// consultation changes what it reads, and pruning that consultation does not take it away.
     /// The brief names it by its resolved path, as a delegate's CLI resolves the paths it checks.
-    pub(super) fn brief_in(&self, dir: &Path, cwd: &Path) -> Result<String, RunError> {
+    pub(super) fn brief_in(&self, dir: &Path, question: &str) -> Result<String, RunError> {
         super::layout::create_private_dir(dir)?;
         let dir = super::layout::resolved(dir)
             .map_err(RunError::io(format!("resolving {}", dir.display())))?;
         let transcript = dir.join("transcript.md");
         crate::atomic_file::write_whole(&transcript, &self.transcript)
             .map_err(RunError::io(format!("writing {}", transcript.display())))?;
-        Ok(brief(
-            &self.from,
-            &transcript,
-            cwd,
-            &self.outcome,
-            self.task.as_deref(),
-        ))
+        Ok(self.brief(&transcript, question))
     }
-}
 
-/// The first question of a consultation that continues `run_id`: where its transcript is, that
-/// the working directory may hold its uncommitted work, and what to do now.
-fn brief(
-    run_id: &RunId,
-    transcript: &Path,
-    cwd: &Path,
-    outcome: &Outcome,
-    question: Option<&str>,
-) -> String {
-    let why = match outcome {
-        Outcome::Failed {
-            kind: FailureKind::ContentFlagged,
-            ..
-        } => "a content filter kept refusing its turns".to_owned(),
-        Outcome::Failed { kind, .. } => format!("its last turn failed ({})", kind.label()),
-        Outcome::Cancelled => "its last turn was cancelled".to_owned(),
-        Outcome::Running | Outcome::Completed { .. } => {
-            "its session was not to be continued".to_owned()
+    /// The first question of the successor: where the transcript is, that the old consultation's
+    /// working directory may hold its uncommitted work, and `question`, what to do now.
+    fn brief(&self, transcript: &Path, question: &str) -> String {
+        let Self {
+            from, outcome, cwd, ..
+        } = self;
+        let ended = match outcome {
+            Outcome::Failed {
+                kind: FailureKind::ContentFlagged,
+                ..
+            } => "which a content filter kept refusing".to_owned(),
+            Outcome::Failed { kind, .. } => format!("whose last turn failed ({})", kind.label()),
+            Outcome::Cancelled => "whose last turn was cancelled".to_owned(),
+            Outcome::Running | Outcome::Completed { .. } => "whose last turn completed".to_owned(),
+        };
+        indoc::formatdoc! {"
+            This continues agentmux consultation {from}, {ended}.
+
+            Its transcript, with every question it was asked and everything found and decided, is \
+            at {transcript}. Nothing of it is in this conversation: start with its last turns, \
+            and read earlier ones as you need them.
+
+            That consultation worked in {cwd}, which may hold uncommitted work of its own. Look \
+            there first, with `git status` and `git diff` in a git checkout if you can run \
+            commands, and build on that work rather than starting over.
+
+            ## What to do now
+
+            {question}
+            ",
+            transcript = transcript.display(),
+            cwd = cwd.display(),
+            question = question.trim(),
         }
-    };
-    let task = question
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map_or_else(
-            || {
-                "Carry on with the work that consultation was doing, from where it stopped."
-                    .to_owned()
-            },
-            ToOwned::to_owned,
-        );
-    indoc::formatdoc! {"
-        This continues agentmux consultation {run_id}, which could not go on in its own session: \
-        {why}.
-
-        Its transcript, with every question it was asked and everything found and decided, is at \
-        {transcript}. Nothing of it is in this conversation: start with its last turns, and read \
-        earlier ones as you need them.
-
-        The working directory, {cwd}, may hold uncommitted work from that consultation. Look at it \
-        first, with `git status` and `git diff` in a git checkout if you can run commands, and \
-        build on that work rather than starting over.
-
-        ## What to do now
-
-        {task}
-        ",
-        transcript = transcript.display(),
-        cwd = cwd.display(),
     }
 }
