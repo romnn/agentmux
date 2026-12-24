@@ -763,6 +763,7 @@ impl TurnDriver<'_> {
                 offered.join(", ")
             )));
         };
+        self.refuse_model_without_images(&model)?;
         let mut model_ref = serde_json::Map::new();
         model_ref.insert("providerID".to_owned(), json!(text(&model, "providerID")));
         model_ref.insert("id".to_owned(), json!(text(&model, "id")));
@@ -859,13 +860,47 @@ impl TurnDriver<'_> {
         Ok(())
     }
 
+    /// The images kept with the turn's question, as the prompt's files.
+    fn files(&self) -> Result<Vec<Value>, Stop> {
+        let read = || {
+            crate::attachment::kept(&self.plan.turn())?
+                .iter()
+                .map(|image| {
+                    let media_type = image.media_type.media_type();
+                    Ok(json!({"uri": format!("data:{media_type};base64,{}", image.base64()?)}))
+                })
+                .collect::<std::io::Result<Vec<_>>>()
+        };
+        read().map_err(|error| Stop::Failed(format!("cannot read the attachments: {error}")))
+    }
+
+    /// Fail the setup of a turn asked with images when opencode lists `model` as one that takes
+    /// none.
+    ///
+    /// opencode would leave the images out, and the model answer without having seen them.
+    fn refuse_model_without_images(&self, model: &Value) -> Result<(), Stop> {
+        let takes_images = model
+            .pointer("/capabilities/input")
+            .and_then(Value::as_array)
+            .is_some_and(|input| input.iter().any(|kind| kind == "image"));
+        if takes_images || self.files()?.is_empty() {
+            return Ok(());
+        }
+        Err(Stop::Failed(format!(
+            "the model `{}` takes no images, so it would not see the attached ones; ask without \
+             them, or another model",
+            self.plan.model
+        )))
+    }
+
     /// Send the question within the setup deadline, then give opencode as long again to take it.
     ///
     /// Only a refusal fails the turn: a request that broke may still have reached opencode, and
     /// the event stream says whether it took the question.
     fn prompt(&mut self, question: &str) -> Result<(), Stop> {
         let path = format!("/api/session/{}/prompt", self.plan.session.id.as_str());
-        let prompt = json!({"id": self.question_id, "text": question});
+        let files = self.files()?;
+        let prompt = json!({"id": self.question_id, "text": question, "files": files});
         // A question the setup left no time for is not sent, so there is nothing to wait for.
         if self.deadline_passed() && !self.notice_cancellation() {
             return Err(Stop::Failed(format!(

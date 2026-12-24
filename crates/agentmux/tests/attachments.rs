@@ -196,16 +196,8 @@ fn a_launch_that_cannot_carry_images_refuses_them() -> Result<()> {
     );
     machine.store = machine.store.with_driver("/opt/agentmux");
     expect_that!(
-        machine.refused(
-            Vendor::Agy,
-            Some(SandboxMode::WorkspaceWrite),
-            vec![image.clone()]
-        )?,
+        machine.refused(Vendor::Agy, Some(SandboxMode::WorkspaceWrite), vec![image])?,
         contains_substring("agy takes them over ACP alone")
-    );
-    expect_that!(
-        machine.refused(Vendor::Opencode, None, vec![image])?,
-        contains_substring("agentmux does not hand images to opencode")
     );
     Ok(())
 }
