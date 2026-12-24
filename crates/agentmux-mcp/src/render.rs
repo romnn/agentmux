@@ -30,8 +30,8 @@ use agentmux::report::{
     quota_block, quota_report, summarise,
 };
 use agentmux::run::{
-    Asked, AutoResume, ForkedFrom, HookReopening, Meta, QuotaReport, RunLabel, RunStatus,
-    RunSummary, SettledTurn, TranscriptPage, TurnLeftRunning, TurnQuestion, describe_delegate,
+    Asked, AutoResume, HookReopening, Meta, QuotaReport, RunLabel, RunStatus, RunSummary,
+    SettledTurn, TranscriptPage, TurnLeftRunning, TurnQuestion, describe_delegate,
 };
 use agentmux::transcript::{
     FailureKind, Outcome, ResumeReason, UsageWindow, describe_unsaved_session_store,
@@ -74,10 +74,12 @@ pub fn header(status: &RunStatus, caller: Caller, page: Option<&TranscriptPage>)
             "continues:  {continues}, whose session could not go on; its transcript is in the brief"
         );
     }
-    if let Some(ForkedFrom { run_id, turn, .. }) = &status.forked_from {
+    if let Some(from) = &status.forked_from {
         let _ = writeln!(
             out,
-            "forked:     from {run_id} after turn {turn}, everything until then in its session"
+            "forked:     from {} after turn {}, everything until then in its session",
+            from.run_id(),
+            from.turn_number()
         );
     }
     let _ = writeln!(out, "state:      {}", outcome_line(&status.outcome));

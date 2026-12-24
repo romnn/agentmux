@@ -216,7 +216,7 @@ impl RunStore {
         }
         self.refuse_continued(run_id)?;
         let state = run.fold_run(&meta)?;
-        match RunStore::resumable_session(run_id, &state) {
+        match RunStore::resumable_session(&meta, &state) {
             Ok(_)
             | Err(
                 super::NotResumable::StillRunning { .. }
@@ -332,7 +332,7 @@ impl LockedRun<'_> {
             queue.held = Some(format!("turn {} failed", index.saturating_add(1)));
             return Ok(Dispatch::Settled);
         }
-        let session = match RunStore::resumable_session(&self.run_id, &state) {
+        let session = match RunStore::resumable_session(meta, &state) {
             Ok(session) => session,
             Err(super::NotResumable::AwaitingDelegateExit { .. }) => return Ok(Dispatch::Wait),
             Err(err) => return Err(err.into()),

@@ -241,6 +241,10 @@ impl RunStore {
             Admission::Refused(reason) => return Ok(Supervised::Refused(reason)),
         };
 
+        // Set while the delegate has yet to make the fork this turn begins with.
+        let mut forking =
+            Some(self.meta(&plan.run_id)?).filter(|meta| meta.forks_natively(plan.turn_index));
+
         // Watch until the delegate has gone, or a cancellation has been carried out, serving its
         // input between looks.
         // A cancellation is carried out here as well as by the caller that asked for it, so one
@@ -254,10 +258,14 @@ impl RunStore {
                 self.record_cancellation(&plan.run_id, &turn)?;
                 break;
             }
-            if let Some(input) = &mut input
-                && let Err(reason) = input.step(self, &plan.run_id)
-            {
-                input.close(self, &plan.run_id, reason);
+            let mut failure = self.check_fork(&mut forking)?;
+            if let Some(input) = &mut input {
+                failure = failure.or(input.step(self, &plan.run_id).err());
+            }
+            if let Some(reason) = failure {
+                if let Some(input) = &mut input {
+                    input.close(self, &plan.run_id, reason);
+                }
                 self.stop_delegate(&turn, delegate).await?;
                 if let Ok(mut stderr) = std::fs::OpenOptions::new().append(true).open(turn.stderr())
                 {

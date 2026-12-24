@@ -22,6 +22,7 @@ use super::id::RunId;
 use super::label::RunLabel;
 use super::layout::TurnDir;
 use super::retention::Retention;
+use super::wait::TurnRef;
 
 /// How a turn's delegate was launched.
 ///
@@ -107,18 +108,17 @@ pub struct Meta {
     pub continues: Option<RunId>,
     /// The consultation whose session this one's began as a fork of, when it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub forked_from: Option<ForkedFrom>,
+    pub(super) forked_from: Option<ForkedFrom>,
 }
 
 /// Where a consultation forked another.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ForkedFrom {
-    /// The other consultation.
-    pub run_id: RunId,
-    /// Its newest turn then, counted from 1 as the transcript's headings count.
-    pub turn: u32,
+pub(super) struct ForkedFrom {
+    /// The other consultation, and its newest turn then.
+    #[serde(flatten)]
+    pub(super) turn: TurnRef,
     /// Where its session's running totals stood, which the fork's go on from.
-    pub session_totals: SessionTotals,
+    pub(super) session_totals: SessionTotals,
 }
 
 impl Meta {

@@ -419,14 +419,22 @@ pub async fn fork(
         .with_failure_message(|| format!("status: {forked}"))?;
 
     // Only a request in the fork's own session would hold its answer.
-    agentmux.json(checkout, &["follow-up", &id, SECOND]).await?;
+    let source_alone = "Asked of the source alone.";
+    let question = format!("{SECOND} {source_alone}");
+    agentmux
+        .json(checkout, &["follow-up", &id, &question])
+        .await?;
     settled(agentmux, checkout, &id, 2, SECOND_ANSWER).await?;
     verify_that!(endpoint.requests_with(SECOND_ANSWER), eq(0))?;
+    // And only one in the source's would hold what that was asked since.
+    let of_source = endpoint.requests_with(source_alone);
+    verify_that!(of_source, gt(0))?;
     agentmux
         .json(checkout, &["follow-up", &fork, SECOND])
         .await?;
     settled(agentmux, checkout, &fork, 2, SECOND_ANSWER).await?;
     verify_that!(endpoint.requests_with(SECOND_ANSWER), gt(0))?;
+    verify_that!(endpoint.requests_with(source_alone), eq(of_source))?;
     let remembered = matches_pattern!(Heard::Second {
         remembered: eq(&true),
         ..

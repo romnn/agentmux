@@ -112,8 +112,8 @@ async fn a_fork_is_a_consultation_of_its_own() -> Result<()> {
 
     // The record says where it began, and the source is as it was.
     let from = fork.forked_from.as_ref().or_fail()?;
-    assert_that!(from.run_id, eq(&source.run_id));
-    assert_that!(from.turn, eq(1));
+    assert_that!(from.run_id(), eq(&source.run_id));
+    assert_that!(from.turn_number(), eq(1));
     assert_that!(
         std::fs::read_to_string(&fork.transcript_path).or_fail()?,
         contains_substring(format!("- forked from: {} after turn 1", source.run_id))

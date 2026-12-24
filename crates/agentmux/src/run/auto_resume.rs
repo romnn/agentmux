@@ -356,7 +356,7 @@ impl RunStore {
         }
         // The launch asks whether the vendor still holds the session, of the store this turn's
         // environment resolves.
-        let session = Self::resumable_session(&plan.run_id, &state)?;
+        let session = Self::resumable_session(&meta, &state)?;
         let mut delegate = self.current_delegate(&meta, Some(plan.turn_index))?;
         delegate.isolation = Some(delegate.recorded_isolation());
         // Checked again, as a caller's follow-up is: what the working directory holds may have
@@ -491,7 +491,7 @@ impl LockedRun<'_> {
         // turn's environment, looks; read from its record, so the decision does not depend on
         // which process settles the turn.
         let config_dir = record.and_then(|record| record.config_dir);
-        let resumable = RunStore::resumable_session(&self.run_id, state)
+        let resumable = RunStore::resumable_session(meta, state)
             .and_then(|session| {
                 RunStore::refuse_unheld_session(meta, config_dir.as_deref(), &session)
             })

@@ -30,10 +30,13 @@ Instead the old transcript is copied beside the new one as `forked-from.md`, so 
 **It counts only what it spends.**
 Claude and Codex report a session's running total, and a fork's goes on from the total of the session it forked.
 The record keeps that total, and the accounting starts from it.
+When the old consultation's newest turn reported none, the total is not known, so the fork's first report only sets where the next is counted from.
 
-**The old consultation is locked until the fork has its session.**
-Otherwise a follow-up of the old one could write to the session while the CLI is still reading it.
-The CLI announces the new session once it has one, usually within seconds, and the store waits for that for at most a minute.
+**A fork that may hold part of a later turn is ended.**
+The CLI reads the old session at some moment before it announces its own, and the old consultation can be asked something meanwhile.
+`fork` returns once the new session is announced, usually within seconds, so a caller that asks one thing after another never gets there.
+For the others, the fork's supervisor looks once, as the session is announced, whether the old consultation has taken a turn since, and if so stops the fork and says to make it again.
+Holding the old consultation's lock over that time was tried first and dropped: every `status` and `list` that reads it would wait as long as the CLI takes to start.
 
 ## Consequences
 
@@ -42,3 +45,4 @@ The CLI announces the new session once it has one, usually within seconds, and t
 - The footer of a fork's turn quotes the vendor's own figure, as every footer does, and for Claude's price and Codex's tokens that figure includes the session it forked.
 - agy records an attached image by a path in the consultation it was attached in, so a fork loses it when that consultation is pruned.
 - Both consultations work in the same directory.
+- An agentmux from before this shows a fork without the line in its header that names the old consultation, and counts what the old one spent as the fork's.

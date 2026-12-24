@@ -314,6 +314,15 @@ impl<T: Measure> Ledger<T> {
         }
     }
 
+    /// The session's running total after `turns`, all it has recorded, when the last of them
+    /// reported one.
+    ///
+    /// A turn that reported nothing may have spent anything since the last total.
+    fn total_after(&self, turns: &[Turn]) -> Option<T> {
+        let newest = turns.last()?.index.saturating_add(1);
+        self.baseline.filter(|_| self.next_turn > newest)
+    }
+
     /// Count from `turn` on as a new session, which owes nothing to the one before.
     fn new_session(&mut self, turn: u32) {
         self.baseline = None;
@@ -424,7 +433,8 @@ pub struct Accounting {
     /// Whether the price total is less than was spent, because a report could not be counted
     /// whole or a turn's price could not be attributed.
     pub price_incomplete: bool,
-    /// Where the running totals of the consultation's session stand after its turns.
+    /// Where the running totals of the consultation's session stand after its turns, as far as
+    /// the newest reported them.
     #[serde(skip)]
     pub session_totals: SessionTotals,
 }
@@ -554,16 +564,16 @@ impl Accounting {
             !unpriced_turns.is_empty() || prices.spends.iter().any(|spend| spend.incomplete);
 
         Self {
+            session_totals: SessionTotals {
+                tokens: tokens.total_after(turns),
+                price: prices.total_after(turns),
+            },
             tokens: tokens.spends,
             prices: prices.spends,
             unpriced_turns,
             unreported_turns,
             tokens_incomplete,
             price_incomplete,
-            session_totals: SessionTotals {
-                tokens: tokens.baseline,
-                price: prices.baseline,
-            },
         }
     }
 
@@ -1146,6 +1156,26 @@ mod tests {
         assert_that!(accounting.total_cost_usd(), some(approx_eq(0.25)));
         assert_that!(accounting.tokens_incomplete, eq(false));
         assert_that!(accounting.price_incomplete, eq(false));
+    }
+
+    /// A fork counts from where the session it forked stood, and when that one's newest turn
+    /// reported nothing, from its own first total, which leaves its first turn unknown.
+    #[gtest]
+    fn a_fork_counts_only_its_own_spend() {
+        let reported = turns([Some(codex(100, 10))]);
+        let unreported = turns([Some(codex(100, 10)), None]);
+        let fork = turns([Some(codex(170, 17)), Some(codex(200, 20))]);
+        let of_fork = |source: &[Turn]| {
+            let stood_at = Accounting::of(Vendor::Codex, source, None).session_totals;
+            Accounting::of(Vendor::Codex, &fork, Some(&stood_at))
+        };
+
+        let known = of_fork(&reported);
+        expect_that!(known.total().input_tokens, some(eq(100)));
+        expect_that!(known.tokens_incomplete, eq(false));
+        let unknown = of_fork(&unreported);
+        expect_that!(unknown.total().input_tokens, some(eq(30)));
+        expect_that!(unknown.tokens_incomplete, eq(true));
     }
 
     /// An older release's price covers the one call, so it adds up turn by turn.

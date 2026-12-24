@@ -249,6 +249,48 @@ fn permission_answer(
         })
 }
 
+/// Open the session the turn runs in, new, resumed or forked, and return its id with the options it
+/// can be configured by.
+async fn open_session(
+    connection: &ConnectionTo<Agent>,
+    plan: &Plan,
+    can_fork: bool,
+) -> agent_client_protocol::Result<(wire::SessionId, Option<Vec<wire::SessionConfigOption>>)> {
+    match &plan.from_session {
+        Some(FromSession::Resume(session)) => {
+            let session = wire::SessionId::new(session.as_str());
+            let response = connection
+                .send_request(wire::ResumeSessionRequest::new(
+                    session.clone(),
+                    plan.cwd.clone(),
+                ))
+                .block_task()
+                .await?;
+            Ok((session, response.config_options))
+        }
+        Some(FromSession::Fork(_)) if !can_fork => {
+            Err(wire_error("this agy cannot fork a session; update it"))
+        }
+        Some(FromSession::Fork(session)) => {
+            let response = connection
+                .send_request(wire::ForkSessionRequest::new(
+                    session.as_str().to_owned(),
+                    plan.cwd.clone(),
+                ))
+                .block_task()
+                .await?;
+            Ok((response.session_id, response.config_options))
+        }
+        None => {
+            let response = connection
+                .send_request(wire::NewSessionRequest::new(plan.cwd.clone()))
+                .block_task()
+                .await?;
+            Ok((response.session_id, response.config_options))
+        }
+    }
+}
+
 async fn setup(
     connection: &ConnectionTo<Agent>,
     plan: &Plan,
@@ -276,36 +318,12 @@ async fn setup(
             "this agy takes no images; ask without the attached ones",
         ));
     }
-    let (session, options) = match &plan.from_session {
-        Some(FromSession::Resume(session)) => {
-            let session = wire::SessionId::new(session.as_str());
-            let response = connection
-                .send_request(wire::ResumeSessionRequest::new(
-                    session.clone(),
-                    plan.cwd.clone(),
-                ))
-                .block_task()
-                .await?;
-            (session, response.config_options)
-        }
-        Some(FromSession::Fork(session)) => {
-            let response = connection
-                .send_request(wire::ForkSessionRequest::new(
-                    session.as_str().to_owned(),
-                    plan.cwd.clone(),
-                ))
-                .block_task()
-                .await?;
-            (response.session_id, response.config_options)
-        }
-        None => {
-            let response = connection
-                .send_request(wire::NewSessionRequest::new(plan.cwd.clone()))
-                .block_task()
-                .await?;
-            (response.session_id, response.config_options)
-        }
-    };
+    let can_fork = response
+        .agent_capabilities
+        .session_capabilities
+        .fork
+        .is_some();
+    let (session, options) = open_session(connection, plan, can_fork).await?;
     let requested = plan.model.as_str();
     let (model, bundled_effort) = requested
         .rsplit_once('-')

@@ -144,7 +144,7 @@ pub use follow_up_queue::{
 pub use id::{RunId, RunIdError};
 pub use label::{RunLabel, RunLabelError};
 pub use quota::QuotaReport;
-pub use records::{ForkedFrom, LaunchMode, Meta, SettledTurn};
+pub use records::{LaunchMode, Meta, SettledTurn};
 pub use retention::Retention;
 pub(crate) use spawn::plain;
 pub use spawn::{StartRequest, TURN_END_NOTICE};
@@ -576,7 +576,7 @@ impl RunStore {
         // The configuration and the vendor's store are read only for a session the cheap
         // conditions admit, and only a refusal past those is worth naming: the rest follow from
         // the turn's state, which status already reports.
-        let follow_up = Self::resumable_session(run_id, &state)
+        let follow_up = Self::resumable_session(&meta, &state)
             .ok()
             .map(|session| self.refuse_follow_up(&meta, delegate.clone(), &session, newest_index));
         let steerable = state
@@ -644,7 +644,7 @@ impl RunStore {
             },
             content_flagged_in_a_row: state.transcript.content_flagged_in_a_row(),
             continues: meta.continues.clone(),
-            forked_from: meta.forked_from.clone(),
+            forked_from: meta.forked_from.as_ref().map(|from| from.turn.clone()),
             continued_by: read_json::<ContinuedBy>(&self.continued_by_path(run_id))?
                 .map(|record| record.run_id),
             outcome,

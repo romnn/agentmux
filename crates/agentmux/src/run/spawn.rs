@@ -612,7 +612,7 @@ impl RunStore {
             let run = self.lock(run_id)?;
             let meta = self.meta(run_id)?;
             let state = run.fold_and_publish(&meta)?.state;
-            let session = FromSession::Resume(Self::resumable_session(run_id, &state)?);
+            let session = FromSession::Resume(Self::resumable_session(&meta, &state)?);
             let delegate = self.current_delegate(&meta, state.newest.map(|newest| newest.index))?;
             let (delegate, config) = self.prepare_follow_up(&meta, delegate, overrides)?;
             let index = u32::try_from(state.transcript.turns.len()).unwrap_or(u32::MAX);
@@ -768,9 +768,10 @@ impl RunStore {
     /// Whether the vendor still holds the session is asked after this, by
     /// [`RunStore::refuse_unheld_session`], because it reads the vendor's store.
     pub(super) fn resumable_session(
-        run_id: &RunId,
+        meta: &Meta,
         state: &RunState,
     ) -> Result<SessionRef, NotResumable> {
+        let run_id = &meta.run_id;
         let outcome = state.transcript.outcome();
         if !outcome.is_terminal() {
             return Err(NotResumable::StillRunning {
@@ -799,7 +800,8 @@ impl RunStore {
                 run_id: run_id.clone(),
             });
         }
-        if !state.transcript.has_delegate_content() {
+        // A fork's session holds what the delegate said before the fork.
+        if !state.transcript.has_delegate_content() && meta.forked_from.is_none() {
             return Err(NotResumable::NothingSaid {
                 run_id: run_id.clone(),
                 state: outcome.state(),
