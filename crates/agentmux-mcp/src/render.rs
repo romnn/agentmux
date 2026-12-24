@@ -494,8 +494,7 @@ fn recovery_advice(
     Cow::Borrowed(fixed_advice(kind))
 }
 
-/// What agentmux is doing about a turn that failed because the model was overloaded or the usage
-/// window was exhausted, and what that leaves the caller to do.
+/// What agentmux is doing about a turn that failed, and what that leaves the caller to do.
 ///
 /// While a resume is pending the caller has nothing to do but wait for the turn it starts, which
 /// can only be waited for once it has begun, though a window can be hours from reopening, and a
@@ -507,7 +506,7 @@ fn auto_resume_advice(resume: &AutoResume, failure_advice: &str) -> String {
     match resume {
         AutoResume::Scheduled {
             turn,
-            reason: ResumeReason::Overloaded,
+            reason: ResumeReason::Overloaded | ResumeReason::Interrupted,
             ..
         } => format!(
             "{line}. Nothing to do but wait: once that time has passed, wait for turn {turn}."
@@ -595,7 +594,13 @@ fn fixed_advice(kind: FailureKind) -> &'static str {
              `follow_up` asking it to continue is cheaper than starting over."
         }
         FailureKind::LaunchFailed => {
-            "The delegate CLI did not start. Check that it is installed, on PATH, and logged in."
+            "The delegate CLI did not start, or ended before it said anything. Check that it is \
+             installed, on PATH, and logged in, then ask again."
+        }
+        FailureKind::Interrupted => {
+            "The delegate's process died in the middle of the turn; what it had done is above. Its \
+             session is usually intact, so a `follow_up` asking it to continue picks the work up. \
+             A command it was running may be half done."
         }
         FailureKind::Unclassified => {
             "agentmux does not recognise this failure. The delegate's own words are below, and \
@@ -775,8 +780,7 @@ pub struct SettledContext<'a> {
     /// The newest turn's number where it could be read, which names a follow-up that has begun
     /// since.
     pub newest: Option<u32>,
-    /// What agentmux does about the settled turn having failed overloaded or rate limited, when it
-    /// does anything.
+    /// What agentmux does about the settled turn having failed, when it does anything.
     pub auto_resume: Option<&'a AutoResume>,
     /// The questions the settled turn asked, from the capture its settlement froze.
     pub questions: &'a [TurnQuestion],

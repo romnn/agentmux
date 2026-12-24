@@ -565,7 +565,7 @@ impl LockedRun<'_> {
                 RunStore::settle_outcome(&mut turn, dir, record.as_ref(), fold.last_result, vendor)
             }
         };
-        let streaming_reply = settle_streaming_reply(&mut turn, fold.unfinished);
+        let streaming_reply = settle_reply(&mut turn, fold.unfinished, files);
         turn.queued_follow_up = read_json(&dir.queued_follow_up())?;
 
         note_launch_record(
@@ -625,12 +625,24 @@ impl LockedRun<'_> {
     }
 }
 
-fn settle_streaming_reply(turn: &mut Turn, unfinished: Option<String>) -> Option<String> {
+/// Return the reply a running `turn` is still giving, `unfinished`; one that has ended keeps it as
+/// said.
+///
+/// With all the delegate said known, a turn that died is called interrupted rather than one whose
+/// launch failed when it had said or done anything, unless `files` commit to an outcome already.
+fn settle_reply(turn: &mut Turn, unfinished: Option<String>, files: &TurnFiles) -> Option<String> {
     if !turn.outcome.is_terminal() {
         return unfinished;
     }
     if let Some(text) = unfinished {
         turn.messages.push(Message::delegate(Role::Assistant, text));
+    }
+    if files.settled.is_none()
+        && turn.has_delegate_content()
+        && let Outcome::Failed { kind, .. } = &mut turn.outcome
+        && *kind == FailureKind::LaunchFailed
+    {
+        *kind = FailureKind::Interrupted;
     }
     None
 }

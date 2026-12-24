@@ -50,6 +50,12 @@ fn rate_limited(resets_at: Option<chrono::DateTime<chrono::Utc>>) -> String {
     "#}
 }
 
+/// A Codex turn whose process was killed after it had said something.
+fn killed() -> Script {
+    let said: String = OVERLOADED.split_inclusive('\n').take(3).collect();
+    Script::exited(said, "", 137)
+}
+
 /// The host environment of a store kept in `dir`, with a home beside the store that the scripted
 /// CLIs can save their sessions in, as a follow-up needs.
 fn env(dir: &Path) -> BTreeMap<String, String> {
@@ -144,6 +150,41 @@ impl Harness {
             "started_at": chrono::Utc::now(),
         });
         std::fs::write(dir.join("launch.json"), record.to_string()).or_fail()
+    }
+
+    /// Start a consultation whose first turn is recorded as the last of `resumes` automatic resumes
+    /// in a row, and whose delegate is killed, as its supervisor records it, once it has written
+    /// what its script says.
+    fn killed_consultation(&self, resumes: u32) -> Result<(RunId, RunStatus)> {
+        let run_id = self.store.start(&request()?).or_fail()?.run_id;
+        self.record_resumes(&run_id, resumes)?;
+        self.admit(&run_id, 1, 1)?;
+        let dir = self.turn_dir(&run_id, 1);
+        let written = std::fs::metadata(dir.join("events.jsonl")).or_fail()?.len();
+        let record = serde_json::json!({
+            "kind": "exited",
+            "status": { "signal": 9 },
+            "events_len": written,
+            "stderr_tail": "",
+        });
+        std::fs::write(dir.join("exit.json"), record.to_string()).or_fail()?;
+        let status = self.store.status(&run_id).or_fail()?;
+        Ok((run_id, status))
+    }
+
+    /// Record the first turn as the last of `resumes` automatic resumes in a row, as its supervisor
+    /// would have launched it.
+    fn record_resumes(&self, run_id: &RunId, resumes: u32) -> Result<()> {
+        let path = self.turn_dir(run_id, 1).join("invocation.json");
+        let mut invocation: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).or_fail()?).or_fail()?;
+        if resumes > 0 {
+            invocation.as_object_mut().or_fail()?.insert(
+                "auto_resume".to_owned(),
+                serde_json::json!({ "attempt": resumes, "attempts": 12 }),
+            );
+        }
+        std::fs::write(&path, invocation.to_string()).or_fail()
     }
 
     /// Start a consultation whose first turn fails as its script says, overloaded unless it says
@@ -400,6 +441,62 @@ async fn cancel_stops_a_pending_resume() -> Result<()> {
     Ok(())
 }
 
+/// A turn whose delegate died in the middle of it is resumed too, but no more than three times in a
+/// row, whatever the resumes before it were for, and `cancel` stops that resume like any other.
+#[gtest]
+#[tokio::test]
+async fn an_interrupted_turn_is_resumed_up_to_three_times() -> Result<()> {
+    let harness = supervised([killed()])?;
+    let (run_id, status) = harness.killed_consultation(0)?;
+    assert_that!(
+        status.outcome,
+        matches_pattern!(Outcome::Failed {
+            kind: eq(&FailureKind::Interrupted),
+            detail: anything(),
+        })
+    );
+    assert_that!(
+        status.auto_resume,
+        some(matches_pattern!(AutoResume::Scheduled {
+            attempt: eq(&1),
+            attempts: eq(&3),
+            reason: eq(&ResumeReason::Interrupted),
+            ..
+        }))
+    );
+    let cancelled = harness.store.cancel(&run_id).await.or_fail()?;
+    assert_that!(
+        cancelled.auto_resume,
+        some(matches_pattern!(AutoResume::Cancelled { .. }))
+    );
+
+    let harness = supervised([killed()])?;
+    let (_, status) = harness.killed_consultation(3)?;
+    assert_that!(
+        status.auto_resume,
+        some(matches_pattern!(AutoResume::Exhausted { attempts: eq(&3) }))
+    );
+    Ok(())
+}
+
+/// A delegate that died before it said anything may never have been asked, so the turn is a launch
+/// that failed and nothing is sent in its place.
+#[gtest]
+fn a_turn_that_died_in_silence_is_not_resumed() -> Result<()> {
+    let session = OVERLOADED.split_inclusive('\n').next().or_fail()?;
+    let harness = supervised([Script::exited(session, "", 137)])?;
+    let (_, status) = harness.killed_consultation(0)?;
+    assert_that!(
+        status.outcome,
+        matches_pattern!(Outcome::Failed {
+            kind: eq(&FailureKind::LaunchFailed),
+            detail: anything(),
+        })
+    );
+    assert_that!(status.auto_resume, none());
+    Ok(())
+}
+
 /// A follow-up the caller sends before the resume is due takes its place, and the resume has
 /// nothing more to say about the turn.
 #[gtest]
@@ -426,18 +523,8 @@ fn a_follow_up_takes_the_place_of_a_pending_resume() -> Result<()> {
 fn the_last_allowed_resume_failing_overloaded_ends_the_run() -> Result<()> {
     let harness = supervised([Script::completed(OVERLOADED)])?;
     let run_id = harness.store.start(&request()?).or_fail()?.run_id;
-
-    // Recorded as the twelfth automatic resume in a row, as its supervisor would have launched it.
-    let invocation_path = harness.turn_dir(&run_id, 1).join("invocation.json");
-    let mut invocation: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&invocation_path).or_fail()?).or_fail()?;
-    invocation.as_object_mut().or_fail()?.insert(
-        "auto_resume".to_owned(),
-        serde_json::json!({ "attempt": 12, "attempts": 12 }),
-    );
-    std::fs::write(&invocation_path, invocation.to_string()).or_fail()?;
+    harness.record_resumes(&run_id, 12)?;
     harness.admit(&run_id, 1, 1)?;
-
     let status = harness.store.status(&run_id).or_fail()?;
     assert_that!(
         status.auto_resume,

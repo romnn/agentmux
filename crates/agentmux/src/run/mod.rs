@@ -44,8 +44,7 @@
 //!                              the driver before it exits, and only when it found anything
 //!     cancelling               present once a cancellation was asked for
 //!     auto-resume.json         whether agentmux resumes the consultation itself after this turn
-//!                              failed overloaded or rate limited, written once, before
-//!                              settled.json
+//!                              failed, written once, before settled.json
 //!     auto-resume-cancelled    present once a cancellation stopped that resume
 //!     exit.json                how the child ended and how much it had written, written once and
 //!                              never rewritten
@@ -65,9 +64,9 @@
 //! Only a supervisor holds a turn's delegate back while a fork reads the consultation's session
 //! ([`RunStore::fork`]).
 //!
-//! A supervised turn that fails because the model was overloaded, or because the usage window ran
-//! out and the vendor said when it reopens, is resumed by its own supervisor, which waits and then
-//! sends "continue" as the next turn, as [`AutoResumePolicy`] says.
+//! A supervised turn that fails for a [`ResumeReason`](crate::transcript::ResumeReason) is resumed
+//! by its own supervisor, which waits and then asks the delegate to continue as the next turn, as
+//! [`AutoResumePolicy`] says.
 //!
 //! One directory per turn, because each turn is a separate child process.
 //! Nothing ever appends to another turn's capture file, so the "the child owns the file
@@ -139,7 +138,7 @@ use records::{
 pub(crate) use status::first_line;
 use status::{STATUS_STDERR_TAIL, elapsed_since, last_page_of, page_of};
 
-pub use auto_resume::{AutoResume, AutoResumePolicy, CONTINUE as AUTO_RESUME_QUESTION};
+pub use auto_resume::{AutoResume, AutoResumePolicy, question as auto_resume_question};
 pub use continue_fresh::CONTENT_FLAGGED_STREAK;
 pub use error::{NotResumable, NotRunningReason, RunError, SteerError, UnsteerableReason};
 pub use follow_up_queue::{
@@ -179,8 +178,8 @@ pub struct RunStore {
     /// The agentmux executable that supervises each turn this store launches, when it launches
     /// them that way.
     supervisor: Option<Executable>,
-    /// How a supervised turn that fails because the model was overloaded or the usage window was
-    /// exhausted is resumed, or `None` when it is left failed.
+    /// How a supervised turn that fails for a [`ResumeReason`](crate::transcript::ResumeReason) is
+    /// resumed, or `None` when it is left failed.
     auto_resume: Option<AutoResumePolicy>,
 }
 
@@ -262,12 +261,12 @@ impl RunStore {
         self
     }
 
-    /// Resume a supervised turn that fails because the model was overloaded or the usage window
-    /// was exhausted as `policy` says, or never with `None`.
+    /// Resume a supervised turn that fails for a [`ResumeReason`](crate::transcript::ResumeReason)
+    /// as `policy` says, or never with `None`.
     ///
     /// [`AutoResumePolicy::DEFAULT`] until this is called.
     /// Only a store [`with_supervisor`](RunStore::with_supervisor) resumes anything: the turn's
-    /// supervisor is what waits and sends [`AUTO_RESUME_QUESTION`], and the policy travels in
+    /// supervisor is what waits and sends [`auto_resume_question`], and the policy travels in
     /// its plan.
     #[must_use]
     pub fn with_auto_resume(mut self, policy: Option<AutoResumePolicy>) -> Self {

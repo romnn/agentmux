@@ -499,6 +499,17 @@ async fn a_claude_consultation_is_forked() -> Result<()> {
     lifecycle::fork(&agentmux, &endpoint, &checkout, &DELEGATE, MODE).await
 }
 
+/// A Claude turn whose CLI dies in the middle of it is resumed; see [`lifecycle::die_mid_turn`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Claude Code installed; CI's claude job runs it"]
+async fn a_claude_turn_that_dies_is_resumed() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let gate = Gate::default();
+    let (agentmux, endpoint, checkout) = harness(root.path(), gate.clone())?;
+    lifecycle::die_mid_turn(&agentmux, &endpoint, &gate, &checkout, &DELEGATE).await
+}
+
 /// A Claude consultation continues in a fresh one that reads its transcript; see
 /// [`lifecycle::continue_fresh`].
 #[gtest]

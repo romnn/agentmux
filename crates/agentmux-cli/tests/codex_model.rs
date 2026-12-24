@@ -506,6 +506,24 @@ async fn a_codex_consultation_is_forked() -> Result<()> {
     Ok(())
 }
 
+/// A Codex turn whose CLI dies in the middle of it, over the app-server and with `codex exec`
+/// alike, is resumed; see [`lifecycle::die_mid_turn`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Codex installed; CI's codex job runs it"]
+async fn a_codex_turn_that_dies_is_resumed() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    for (settings, mode, _) in LAUNCHES {
+        // Names the launch a failure below belongs to.
+        eprintln!("launch {mode}");
+        let gate = Gate::default();
+        let (agentmux, endpoint, checkout) = harness(&root.path().join(mode), gate.clone())?;
+        lifecycle::die_mid_turn(&agentmux, &endpoint, &gate, &checkout, &delegate(settings))
+            .await?;
+    }
+    Ok(())
+}
+
 /// A Codex consultation, over the app-server and with `codex exec` alike, continues in a fresh
 /// one that reads its transcript; see [`lifecycle::continue_fresh`].
 #[gtest]

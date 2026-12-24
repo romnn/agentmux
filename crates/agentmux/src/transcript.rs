@@ -333,6 +333,11 @@ pub enum FailureKind {
     TurnLimit,
     /// The child process could not be started, or died before saying anything.
     LaunchFailed,
+    /// The child process died in the middle of the turn, after the delegate had said or done
+    /// something in it.
+    ///
+    /// So the question had reached it, and its session usually holds the work so far.
+    Interrupted,
     /// The delegate reported an error agentmux does not recognise.
     /// `detail` carries it verbatim.
     Unclassified,
@@ -350,6 +355,7 @@ impl FailureKind {
             Self::Overloaded => "model overloaded",
             Self::TurnLimit => "turn limit",
             Self::LaunchFailed => "launch failed",
+            Self::Interrupted => "interrupted",
             Self::Unclassified => "error",
         }
     }
@@ -748,6 +754,8 @@ pub enum ResumeReason {
     /// The turn before failed because the account's usage window was exhausted, and the window
     /// has reopened since.
     WindowReopened,
+    /// The delegate's process died in the middle of the turn before.
+    Interrupted,
 }
 
 impl Turn {
@@ -1078,6 +1086,7 @@ fn render_question(turn: &Turn) -> String {
         let after = match reason {
             ResumeReason::Overloaded => "after the model was overloaded",
             ResumeReason::WindowReopened => "once the usage window that refused the turn reopened",
+            ResumeReason::Interrupted => "after the delegate's process died mid-turn",
         };
         let _ = indoc::writedoc!(
             out,

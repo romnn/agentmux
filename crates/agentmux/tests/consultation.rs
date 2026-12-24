@@ -623,7 +623,13 @@ fn an_agy_turn_that_died_mid_reply_keeps_what_it_said() -> Result<()> {
     };
     let started = harness.store.start(&request(agy, "review this"))?;
 
-    assert_that!(started.outcome, matches_pattern!(Outcome::Failed { .. }));
+    assert_that!(
+        started.outcome,
+        matches_pattern!(Outcome::Failed {
+            kind: eq(&FailureKind::Interrupted),
+            detail: anything()
+        })
+    );
     let transcript = harness.store.page(&started.run_id, 0, 1_000_000)?.text;
     assert_that!(transcript, contains_substring("Half a reply"));
     Ok(())

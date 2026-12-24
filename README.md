@@ -494,6 +494,16 @@ automatic turn's `continue` that agentmux sent it, why, and with which attempt, 
 works this way is in [ADR 0027](adr/0027-automatic-resume-after-overload.md), and the resume after a
 rate limit in [ADR 0049](adr/0049-automatic-resume-when-the-usage-window-reopens.md).
 
+### A delegate that dies
+
+A turn whose CLI is killed or crashes after it had begun to work reports `failed (interrupted)` and
+keeps what it had written. If its session can be resumed, the supervisor resumes it as after an
+overload, up to three times in a row. It tells the delegate that its process died and to check what
+its last command or edit left behind. A CLI that dies before it says anything reports
+`failed (launch failed)`, and you ask again. To stop a delegate use `cancel`: one you kill by hand is
+resumed too. After a reboot nothing resumes by itself, and a follow-up continues the consultation. Why
+is in [ADR 0070](adr/0070-a-turn-whose-delegate-died-is-resumed.md).
+
 ### A delegate that has gone quiet
 
 A Claude, opencode or pi turn can say nothing for a while because its CLI is asking an overloaded

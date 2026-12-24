@@ -569,6 +569,13 @@ async fn run_turn(
             native_error,
             warning: ended.warning,
         },
+        // agy's process has gone without ending the turn, which its exit then settles.
+        Err(error)
+            if native_error.is_none()
+                && agent_client_protocol::is_incoming_transport_closed(&error) =>
+        {
+            return Err(wire_error("agy exited while the turn was still running"));
+        }
         Err(error) => {
             let detail = native_error.unwrap_or_else(|| error.to_string());
             return Ok((fail(&mut capture, detail)?, still_running));

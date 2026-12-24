@@ -799,6 +799,24 @@ async fn an_agy_consultation_is_forked() -> Result<()> {
     lifecycle::fork(&agentmux, &endpoint, &checkout, &DELEGATE, "app_server").await
 }
 
+/// An agy turn whose CLI dies in the middle of it, over ACP and headless alike, is resumed; see
+/// [`lifecycle::die_mid_turn`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs agy installed; CI's agy job runs it"]
+async fn an_agy_turn_that_dies_is_resumed() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    for (launch, _, _) in LAUNCHES {
+        // Names the launch a failure below belongs to.
+        eprintln!("launch {launch}");
+        let gate = Gate::default();
+        let (agentmux, endpoint, checkout) =
+            harness(&root.path().join(launch), launch, gate.clone())?;
+        lifecycle::die_mid_turn(&agentmux, &endpoint, &gate, &checkout, &DELEGATE).await?;
+    }
+    Ok(())
+}
+
 /// An agy consultation, over ACP and headless alike, continues in a fresh one that reads its
 /// transcript; see [`lifecycle::continue_fresh`].
 #[gtest]

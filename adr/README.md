@@ -128,6 +128,8 @@ A new decision gets a record with the next number.
   delegate leaves, and waits return only then.
 - [0027](0027-automatic-resume-after-overload.md): A turn that fails because the model is
   overloaded is resumed by its own supervisor.
+- [0070](0070-a-turn-whose-delegate-died-is-resumed.md): A turn whose delegate died in the middle of
+  it is `interrupted`, and is resumed up to three times.
 - [0054](0054-pi-turns-resume-after-an-overload.md): A pi turn is resumed after an overload, as
   Claude and Codex turns are.
 - [0056](0056-opencode-turns-resume-after-an-overload.md): An opencode turn resumes after an

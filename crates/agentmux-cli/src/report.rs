@@ -590,8 +590,8 @@ fn report_waited(store: &RunStore, waited: &Waited, json: bool) -> Result<WaitSt
     Ok(status)
 }
 
-/// Print one settled turn of a wait, with what agentmux does about it failing overloaded or rate
-/// limited, and its transcript.
+/// Print one settled turn of a wait, with what agentmux does about it having failed, and its
+/// transcript.
 ///
 /// # Errors
 ///
@@ -674,8 +674,7 @@ struct SettledJson<'a> {
     /// What the turn was for.
     #[serde(skip_serializing_if = "Option::is_none")]
     label: Option<RunLabel>,
-    /// What agentmux does about the turn having failed because the model was overloaded or the
-    /// usage window was exhausted.
+    /// What agentmux does about the turn having failed, when it does anything.
     #[serde(skip_serializing_if = "Option::is_none")]
     auto_resume: Option<AutoResume>,
     /// The questions the turn asked.
@@ -1042,8 +1041,7 @@ struct TranscriptJson<'a> {
 struct TailJson<'a> {
     run_id: &'a RunId,
     outcome: &'a Outcome,
-    /// What agentmux does about the newest turn having failed because the model was overloaded
-    /// or the usage window was exhausted.
+    /// What agentmux does about the newest turn having failed, when it does anything.
     #[serde(skip_serializing_if = "Option::is_none")]
     auto_resume: Option<&'a AutoResume>,
     text: &'a str,

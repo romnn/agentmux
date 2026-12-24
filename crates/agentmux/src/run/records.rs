@@ -196,8 +196,8 @@ pub(super) struct SupervisorPlan {
     pub(super) launch_id: String,
     /// What to run as the delegate.
     pub(super) producer: ProducerCommand,
-    /// How the turn is resumed automatically should its model be overloaded or its usage window
-    /// be exhausted, or `None` when it is not.
+    /// How the turn is resumed automatically should it fail in a way agentmux resumes, or `None`
+    /// when it is not.
     pub(super) auto_resume: Option<AutoResumePlan>,
 }
 
