@@ -1,7 +1,7 @@
 //! The images a caller attaches to a question.
 //!
 //! They are read once, before the store is touched, and a copy is kept in the turn's directory
-//! beside the question.
+//! beside the question, which [names](named) them in its text.
 //! Whatever launches or drives the delegate takes them from there, so the caller's file may change
 //! or go as soon as the request returns.
 
@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use serde::{Deserialize, Serialize};
 
 use crate::run::layout::TurnDir;
 
@@ -22,32 +21,16 @@ use crate::run::layout::TurnDir;
 /// running turn reads again.
 const MOST_BYTES: u64 = 10 * 1024 * 1024;
 
-/// An image a question carried, as the transcript names it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Attachment {
-    /// The name of the caller's file, without its directory.
-    pub name: String,
-    /// What the file holds, read from its content rather than its name.
-    pub media_type: ImageType,
-    /// How large it is.
-    pub bytes: u64,
-}
-
 /// The image formats every CLI that takes images accepts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ImageType {
-    /// PNG.
-    #[serde(rename = "image/png")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ImageType {
     Png,
-    /// JPEG.
-    #[serde(rename = "image/jpeg")]
     Jpeg,
 }
 
 impl ImageType {
     /// The media type, as every CLI names it.
-    #[must_use]
-    pub const fn media_type(self) -> &'static str {
+    pub(crate) const fn media_type(self) -> &'static str {
         match self {
             Self::Png => "image/png",
             Self::Jpeg => "image/jpeg",
@@ -104,10 +87,13 @@ pub enum AttachmentError {
     },
 }
 
-/// An image read from the caller's file, not yet kept.
+/// An image read from the caller's file.
 #[derive(Debug)]
 pub(crate) struct Image {
-    attachment: Attachment,
+    /// The name of the caller's file, without its directory.
+    name: String,
+    /// What the file holds, by its content rather than its name.
+    media_type: ImageType,
     content: Vec<u8>,
 }
 
@@ -118,7 +104,7 @@ pub(crate) fn read(paths: &[PathBuf]) -> Result<Vec<Image>, AttachmentError> {
         .iter()
         .map(|path| {
             let image = read_one(path, left)?;
-            left = left.saturating_sub(image.attachment.bytes);
+            left = left.saturating_sub(image.content.len() as u64);
             Ok(image)
         })
         .collect()
@@ -137,8 +123,7 @@ fn read_one(path: &Path, most: u64) -> Result<Image, AttachmentError> {
     File::open(path)
         .and_then(|file| file.take(most.saturating_add(1)).read_to_end(&mut content))
         .map_err(unreadable)?;
-    let bytes = u64::try_from(content.len()).unwrap_or(u64::MAX);
-    if bytes > most {
+    if content.len() as u64 > most {
         return Err(AttachmentError::TooLarge {
             path: path.to_path_buf(),
         });
@@ -150,37 +135,55 @@ fn read_one(path: &Path, most: u64) -> Result<Image, AttachmentError> {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     Ok(Image {
-        attachment: Attachment {
-            name,
-            media_type,
-            bytes,
-        },
+        name,
+        media_type,
         content,
     })
 }
 
-/// Keep `images` in `turn`'s directory, where [`kept`] finds them too.
-pub(crate) fn keep(turn: &TurnDir, images: &[Image]) -> std::io::Result<Vec<KeptImage>> {
+/// `question` with a line that names its `images`, so the delegate knows them by the names the
+/// caller uses, and the transcript, which shows the question, says what it was asked with.
+pub(crate) fn named(question: &str, images: &[Image]) -> String {
     if images.is_empty() {
-        return Ok(Vec::new());
+        return question.to_owned();
+    }
+    let names: Vec<String> = images
+        .iter()
+        .map(|image| {
+            format!(
+                "{:?} ({}, {} bytes)",
+                image.name,
+                image.media_type.media_type(),
+                image.content.len()
+            )
+        })
+        .collect();
+    indoc::formatdoc! {"
+        {question}
+
+        Attached: {names}",
+        names = names.join(", "),
+    }
+}
+
+/// Keep `images` in `turn`'s directory, where [`kept`] finds them.
+pub(crate) fn keep(turn: &TurnDir, images: &[Image]) -> std::io::Result<()> {
+    if images.is_empty() {
+        return Ok(());
     }
     std::fs::create_dir(turn.attachments())?;
-    let kept: Vec<KeptImage> = placed(turn, images.iter().map(|image| image.attachment.clone()));
-    for (image, kept) in images.iter().zip(&kept) {
-        std::fs::write(&kept.path, &image.content)?;
+    for (image, number) in images.iter().zip(1_u32..) {
+        // Numbered for their order, since the name of the caller's file could be anything.
+        let name = format!("{number:04}.{}", image.media_type.extension());
+        std::fs::write(turn.attachments().join(name), &image.content)?;
     }
-    let record: Vec<&Attachment> = images.iter().map(|image| &image.attachment).collect();
-    std::fs::write(
-        turn.attachments_record(),
-        serde_json::to_vec_pretty(&record)?,
-    )?;
-    Ok(kept)
+    Ok(())
 }
 
 /// An image a turn's directory keeps.
 #[derive(Debug, Clone)]
 pub(crate) struct KeptImage {
-    pub(crate) attachment: Attachment,
+    pub(crate) media_type: ImageType,
     pub(crate) path: PathBuf,
 }
 
@@ -193,28 +196,23 @@ impl KeptImage {
 
 /// The images kept with `turn`'s question, in the caller's order; none for most turns.
 pub(crate) fn kept(turn: &TurnDir) -> std::io::Result<Vec<KeptImage>> {
-    let record = match std::fs::read(turn.attachments_record()) {
-        Ok(record) => record,
+    let entries = match std::fs::read_dir(turn.attachments()) {
+        Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
-    Ok(placed(
-        turn,
-        serde_json::from_slice::<Vec<Attachment>>(&record)?,
-    ))
-}
-
-/// Where `turn`'s directory keeps each of `attachments`: under its number, since the name of the
-/// caller's file could be anything.
-fn placed(turn: &TurnDir, attachments: impl IntoIterator<Item = Attachment>) -> Vec<KeptImage> {
-    attachments
+    let mut paths = entries
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<std::io::Result<Vec<PathBuf>>>()?;
+    paths.sort();
+    Ok(paths
         .into_iter()
-        .zip(1..)
-        .map(|(attachment, number): (Attachment, u32)| KeptImage {
-            path: turn
-                .attachments()
-                .join(format!("{number}.{}", attachment.media_type.extension())),
-            attachment,
+        .filter_map(|path| {
+            let extension = path.extension()?.to_str()?;
+            let media_type = [ImageType::Png, ImageType::Jpeg]
+                .into_iter()
+                .find(|media_type| media_type.extension() == extension)?;
+            Some(KeptImage { media_type, path })
         })
-        .collect()
+        .collect())
 }

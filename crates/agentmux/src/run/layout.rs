@@ -28,10 +28,6 @@ impl TurnDir {
     pub(crate) fn attachments(&self) -> PathBuf {
         self.root.join("attachments")
     }
-    /// What [`Self::attachments`] holds, in the caller's order.
-    pub(crate) fn attachments_record(&self) -> PathBuf {
-        self.root.join("attachments.json")
-    }
     /// The question as a CLI that reads it as a record takes it, which only a launch whose vendor
     /// has a [`Vendor::question_encoder`] writes.
     pub(super) fn encoded_question(&self) -> PathBuf {

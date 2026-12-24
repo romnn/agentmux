@@ -888,7 +888,7 @@ fn question_images(turn: &TurnDir) -> std::io::Result<Vec<Value>> {
             Ok(json!({
                 "type": "image",
                 "data": image.base64()?,
-                "mimeType": image.attachment.media_type,
+                "mimeType": image.media_type.media_type(),
             }))
         })
         .collect()

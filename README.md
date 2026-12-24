@@ -976,10 +976,10 @@ prompt. `agentmux` says so in the result rather than hiding it.
 with the image itself, and `ask` and `follow-up` take `--attach` too. Repeat it for more images: PNG
 or JPEG, up to 10 MiB together. The MCP tools take absolute paths as `attachments`. agentmux keeps a
 copy with the turn, so the file can change or go afterwards, and the delegate need not be allowed to
-read it. The transcript names each image under the question.
+read it. The question names each image, so the transcript shows what was attached.
 
 A delegate that would not see the images is not asked at all. That is opencode, `agy` with
-`workspace_write`, and a pi model that takes no images. Steers and queued follow-ups are text only.
+`workspace_write`, and a pi or Codex model that takes no images. Steers and queued follow-ups are text only.
 Put a log or other text in the question, or name a file the delegate can read. Why is in
 [ADR 0068](adr/0068-a-question-carries-its-images-to-every-launch.md).
 

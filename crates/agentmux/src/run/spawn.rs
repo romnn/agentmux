@@ -377,11 +377,10 @@ impl RunStore {
                 .continuation()
                 .map(|continuation| continuation.from.clone()),
         };
+        let question = attachment::named(&request.question, &images);
         let question = match admission.continuation() {
-            None => Ok(request.question.clone()),
-            Some(continuation) => {
-                continuation.brief_in(&self.continuation_dir(&run_id), &request.question)
-            }
+            None => Ok(question),
+            Some(continuation) => continuation.brief_in(&self.continuation_dir(&run_id), &question),
         };
         let started = question.and_then(|question| {
             let question = with_turn_end_notice(&question);
@@ -578,6 +577,7 @@ impl RunStore {
         label: Option<&RunLabel>,
     ) -> Result<RunStatus, RunError> {
         let images = attachment::read(attachments)?;
+        let question = attachment::named(question, &images);
         // Asked before the lock, which would otherwise leave a lock file for a run that is not
         // there.
         self.meta(run_id)?;
@@ -599,7 +599,7 @@ impl RunStore {
             let next = NextTurn {
                 delegate: &delegate,
                 index,
-                question,
+                question: &question,
                 images: &images,
                 resume: Some(&session),
                 label,
@@ -1440,6 +1440,7 @@ fn write_question(
         ))?;
     }
     attachment::keep(turn, images)
+        .and_then(|()| attachment::kept(turn))
         .map_err(RunError::io(format!("keeping turn {index}'s attachments")))
 }
 

@@ -380,7 +380,7 @@ pub(super) fn question_content(
         .map(|image| {
             Ok(serde_json::json!({"type": "image", "source": {
                 "type": "base64",
-                "media_type": image.attachment.media_type,
+                "media_type": image.media_type.media_type(),
                 "data": image.base64()?,
             }}))
         })

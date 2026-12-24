@@ -354,10 +354,10 @@ pub struct QuestionParams {
     /// this machine, up to 10 MiB together, such as `["/home/me/shot.png"]`.
     ///
     /// A copy goes with the question, so the delegate sees them whatever it may read, and the
-    /// transcript names them.
+    /// question names them.
     /// Put text, such as a log excerpt, in the question instead.
     /// Refused where they would not reach the delegate: `opencode`, `agy` with `workspace_write`,
-    /// and a `pi` model that takes no images.
+    /// and a `pi` or `codex` model that takes no images.
     #[serde(default)]
     #[schemars(with = "Vec<String>")]
     pub attachments: Option<Vec<PathBuf>>,

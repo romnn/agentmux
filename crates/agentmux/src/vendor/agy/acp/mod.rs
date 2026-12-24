@@ -100,7 +100,7 @@ fn question_content(turn: &TurnDir) -> std::io::Result<Vec<wire::ContentBlock>> 
     let mut content = crate::attachment::kept(turn)?
         .iter()
         .map(|image| {
-            let media_type = image.attachment.media_type.media_type();
+            let media_type = image.media_type.media_type();
             Ok(wire::ContentBlock::Image(wire::ImageContent::new(
                 image.base64()?,
                 media_type,

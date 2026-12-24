@@ -230,9 +230,22 @@ pub struct FollowUpParams {
     pub permissions: PermissionParams,
 }
 
+/// Refuse `attachments` on a tool that takes text alone, which would otherwise drop the argument
+/// and ask without the images.
+fn text_only<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "this tool takes no `attachments`. Ask with images through `start`, `ask` or `follow_up`; \
+         `start` with `continues` takes a consultation over in a fresh session",
+    ))
+}
+
 /// Arguments for `continue_fresh`: which consultation to continue, and what to ask.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ContinueFreshParams {
+    #[serde(default, rename = "attachments", deserialize_with = "text_only")]
+    #[schemars(skip)]
+    pub(crate) _text_only: (),
+
     /// The consultation id to continue, from `ask`, `start` or `list`.
     /// Its newest turn must have settled.
     pub run_id: String,
@@ -296,10 +309,12 @@ pub struct WaitParams {
 }
 
 /// Arguments for `steer`: which running consultation, and what to tell it.
-// An argument it does not have, such as `attachments`, is refused rather than dropped.
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct SteerParams {
+    #[serde(default, rename = "attachments", deserialize_with = "text_only")]
+    #[schemars(skip)]
+    pub(crate) _text_only: (),
+
     /// The consultation id, from `ask`, `start` or `list`.
     /// Its turn must still be running; a finished consultation takes `follow_up` instead.
     pub run_id: String,
@@ -329,10 +344,12 @@ pub struct SteerParams {
 }
 
 /// Queue a question for a separate consultation turn.
-// An argument it does not have, such as `attachments`, is refused rather than dropped.
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct QueueFollowUpParams {
+    #[serde(default, rename = "attachments", deserialize_with = "text_only")]
+    #[schemars(skip)]
+    pub(crate) _text_only: (),
+
     /// The consultation that will receive the next turn.
     pub run_id: String,
     /// The question to send when the consultation is ready for its next turn.
@@ -1938,6 +1955,7 @@ mod tests {
 
     fn steer_params(run_id: &str, message: &str) -> Parameters<SteerParams> {
         Parameters(SteerParams {
+            _text_only: (),
             turn: None,
             run_id: run_id.to_owned(),
             message: Some(message.to_owned()),
@@ -2000,25 +2018,27 @@ mod tests {
     /// relative path is refused, since it would name a file of the server's.
     #[gtest]
     fn an_attachment_is_never_dropped() {
-        let call = serde_json::json!({
-            "run_id": "20260101T000000-00000000", "message": "m", "question": "q",
-            "attachments": ["/shot.png"],
-        });
-        let without = |field: &str| {
-            let mut call = call.clone();
-            call.as_object_mut().map(|call| call.remove(field));
-            call
-        };
-        expect_that!(
-            serde_json::from_value::<SteerParams>(without("question"))
-                .map_err(|error| error.to_string()),
-            err(contains_substring("unknown field `attachments`"))
-        );
-        expect_that!(
-            serde_json::from_value::<super::QueueFollowUpParams>(without("message"))
-                .map_err(|error| error.to_string()),
-            err(contains_substring("unknown field `attachments`"))
-        );
+        fn refusal<T: serde::de::DeserializeOwned>() -> Option<String> {
+            let call = |attachments: serde_json::Value| {
+                let mut call = serde_json::json!({"run_id": "r", "message": "m", "question": "q"});
+                if let (Some(call), false) = (call.as_object_mut(), attachments.is_null()) {
+                    call.insert("attachments".to_owned(), attachments);
+                }
+                serde_json::from_value::<T>(call)
+            };
+            // The same call without them is taken.
+            call(serde_json::Value::Null).ok()?;
+            call(serde_json::json!(["/shot.png"]))
+                .err()
+                .map(|error| error.to_string())
+        }
+        for refusal in [
+            refusal::<SteerParams>(),
+            refusal::<super::QueueFollowUpParams>(),
+            refusal::<super::ContinueFreshParams>(),
+        ] {
+            expect_that!(refusal, some(contains_substring("takes no `attachments`")));
+        }
 
         expect_that!(
             super::attachments(Some(&["shot.png".into()])).map_err(|error| error.message),

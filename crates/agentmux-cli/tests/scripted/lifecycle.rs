@@ -387,14 +387,14 @@ pub async fn continue_fresh(
 const IMAGE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mP4z8CAFTEMLQkAKP8/wc53yE8AAAAASUVORK5CYII=";
 
 /// Ask with an image from outside the checkout, with `delegate` as the delegate arguments: the
-/// model gets the image itself although the file is gone once `start` returns, the transcript
-/// names it, and a follow-up without one still shows the model the first turn's, which is what a
-/// turn that resumes the session relies on.
+/// model gets the image itself although the file is gone once `start` returns, the question names
+/// it, and a follow-up with the arguments `then` still shows the model the first turn's.
 pub async fn attach_an_image(
     agentmux: &Agentmux,
     endpoint: &Endpoint<Heard>,
     checkout: &Path,
     delegate: &[&str],
+    then: &[&str],
 ) -> Result<()> {
     let image = checkout.with_file_name("shot.png");
     std::fs::write(&image, STANDARD.decode(IMAGE).or_fail()?).or_fail()?;
@@ -410,10 +410,13 @@ pub async fn attach_an_image(
         std::fs::read_to_string(agentmux.run_dir(&id).join("transcript.md")).or_fail()?;
     verify_that!(
         transcript,
-        contains_substring("> **Attached:** shot.png (image/png, 74 bytes)")
+        contains_substring(r#"Attached: "shot.png" (image/png, 74 bytes)"#)
     )?;
 
-    agentmux.json(checkout, &["follow-up", &id, SECOND]).await?;
+    let follow_up = ["follow-up", &id, SECOND];
+    agentmux
+        .json(checkout, &[&follow_up, then].concat())
+        .await?;
     settled(agentmux, checkout, &id, 2, SECOND_ANSWER).await?;
     verify_that!(endpoint.requests_with(IMAGE), gt(shown))
 }

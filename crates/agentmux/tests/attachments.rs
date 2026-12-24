@@ -104,7 +104,7 @@ impl Machine {
 }
 
 /// The delegate gets the store's own copies, in the caller's order and typed by what they hold,
-/// and the transcript names the caller's files under the question.
+/// and the question names the caller's files.
 #[gtest]
 fn a_question_is_launched_with_copies_of_its_images() -> Result<()> {
     let machine = Machine::new()?;
@@ -136,7 +136,7 @@ fn a_question_is_launched_with_copies_of_its_images() -> Result<()> {
         .or_fail()?;
     assert_that!(
         copies,
-        elements_are![(eq("1.png"), eq(PNG)), (eq("2.jpg"), eq(JPEG))]
+        elements_are![(eq("0001.png"), eq(PNG)), (eq("0002.jpg"), eq(JPEG))]
     );
     // The question itself is still read from stdin, which the last argument says.
     assert_that!(
@@ -147,12 +147,11 @@ fn a_question_is_launched_with_copies_of_its_images() -> Result<()> {
     let transcript = std::fs::read_to_string(&status.transcript_path).or_fail()?;
     assert_that!(
         transcript,
-        contains_substring(indoc::indoc! {"
+        contains_substring(indoc::indoc! {r#"
+            What is this?
 
-            > **Attached:** misnamed.txt (image/png, 16 bytes)
-
-            > **Attached:** photo.jpeg (image/jpeg, 12 bytes)
-        "})
+            Attached: "misnamed.txt" (image/png, 16 bytes), "photo.jpeg" (image/jpeg, 12 bytes)
+        "#})
     );
     Ok(())
 }

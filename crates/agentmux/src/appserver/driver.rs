@@ -16,7 +16,9 @@ use codex_app_server_protocol::envelope::{
     INTERNAL_ERROR, METHOD_NOT_FOUND, Message, RequestId, RpcError,
 };
 use codex_app_server_protocol::methods::{self, AnyServerRequest};
-use codex_app_server_protocol::{ClientRequest, Method as _, TypedParams, TypedResponse};
+use codex_app_server_protocol::{
+    ClientRequest, Method as _, TypedParams, TypedResponse, types as wire,
+};
 use serde_json::Value;
 
 use super::DriverPlan;
@@ -577,6 +579,33 @@ impl TurnDriver<'_> {
         }
     }
 
+    /// Fail the setup of a turn asked with images when Codex lists its model as one that takes none.
+    ///
+    /// Codex puts a line of text in an image's place for such a model, which then answers without
+    /// having seen it.
+    /// A model Codex does not list is left to Codex, which hands it the images.
+    fn refuse_model_without_images(&mut self) -> Result<(), SetupExit> {
+        let params = wire::ModelListParams {
+            include_hidden: Some(true),
+            ..wire::ModelListParams::default()
+        };
+        let listed = self.call::<methods::ModelList>(&params)?;
+        let model = self.plan.settings.model.as_str();
+        let text_only = matches!(listed, ResponsePayload::Decoded(listed) if listed
+            .data
+            .iter()
+            .filter(|listed| listed.model == model)
+            .filter_map(|listed| listed.input_modalities.as_ref())
+            .any(|takes| !takes.contains(&wire::InputModality::Image)));
+        if text_only {
+            return Err(SetupExit::Failed(format!(
+                "the model `{model}` takes no images, so it would not see the attached ones; ask \
+                 without them, or another model"
+            )));
+        }
+        Ok(())
+    }
+
     /// Handshake, open or resume the thread, and start the turn.
     ///
     /// Returns the thread id.
@@ -622,6 +651,9 @@ impl TurnDriver<'_> {
 
         let images = crate::attachment::kept(&self.plan.turn())
             .map_err(|error| SetupExit::Failed(format!("cannot read the attachments: {error}")))?;
+        if !images.is_empty() {
+            self.refuse_model_without_images()?;
+        }
         let start = protocol::turn_start_params(&thread_id, question, &images, turn_policy);
         let turn_start_response = match self.call::<methods::TurnStart>(&start) {
             Ok(response) => response,

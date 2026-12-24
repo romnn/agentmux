@@ -484,7 +484,8 @@ async fn a_codex_question_carries_its_images() -> Result<()> {
         // Names the launch a failure below belongs to.
         eprintln!("launch {mode}");
         let (agentmux, endpoint, checkout) = harness(&root.path().join(mode), Gate::default())?;
-        lifecycle::attach_an_image(&agentmux, &endpoint, &checkout, &delegate(settings)).await?;
+        lifecycle::attach_an_image(&agentmux, &endpoint, &checkout, &delegate(settings), &[])
+            .await?;
     }
     Ok(())
 }

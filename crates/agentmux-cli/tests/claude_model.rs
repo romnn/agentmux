@@ -486,7 +486,7 @@ async fn a_claude_consultation_runs_through_the_commands() -> Result<()> {
 async fn a_claude_question_carries_its_images() -> Result<()> {
     let root = tempfile::tempdir().or_fail()?;
     let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
-    lifecycle::attach_an_image(&agentmux, &endpoint, &checkout, &DELEGATE).await
+    lifecycle::attach_an_image(&agentmux, &endpoint, &checkout, &DELEGATE, &[]).await
 }
 
 /// A Claude consultation continues in a fresh one that reads its transcript; see

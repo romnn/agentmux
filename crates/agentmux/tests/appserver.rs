@@ -1936,6 +1936,62 @@ fn a_setup_request_left_unanswered_breaks_the_turn_at_its_deadline() -> Result<(
     Ok(())
 }
 
+/// A question with images is not asked of a model Codex lists as one that takes none, which Codex
+/// would show a line of text instead; a model it does not list is asked.
+#[gtest]
+fn a_model_that_takes_no_images_is_not_asked_with_any() -> Result<()> {
+    for (listed, asked) in [("gpt-6-astra", false), ("another-model", true)] {
+        let dir = tempfile::tempdir().or_fail()?;
+        let plan = plan(dir.path(), Billing::Subscription, None)?;
+        std::fs::create_dir(dir.path().join("attachments")).or_fail()?;
+        std::fs::write(dir.path().join("attachments/0001.png"), "an image").or_fail()?;
+
+        let run = run(
+            &plan,
+            move |peer| {
+                let initialize = peer.expect_request::<methods::Initialize>()?;
+                peer.reply(&initialize, &fixtures::initialize_response())?;
+                peer.expect_notification::<methods::Initialized>()?;
+                let start = peer.expect_request::<methods::ThreadStart>()?;
+                peer.reply(&start, &fixtures::thread_start_response(THREAD_ID))?;
+                let Message::Request { id, .. } = peer.receive_message()? else {
+                    return Ok(());
+                };
+                peer.send(&Message::Response {
+                    id,
+                    outcome: Ok(json!({"data": [{
+                        "id": listed, "model": listed, "displayName": "M", "description": "",
+                        "hidden": false, "isDefault": true, "defaultReasoningEffort": "low",
+                        "supportedReasoningEfforts": [], "inputModalities": ["text"],
+                    }]})),
+                })?;
+                if asked {
+                    let turn = peer.expect_request::<methods::TurnStart>()?;
+                    peer.reply(&turn, &fixtures::turn_start_response(TURN_ID))?;
+                    peer.notify::<methods::TurnCompleted>(&fixtures::turn_completed(
+                        THREAD_ID,
+                        TURN_ID,
+                        TurnStatus::Completed,
+                        vec![],
+                    ))?;
+                }
+                Ok(())
+            },
+            |_| {},
+        )?;
+
+        let starts = client_messages_for_method(&run, "turn/start");
+        expect_that!(starts, len(eq(usize::from(asked))), "{listed}");
+        if !asked {
+            expect_that!(
+                run.outcome,
+                matches_pattern!(DriverOutcome::Failed(contains_substring("takes no images")))
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A setup request the server refuses breaks the turn with the server's own reason, or says it
 /// gave none; an answer to a request the driver never made is passed over on the way.
 #[gtest]

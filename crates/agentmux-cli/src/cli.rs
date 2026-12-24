@@ -494,7 +494,7 @@ pub struct QuestionArgs {
     /// to 10 MiB together.
     ///
     /// Refused where it would not reach the delegate: `opencode`, `agy` with
-    /// `--sandbox workspace-write`, and a `pi` model that takes no images.
+    /// `--sandbox workspace-write`, and a `pi` or `codex` model that takes no images.
     #[arg(long, value_name = "PATH")]
     pub attach: Vec<PathBuf>,
 
