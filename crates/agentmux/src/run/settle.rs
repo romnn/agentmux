@@ -752,7 +752,7 @@ impl LockedRun<'_> {
             let never_started = files.supervisor.as_ref().is_some_and(|supervisor| {
                 supervisor.phase == SupervisorPhase::Prepared
                     && !super::is_this_process(supervisor.launched)
-                    && self.store.child_has_gone(supervisor.launched)
+                    && !self.store.supervisor_runs(dir, supervisor)
             });
             return Ok(never_started
                 .then(|| supervisor_left_before_starting(dir))
@@ -764,9 +764,7 @@ impl LockedRun<'_> {
         } else {
             self.store.launcher.liveness(record.launched)
         };
-        if liveness != Liveness::Gone
-            || self.store.supervisor_will_settle(files.supervisor.as_ref())
-        {
+        if liveness != Liveness::Gone || self.store.supervisor_will_settle(files) {
             return Ok(None);
         }
         // If it is gone, the capture is read again.

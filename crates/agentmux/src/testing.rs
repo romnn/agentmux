@@ -287,6 +287,7 @@ impl ScriptedLauncher {
                 .saturating_add(u32::try_from(index).unwrap_or(u32::MAX)),
             process_group: None,
             started: None,
+            start_ticks: None,
         }
     }
 

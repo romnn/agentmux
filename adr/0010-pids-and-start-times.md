@@ -12,16 +12,25 @@ it could reach an unrelated process.
 ## Decision
 
 **A pid on disk is trusted only with the start time recorded beside it.** `Launched::started`
-(`crates/agentmux/src/launch.rs`) comes from `sysinfo` at spawn. Without a retained child handle,
-liveness after a restart requires the recorded start time to match, and a pid without one is never
-taken to be the child; the process that spawned the child can still establish liveness through the
-handle it retained.
+(`crates/agentmux/src/launch.rs`) comes from `sysinfo` at spawn. Linux derives that time from the
+system clock, so it moves when the clock is set; there `Launched::start_ticks`, the clock ticks
+since boot in `/proc/<pid>/stat`, decides in its place. Ticks count from zero again after a reboot,
+so a process would have to get the same pid at the same hundredth of a second after the boot to be
+taken for one from before it, which nothing guards against. The driver's sweep of what a server left
+running (`crates/agentmux/src/driver/mod.rs`) still compares the time, for the seconds it takes: a
+clock set within them can leave such a process running. Without a retained child handle, liveness
+after a restart requires the recorded start time to match, and a pid without one is never taken to
+be the child; the process that spawned the child can still establish liveness through the handle it
+retained.
 
 A supervised turn records two processes, each with its own start time: the supervisor in
 `supervisor.json` and the delegate it started in `launch.json`
 ([0025](0025-eager-settlement-and-terminal-waiting.md)). Each is checked on its own record, since
 either may outlive the other; the supervisor holds the delegate's handle, so it alone collects the
-delegate's exit status, and other observers leave a departure to it while it lives.
+delegate's exit status, and other observers leave a departure to it while it lives. A supervisor
+also says that it lives with a lock
+([0072](0072-a-supervisor-is-known-to-run-by-the-lock-it-holds.md)), for readers that cannot find
+its pid.
 
 Fresh process observations never revise a settled transcript outcome
 ([0009](0009-append-only-transcript.md)). Reaping and departure checks may still run for cleanup,

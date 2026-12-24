@@ -126,6 +126,8 @@ A new decision gets a record with the next number.
   has exited.
 - [0025](0025-eager-settlement-and-terminal-waiting.md): A supervisor settles each turn as its
   delegate leaves, and waits return only then.
+- [0072](0072-a-supervisor-is-known-to-run-by-the-lock-it-holds.md): A supervisor is known to run
+  by the lock it holds.
 - [0027](0027-automatic-resume-after-overload.md): A turn that fails because the model is
   overloaded is resumed by its own supervisor.
 - [0070](0070-a-turn-whose-delegate-died-is-resumed.md): A turn whose delegate died in the middle of

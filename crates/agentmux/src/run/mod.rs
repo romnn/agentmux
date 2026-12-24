@@ -125,7 +125,7 @@ use std::time::{Duration, SystemTime};
 use chrono::{DateTime, Utc};
 
 use crate::delegate::{AccountChoice, Billing, SessionRef, Vendor};
-use crate::launch::{Launched, Launcher, Liveness};
+use crate::launch::{Launched, Launcher, Liveness, is_this_process};
 use crate::stream::TurnInput;
 use crate::transcript::{Outcome, Transcript, Turn, TurnState};
 
@@ -433,9 +433,34 @@ impl RunStore {
             // delegate was recorded never had one.
             (Some(ExitRecord::Exited { .. } | ExitRecord::NotStarted { .. }), _)
             | (Some(ExitRecord::Cancelled { .. }), None) => true,
-            (_, Some(record)) => self.child_has_gone(record.launched),
+            (_, Some(record)) => {
+                self.child_has_gone(record.launched) && !self.runs_out_of_sight(files)
+            }
             (None, None) => files.supervisor.is_none(),
         }
+    }
+
+    /// Whether a turn's processes run where this process cannot find them, so that a pid it does
+    /// not find says nothing about them.
+    ///
+    /// A supervisor that holds its lock is running, and one that is running and cannot be found
+    /// runs outside this process's view, with the delegate it started.
+    fn runs_out_of_sight(&self, files: &TurnFiles) -> bool {
+        files
+            .supervisor
+            .as_ref()
+            .is_some_and(|supervisor| self.child_has_gone(supervisor.launched))
+            && files.dir.supervisor_lock_is_held()
+    }
+
+    /// Whether the supervisor `supervisor` names, of the turn in `dir`, is still running.
+    ///
+    /// The lock it holds says so to every reader, also to one that cannot find its pid because it
+    /// has a process table of its own, such as a shell in Codex's sandbox.
+    /// The pid is asked for as well: a supervisor that is still starting has no lock yet, and an
+    /// older agentmux's never takes one.
+    fn supervisor_runs(&self, dir: &layout::TurnDir, supervisor: &SupervisorRecord) -> bool {
+        !self.child_has_gone(supervisor.launched) || dir.supervisor_lock_is_held()
     }
 
     /// Whether a live supervisor other than this process will settle its turn's departure.
@@ -444,9 +469,9 @@ impl RunStore {
     /// silent failure is explained by; another observer that recorded the departure first would
     /// freeze an exit of unknown status in its place.
     /// A supervisor that has gone settles nothing, and the next observer repairs its turn.
-    fn supervisor_will_settle(&self, supervisor: Option<&SupervisorRecord>) -> bool {
-        supervisor.is_some_and(|supervisor| {
-            !is_this_process(supervisor.launched) && !self.child_has_gone(supervisor.launched)
+    fn supervisor_will_settle(&self, files: &TurnFiles) -> bool {
+        files.supervisor.as_ref().is_some_and(|supervisor| {
+            !is_this_process(supervisor.launched) && self.supervisor_runs(&files.dir, supervisor)
         })
     }
 
@@ -944,10 +969,4 @@ fn failure_stderr(outcome: &Outcome, newest: Option<&NewestTurn>, dir: &TurnDir)
         .ok()
         .map(|text| text.trim().to_owned())
         .filter(|text| !text.is_empty())
-}
-
-/// Whether a recorded process is this one, which a supervisor asks of its own record so that
-/// it never waits on itself.
-fn is_this_process(launched: Launched) -> bool {
-    launched.pid == std::process::id()
 }

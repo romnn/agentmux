@@ -626,6 +626,7 @@ fn record_launch(turn: &Path, driver: u32) -> Result<()> {
             pid: driver,
             process_group: Some(driver),
             started: None,
+            start_ticks: None,
         },
         "started_at": "2026-10-19T12:00:00Z",
     });

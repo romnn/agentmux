@@ -40,6 +40,7 @@
 //! Nothing about the turn's completion depends on it either: a supervisor that dies closes
 //! Claude's input, and Claude finishes what it has.
 
+use std::fs::File;
 use std::io::Write as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -116,6 +117,14 @@ pub async fn supervise(
     };
     let store = match RunStore::open(&plan.store_root, Arc::new(ProcessLauncher::new()), host_env) {
         Ok(store) => store.launching_as(&plan),
+        Err(err) => {
+            eprintln!("agentmux: {err}");
+            return 2;
+        }
+    };
+    // Held until this process exits, through any wait for an automatic resume.
+    let _supervisor_lock = match store.take_supervisor_lock(&plan) {
+        Ok(lock) => lock,
         Err(err) => {
             eprintln!("agentmux: {err}");
             return 2;
@@ -238,6 +247,23 @@ impl RunStore {
             }
             None => self.with_auto_resume(None),
         }
+    }
+
+    /// Take the lock that says this supervisor is running, which the operating system releases
+    /// when it no longer is.
+    fn take_supervisor_lock(&self, plan: &SupervisorPlan) -> Result<File, RunError> {
+        let path = self
+            .turn_dir(&plan.run_id, plan.turn_index)
+            .supervisor_lock();
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(RunError::io(format!("creating {}", path.display())))?;
+        lock.lock()
+            .map_err(RunError::io(format!("locking {}", path.display())))?;
+        Ok(lock)
     }
 
     async fn supervise_turn(&self, plan: &SupervisorPlan) -> Result<Supervised, RunError> {
@@ -431,7 +457,7 @@ mod tests {
 
     use googletest::prelude::*;
 
-    use super::Admission;
+    use super::{Admission, is_this_process};
     use crate::delegate::{
         AccountAlias, AccountChoice, Billing, Delegate, Isolation, ModelId, Permissions,
     };
@@ -446,6 +472,19 @@ mod tests {
     use crate::transcript::{FailureKind, Outcome};
     use crate::vendor::codex::CodexPermissions;
     use crate::vendor::opencode::driver::OpencodePlan;
+
+    /// A pid recorded for a process that started at another time, as in another container on the
+    /// same store, is not this process, whose supervisor would then be passed over.
+    #[gtest]
+    fn a_pid_with_another_start_is_not_this_process() {
+        let elsewhere = Launched {
+            pid: std::process::id(),
+            process_group: None,
+            started: None,
+            start_ticks: Some(1),
+        };
+        assert_that!(is_this_process(elsewhere), eq(false));
+    }
 
     /// A supervisor that cannot read its consultation's record settles the turn as never started,
     /// before entering the phase that says a delegate may be running.
@@ -465,6 +504,7 @@ mod tests {
                 pid: std::process::id(),
                 process_group: None,
                 started: None,
+                start_ticks: None,
             },
             started_at: chrono::Utc::now(),
             phase: SupervisorPhase::Prepared,
@@ -752,6 +792,7 @@ mod tests {
                     pid: std::process::id(),
                     process_group: None,
                     started: None,
+                    start_ticks: None,
                 },
                 started_at: chrono::Utc::now(),
                 phase: SupervisorPhase::Prepared,

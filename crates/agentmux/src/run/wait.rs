@@ -320,8 +320,8 @@ impl RunStore {
     /// Wait until `targets` have settled, as `until` says, or until `deadline`.
     ///
     /// Each look reads the markers; a turn without one is settled here only when nothing else
-    /// will — it has a record already, or its delegate has gone and no live supervisor is about
-    /// to — so a running turn's growing capture is not folded on every look.
+    /// will — its exit is recorded or its delegate has gone, and no live supervisor is about to —
+    /// so a running turn's growing capture is not folded on every look.
     /// Targets are looked at in the order given, and under [`WaitFor::Any`] the first one found
     /// settled ends the wait before any later one is looked at, so a later target's failure
     /// cannot take the place of a settlement already found.
@@ -404,13 +404,15 @@ impl RunStore {
         // A marker whose transcript is missing is settled already and only needs it written
         // again; otherwise a live supervisor settles its own turn, with the exit status only it
         // holds.
+        // That holds between its writing the exit and the marker too: a waiter that may not write
+        // the store, such as one in Codex's sandbox, could only fail there.
         let left_to_this_waiter = settled.is_some()
-            || files.exit.is_some()
-            || (!self.supervisor_will_settle(files.supervisor.as_ref())
-                && files
-                    .launch
-                    .as_ref()
-                    .is_none_or(|record| self.child_has_gone(record.launched)));
+            || (!self.supervisor_will_settle(&files)
+                && (files.exit.is_some()
+                    || files
+                        .launch
+                        .as_ref()
+                        .is_none_or(|record| self.child_has_gone(record.launched))));
         if left_to_this_waiter {
             self.try_finalize_turn(&target.run_id, target.turn_index)
         } else {

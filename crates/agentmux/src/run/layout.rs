@@ -125,6 +125,21 @@ impl TurnDir {
     pub(super) fn supervisor(&self) -> PathBuf {
         self.root.join("supervisor.json")
     }
+    /// The file the turn's supervisor holds locked for as long as it lives, and never writes.
+    pub(super) fn supervisor_lock(&self) -> PathBuf {
+        self.root.join("supervisor.lock")
+    }
+    /// Whether a supervisor holds [`TurnDir::supervisor_lock`] now.
+    pub(super) fn supervisor_lock_is_held(&self) -> bool {
+        // Asked for a shared lock on a file opened to read, so a reader that may not write the
+        // store can look too.
+        std::fs::File::open(self.supervisor_lock()).is_ok_and(|lock| {
+            matches!(
+                lock.try_lock_shared(),
+                Err(std::fs::TryLockError::WouldBlock)
+            )
+        })
+    }
     /// Everything the supervisor itself prints, which is never part of the capture.
     pub(super) fn supervisor_log(&self) -> PathBuf {
         self.root.join("supervisor.log")

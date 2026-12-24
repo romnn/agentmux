@@ -68,7 +68,7 @@ impl RunStore {
         let supervisor_runs = turn
             .supervisor
             .as_ref()
-            .is_some_and(|supervisor| !self.child_has_gone(supervisor.launched));
+            .is_some_and(|supervisor| self.supervisor_runs(&turn.dir, supervisor));
         delegate_may_run || unrecorded_start || supervisor_runs
     }
 
