@@ -978,9 +978,11 @@ or JPEG, up to 10 MiB together. The MCP tools take absolute paths as `attachment
 copy with the turn, so the file can change or go afterwards, and the delegate need not be allowed to
 read it. The question names each image, so the transcript shows what was attached.
 
-A delegate that would not see the images is not asked at all. That is opencode, `agy` with
-`workspace_write`, and a pi or Codex model that takes no images. Steers and queued follow-ups are text only.
-Put a log or other text in the question, or name a file the delegate can read. Why is in
+A delegate known not to see images is not asked at all: opencode, `agy` with `workspace_write`, and a
+model that pi, or Codex over its app-server, lists as taking none. Over `codex exec`, or for a model
+Codex does not list, agentmux cannot tell, and Codex may hand the model a line of text in an image's
+place. Steers and queued follow-ups are text only. Put a log or other text in the question, or name
+a file the delegate can read. Why is in
 [ADR 0068](adr/0068-a-question-carries-its-images-to-every-launch.md).
 
 ### Steering a running turn

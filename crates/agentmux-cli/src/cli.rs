@@ -493,8 +493,9 @@ pub struct QuestionArgs {
     /// Ask the question with this PNG or JPEG image, such as a screenshot; repeat it for more, up
     /// to 10 MiB together.
     ///
-    /// Refused where it would not reach the delegate: `opencode`, `agy` with
-    /// `--sandbox workspace-write`, and a `pi` or `codex` model that takes no images.
+    /// Refused where it is known not to reach the delegate: `opencode`, `agy` with
+    /// `--sandbox workspace-write`, and a model that `pi`, or `codex` over its app-server, lists as
+    /// taking none.
     #[arg(long, value_name = "PATH")]
     pub attach: Vec<PathBuf>,
 

@@ -151,8 +151,8 @@ pub(crate) fn named(question: &str, images: &[Image]) -> String {
         .iter()
         .map(|image| {
             format!(
-                "{:?} ({}, {} bytes)",
-                image.name,
+                "`{}` ({}, {} bytes)",
+                image.name.escape_debug(),
                 image.media_type.media_type(),
                 image.content.len()
             )
@@ -167,17 +167,23 @@ pub(crate) fn named(question: &str, images: &[Image]) -> String {
 }
 
 /// Keep `images` in `turn`'s directory, where [`kept`] finds them.
-pub(crate) fn keep(turn: &TurnDir, images: &[Image]) -> std::io::Result<()> {
+pub(crate) fn keep(turn: &TurnDir, images: &[Image]) -> std::io::Result<Vec<KeptImage>> {
     if images.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     std::fs::create_dir(turn.attachments())?;
-    for (image, number) in images.iter().zip(1_u32..) {
-        // Numbered for their order, since the name of the caller's file could be anything.
-        let name = format!("{number:04}.{}", image.media_type.extension());
-        std::fs::write(turn.attachments().join(name), &image.content)?;
-    }
-    Ok(())
+    images
+        .iter()
+        .zip(1_u32..)
+        .map(|(image, number)| {
+            let media_type = image.media_type;
+            // Numbered for their order, since the name of the caller's file could be anything.
+            let name = format!("{number:04}.{}", media_type.extension());
+            let path = turn.attachments().join(name);
+            std::fs::write(&path, &image.content)?;
+            Ok(KeptImage { media_type, path })
+        })
+        .collect()
 }
 
 /// An image a turn's directory keeps.

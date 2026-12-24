@@ -20,13 +20,19 @@ pub(super) struct Profile {
 
 impl Profile {
     /// Leave the profile holding the link to `brain` alone, whatever an earlier turn left there.
+    ///
+    /// The link is there afterwards even when something else could not be removed.
     fn reset(&self) -> io::Result<()> {
-        match std::fs::remove_dir_all(&self.directory) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
+        let removed = match std::fs::remove_dir_all(&self.directory) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        };
         std::fs::create_dir_all(self.config())?;
-        link_dir(&self.brain, &self.config().join("brain"))
+        let link = self.config().join("brain");
+        if !link.exists() {
+            link_dir(&self.brain, &link)?;
+        }
+        removed
     }
 
     fn config(&self) -> PathBuf {

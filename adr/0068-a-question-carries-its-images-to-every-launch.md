@@ -39,6 +39,7 @@ Their MCP tools, and `continue_fresh`, refuse `attachments`, which would otherwi
 - agy records an attached image by its path through the profile it runs on over ACP.
   That profile has one path for all turns of a consultation, and its link to what agy keeps stays between them, so a headless follow-up finds the image too.
 - `codex exec` cannot be asked about a model beforehand, so a turn it runs on a model that takes no images is not refused.
+  Neither is one on a model Codex does not list, such as a versioned name it resolves by prefix to an entry of a custom catalog.
 - A file is checked by its first bytes alone; one cut short is the vendor's to refuse.
 - A CLI that echoes its input writes the images into the turn's capture.
 - opencode's prompt endpoint takes files too.

@@ -147,11 +147,11 @@ fn a_question_is_launched_with_copies_of_its_images() -> Result<()> {
     let transcript = std::fs::read_to_string(&status.transcript_path).or_fail()?;
     assert_that!(
         transcript,
-        contains_substring(indoc::indoc! {r#"
+        contains_substring(indoc::indoc! {"
             What is this?
 
-            Attached: "misnamed.txt" (image/png, 16 bytes), "photo.jpeg" (image/jpeg, 12 bytes)
-        "#})
+            Attached: `misnamed.txt` (image/png, 16 bytes), `photo.jpeg` (image/jpeg, 12 bytes)
+        "})
     );
     Ok(())
 }

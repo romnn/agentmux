@@ -410,7 +410,7 @@ pub async fn attach_an_image(
         std::fs::read_to_string(agentmux.run_dir(&id).join("transcript.md")).or_fail()?;
     verify_that!(
         transcript,
-        contains_substring(r#"Attached: "shot.png" (image/png, 74 bytes)"#)
+        contains_substring("Attached: `shot.png` (image/png, 74 bytes)")
     )?;
 
     let follow_up = ["follow-up", &id, SECOND];

@@ -1440,7 +1440,6 @@ fn write_question(
         ))?;
     }
     attachment::keep(turn, images)
-        .and_then(|()| attachment::kept(turn))
         .map_err(RunError::io(format!("keeping turn {index}'s attachments")))
 }
 
