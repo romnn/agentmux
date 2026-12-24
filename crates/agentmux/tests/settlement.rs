@@ -552,6 +552,15 @@ async fn a_dead_supervisor_leaves_a_failed_start_or_an_uncertain_one() -> Result
             .is_dir(),
         eq(true)
     );
+
+    // A launch record that is there but damaged says that the delegate was recorded, before the
+    // crash of the machine that damaged it, so nothing uncertain is left.
+    std::fs::write(
+        harness.turn_dir(&spawning.run_id, 1).join("launch.json"),
+        "",
+    )
+    .or_fail()?;
+    assert_that!(harness.store.remove(&spawning.run_id), ok(anything()));
     Ok(())
 }
 

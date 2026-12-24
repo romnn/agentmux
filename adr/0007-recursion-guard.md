@@ -23,8 +23,8 @@ answers, `RunStore::refuse_to_spawn` turns a yes into `RunError::Recursive`, and
 `crates/agentmux-cli/src/main.rs` refuses to serve.
 
 The marker is not the only witness. `running_inside_a_delegate` also walks the process tree
-(`launch::ancestors`, through `sysinfo`): the bounded ancestor walk rejects a live ancestor whose
-recorded start time matches and whose turn has no exit record.
+(`launch::ancestors`, through `sysinfo`): the bounded ancestor walk rejects a live ancestor that a
+launch record of the store names, by pid and start time.
 
 The store names its own resolved root to every delegate as `AGENTMUX_STATE_DIR`
 (`RunStore::STATE_DIR_ENV`), so a nested agentmux looks in the same store whatever the platform
@@ -36,9 +36,10 @@ turn's consultation, and the marker in its environment is the one that admission
 delegate. Only that supervisor, from the plan its admitted launch wrote, can make one.
 
 A successful check is cached for the lifetime of that `RunStore` instance. Errors listing the runs
-directory or reading discovered records abort the check rather than answer "not inside", because a
+directory or reading a launch record abort the check rather than answer "not inside", because a
 guard that read an unreadable record as "no delegate here" would be blind in exactly the case it
-exists for.
+exists for. A launch record that can be read and not parsed is passed over
+([0076](0076-a-damaged-record-stops-only-its-own-consultation.md)).
 
 ## Consequences
 

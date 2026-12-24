@@ -2719,6 +2719,39 @@ async fn a_consultation_whose_child_still_lives_is_not_removed() -> Result<()> {
     Ok(())
 }
 
+/// A consultation with a damaged record, as a crash of the machine leaves one that was just
+/// written, stops neither other consultations nor its own removal.
+#[gtest]
+fn a_damaged_record_stops_no_other_consultation_and_can_be_removed() -> Result<()> {
+    let cases: [(&str, &[u8]); 5] = [
+        ("launch.json", b""),
+        ("launch.json", b"\xff"),
+        ("exit.json", b""),
+        ("supervisor.json", b""),
+        ("settled.json", b""),
+    ];
+    for (record, left) in cases {
+        let harness = harness([
+            Script::completed(fixtures::CODEX_HAPPY),
+            Script::completed(fixtures::CODEX_HAPPY),
+        ])?;
+        let damaged = harness.store.start(&request(codex()?, "q"))?.run_id;
+        let turn = harness.store.root().join("runs").join(damaged.as_str());
+        std::fs::write(turn.join("turns/0001").join(record), left)?;
+
+        // A store opened anew asks again whether it runs inside a delegate, as the next agentmux
+        // command does.
+        let next = RunStore::open(harness.store.root(), harness.launcher.clone(), env())?;
+        assert_that!(
+            next.start(&request(codex()?, "something else")).map(|_| ()),
+            ok(anything()),
+            "{record}"
+        );
+        assert_that!(next.remove(&damaged), ok(anything()), "{record}");
+    }
+    Ok(())
+}
+
 /// The machine's rewrite decides which model runs, and the record names both.
 ///
 /// The name a caller types is often one a person chose weeks ago in a prompt — "fable 5", the

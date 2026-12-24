@@ -684,15 +684,30 @@ pub(super) fn read_complete_records(
 /// was damaged or edited, and reading it as absent would change the shape of the turn it
 /// belongs to.
 pub(super) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, RunError> {
-    let Some(text) = read_if_present(path, std::fs::read_to_string)? else {
+    let Some(bytes) = read_if_present(path, std::fs::read)? else {
         return Ok(None);
     };
-    serde_json::from_str(&text)
+    serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|source| RunError::CorruptRecord {
             path: path.to_owned(),
             source,
         })
+}
+
+/// Read a record for the process it names or what became of it, where one that cannot be parsed
+/// says nothing.
+///
+/// Records are written whole, so what damages one is a crash of the machine, which no process
+/// outlives.
+/// A file that cannot be read at all is still an error.
+pub(super) fn read_undamaged<T: for<'de> Deserialize<'de>>(
+    path: &Path,
+) -> Result<Option<T>, RunError> {
+    match read_json(path) {
+        Err(RunError::CorruptRecord { .. }) => Ok(None),
+        read => read,
+    }
 }
 
 /// The last `max_bytes` of a text file, or nothing for a file that is not there.
