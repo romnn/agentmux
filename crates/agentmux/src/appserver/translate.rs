@@ -55,6 +55,7 @@ use codex_app_server_protocol::exec::{
 };
 use codex_app_server_protocol::methods::{self, AnyServerNotification};
 use codex_app_server_protocol::{Method as _, RawParams, rollout, types as wire};
+use serde::Deserialize as _;
 use serde_json::Value;
 
 use super::protocol::{ThreadId, TurnId};
@@ -367,8 +368,8 @@ impl Translator {
                     .events
                     .extend(self.turn_began(&TurnId::new(started.turn.id)));
             }),
-            AnyServerNotification::ItemStarted(started) => {
-                translated.events.extend(translate_item_started(started));
+            AnyServerNotification::ItemStarted => {
+                translated.events.extend(translate_item_started(params));
                 Ok(())
             }
             AnyServerNotification::ItemCompleted(completed) => {
@@ -636,8 +637,8 @@ impl Translator {
 /// The `exec` event for a tool call that began.
 ///
 /// One that cannot be read is left to `item/completed`, which says so.
-fn translate_item_started(started: RawParams<'_, methods::ItemStarted>) -> Option<CaptureEvent> {
-    let item = started.decode().ok()?.item;
+fn translate_item_started(params: &Value) -> Option<CaptureEvent> {
+    let item = wire::ThreadItem::deserialize(params.get("item")?).ok()?;
     let (id, details) = translate_tool(item.variant).ok()??;
     let item = exec::ThreadItem {
         id: Some(id),

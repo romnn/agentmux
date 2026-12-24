@@ -2010,10 +2010,6 @@ impl Method for ItemStarted {
     const METHOD: &'static str = "item/started";
 }
 
-impl TypedParams for ItemStarted {
-    type Params = types::ItemStartedNotification;
-}
-
 impl Notification for ItemStarted {}
 
 impl ServerNotification for ItemStarted {}
@@ -3320,8 +3316,8 @@ pub enum AnyServerNotification<'a> {
     ItemReasoningSummaryTextDelta,
     /// `item/reasoning/textDelta`, which agentmux does not decode.
     ItemReasoningTextDelta,
-    /// `item/started`.
-    ItemStarted(RawParams<'a, ItemStarted>),
+    /// `item/started`, which agentmux does not decode.
+    ItemStarted,
     /// `mcpServer/event/stream/notification`, which agentmux does not decode.
     McpServerEventStreamNotification,
     /// `mcpServer/oauthLogin/completed`, which agentmux does not decode.
@@ -3471,7 +3467,7 @@ impl<'a> AnyServerNotification<'a> {
             ItemReasoningSummaryPartAdded::METHOD => Self::ItemReasoningSummaryPartAdded,
             ItemReasoningSummaryTextDelta::METHOD => Self::ItemReasoningSummaryTextDelta,
             ItemReasoningTextDelta::METHOD => Self::ItemReasoningTextDelta,
-            ItemStarted::METHOD => Self::ItemStarted(RawParams::new(params)),
+            ItemStarted::METHOD => Self::ItemStarted,
             McpServerEventStreamNotification::METHOD => Self::McpServerEventStreamNotification,
             McpServerOauthLoginCompleted::METHOD => Self::McpServerOauthLoginCompleted,
             McpServerStartupStatusUpdated::METHOD => Self::McpServerStartupStatusUpdated,
@@ -3566,7 +3562,7 @@ impl<'a> AnyServerNotification<'a> {
             Self::ItemReasoningSummaryPartAdded => ItemReasoningSummaryPartAdded::METHOD,
             Self::ItemReasoningSummaryTextDelta => ItemReasoningSummaryTextDelta::METHOD,
             Self::ItemReasoningTextDelta => ItemReasoningTextDelta::METHOD,
-            Self::ItemStarted(_) => ItemStarted::METHOD,
+            Self::ItemStarted => ItemStarted::METHOD,
             Self::McpServerEventStreamNotification => McpServerEventStreamNotification::METHOD,
             Self::McpServerOauthLoginCompleted => McpServerOauthLoginCompleted::METHOD,
             Self::McpServerStartupStatusUpdated => McpServerStartupStatusUpdated::METHOD,

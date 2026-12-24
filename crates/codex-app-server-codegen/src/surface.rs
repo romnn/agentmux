@@ -71,7 +71,6 @@ macro_rules! surface {
             server_notifications {
                 "turn/started" = TurnStarted(TurnStartedNotification),
                 "turn/completed" = TurnCompleted(TurnCompletedNotification),
-                "item/started" = ItemStarted(ItemStartedNotification),
                 "item/completed" = ItemCompleted(ItemCompletedNotification),
                 "item/agentMessage/delta" = AgentMessageDelta(AgentMessageDeltaNotification),
                 "error" = Error(ErrorNotification),
