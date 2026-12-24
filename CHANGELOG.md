@@ -40,9 +40,6 @@
 - **A question agy asks over ACP can be answered while the turn runs,** with `steer --reply-to` as for
   Claude and opencode, where it was declined at once; the transcript shows its options.
 
-- **`continue_fresh` can hand a consultation to another delegate, model or account:** name them with
-  `delegate` and `model`, and the new one reads the old transcript and working tree.
-
 - **`start` and `ask` can take a settled consultation over with another delegate, model or account:**
   with `continues` (`--continues`), the new one reads the old transcript and working tree first.
 
