@@ -19,8 +19,9 @@
 `agentmux` delegates a question to another vendor's coding agent and captures the whole transcript.
 
 A coding agent running inside one harness — Claude Code, Codex — spawns the *other* vendor's CLI,
-runs a prompt through it, and gets back every message of that run: the assistant turns, the tool
-activity, the injected hook feedback, the failure, and where each of them came from.
+runs a prompt through it, and gets back every message of that run: the assistant turns, the injected
+hook feedback, the warnings, the failure, and where each of them came from. The delegate's tool calls
+are left out, so the transcript stays short to read; each turn's `events.jsonl` keeps them.
 
 ### Why
 
