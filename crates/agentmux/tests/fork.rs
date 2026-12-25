@@ -4,9 +4,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agentmux::delegate::{Delegate, PermissionOptions, SandboxMode, Vendor};
-use agentmux::run::{Retention, RunLabel, RunStatus, RunStore, StartRequest};
-use agentmux::testing::{Script, ScriptedLauncher};
+use agentmux::delegate::{
+    Delegate, DelegateError, PermissionOptions, SandboxMode, SessionRef, Vendor,
+};
+use agentmux::run::{ForkOrigin, Retention, RunError, RunLabel, RunStatus, RunStore, StartRequest};
+use agentmux::testing::{Script, ScriptedLauncher, fixtures};
 use googletest::prelude::*;
 
 /// A Claude turn in `session` that ends with the session's price at `cost_usd`.
@@ -102,7 +104,9 @@ fn a_fork_is_a_consultation_of_its_own() -> Result<()> {
     assert_that!(launch.has_flag("--fork-session"), eq(true));
 
     // The record says where it began, and the source is as it was.
-    let from = fork.forked_from.as_ref().or_fail()?;
+    let Some(ForkOrigin::Turn(from)) = &fork.forked_from else {
+        return fail!("forked from {:?}", fork.forked_from);
+    };
     assert_that!(from.run_id(), eq(&source.run_id));
     assert_that!(from.turn_number(), eq(1));
     assert_that!(
@@ -126,6 +130,81 @@ fn a_fork_is_a_consultation_of_its_own() -> Result<()> {
     assert_that!(
         launches.last().or_fail()?.has_flag_with("--resume", FORK),
         eq(true)
+    );
+    Ok(())
+}
+
+/// A consultation can begin with a session agentmux did not start: the record and the transcript
+/// name it, and what its delegate reports is not taken for its own spend.
+/// Only Codex over its app-server can say where that session worked and what it completed.
+#[gtest]
+fn a_consultation_begins_with_a_session_of_the_users_own() -> Result<()> {
+    let session = SessionRef::parse("01a1f3c2-0d5e-7a41-8c67-2b9e4f0a6d18").or_fail()?;
+    let dir = tempfile::tempdir().or_fail()?;
+    let launcher = Arc::new(
+        ScriptedLauncher::new([(); 2].map(|()| Script::completed(fixtures::CODEX_HAPPY)))
+            .saving_sessions_in(dir.path()),
+    );
+    let env = BTreeMap::from([
+        ("PATH".to_owned(), "/usr/bin".to_owned()),
+        ("HOME".to_owned(), dir.path().display().to_string()),
+    ]);
+    let store = RunStore::open(dir.path().join("state"), launcher.clone(), env)
+        .or_fail()?
+        .with_driver("/opt/agentmux");
+    let request = |vendor, model| -> Result<StartRequest> {
+        let delegate =
+            Delegate::from_parts(vendor, model, None, None, PermissionOptions::default());
+        Ok(StartRequest {
+            delegate: delegate.or_fail()?,
+            question: "What did we decide?".to_owned(),
+            attachments: Vec::new(),
+            cwd: dir.path().to_path_buf(),
+            retention: Retention::Ttl,
+            env: BTreeMap::new(),
+            billing: None,
+            force_codex_exec: false,
+            label: None,
+        })
+    };
+
+    let refused = store.start_from_session(&session, &request(Vendor::Claude, "opus")?);
+    assert_that!(
+        refused,
+        err(matches_pattern!(RunError::Delegate(matches_pattern!(
+            DelegateError::NoNativeFork(eq(&Vendor::Claude))
+        ))))
+    );
+    let started = store
+        .start_from_session(&session, &request(Vendor::Codex, "sol")?)
+        .or_fail()?;
+
+    let launches = launcher.launches();
+    assert_that!(launches, len(eq(1)));
+    let plan = std::fs::read_to_string(launches[0].args.last().or_fail()?).or_fail()?;
+    assert_that!(
+        serde_json::from_str::<serde_json::Value>(&plan).or_fail()?["resume"],
+        eq(&serde_json::json!({ "fork_native": session.as_str() }))
+    );
+    assert_that!(
+        started.forked_from,
+        some(eq(&ForkOrigin::Session { session }))
+    );
+    assert_that!(started.spend.tokens_incomplete, eq(true));
+    assert_that!(
+        std::fs::read_to_string(&started.transcript_path).or_fail()?,
+        contains_substring(
+            "- forked from: the session 01a1f3c2-0d5e-7a41-8c67-2b9e4f0a6d18, which"
+        )
+    );
+
+    // A follow-up goes on with the session the fork announced, not with the user's.
+    store.follow_up(&started.run_id, "And why?").or_fail()?;
+    let launches = launcher.launches();
+    let plan = std::fs::read_to_string(launches[1].args.last().or_fail()?).or_fail()?;
+    assert_that!(
+        serde_json::from_str::<serde_json::Value>(&plan).or_fail()?["resume"],
+        eq(&serde_json::json!({ "resume": "01a0784a-915b-7d92-a381-b53d765296c4" }))
     );
     Ok(())
 }

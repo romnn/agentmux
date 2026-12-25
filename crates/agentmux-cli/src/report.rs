@@ -61,11 +61,7 @@ pub fn status(status: &RunStatus, json: bool) -> Result<()> {
         println!("  continues   {continues}, whose session could not go on");
     }
     if let Some(from) = &status.forked_from {
-        println!(
-            "  forked      from {} after turn {}",
-            from.run_id(),
-            from.turn_number()
-        );
+        println!("  forked      from {from}");
     }
     println!("  state       {}", report::outcome_line(&status.outcome));
     // Above the facts, as every front end puts them: each changes how what follows is read.

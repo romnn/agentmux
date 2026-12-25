@@ -30,7 +30,8 @@ use crate::cli::{
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// Begin the consultation `ask` or `start` asks for, which may take over from another.
+/// Begin the consultation `ask` or `start` asks for, which may take over from another or begin with
+/// a session of the user's own.
 ///
 /// `--codex-launch exec` needs no field here: a store that drives nothing records `exec` on every
 /// consultation it starts.
@@ -48,9 +49,10 @@ fn begin(store: &RunStore, delegate: &DelegateArgs, question: &QuestionArgs) -> 
         force_codex_exec: false,
         label: question.label.clone(),
     };
-    Ok(match old_id {
-        Some(id) => store.start_continuing(id, &request)?,
-        None => store.start(&request)?,
+    Ok(match (old_id, &question.fork_session) {
+        (Some(id), _) => store.start_continuing(id, &request)?,
+        (None, Some(session)) => store.start_from_session(session, &request)?,
+        (None, None) => store.start(&request)?,
     })
 }
 

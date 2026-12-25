@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::accounting::{ReadSpend, Scope, Tokens};
+use crate::appserver::ThreadSource;
 use crate::config::PermissionRefusal;
 use crate::delegate::{
     CredentialVars, Delegate, DelegateError, DriverPlan, Effort, FromSession, Invocation,
@@ -19,6 +20,16 @@ use crate::delegate::{
 };
 use crate::run::LaunchMode;
 use crate::transcript::Usage;
+
+/// `driver`, when it runs a turn over the app-server: one that loads the user's configuration, as
+/// the app-server always does, unless `codex exec` was asked for.
+pub(crate) fn app_server_driver(
+    driver: Option<&Path>,
+    isolation: Isolation,
+    codex_exec: bool,
+) -> Option<&Path> {
+    driver.filter(|_| isolation.inherits() && !codex_exec)
+}
 
 /// How a run store launches `invocation`, Codex's own CLI for one turn of `delegate` with
 /// `permissions`.
@@ -49,6 +60,7 @@ pub(crate) fn prepare(
         turn,
         cwd,
         from_session,
+        native_source,
         isolation,
         cli_version,
         driver,
@@ -60,10 +72,7 @@ pub(crate) fn prepare(
     let endpoint = provider_args(invocation.env());
 
     // Driven over the app-server
-    if let Some(driver) = driver
-        && isolation.inherits()
-        && !codex_exec
-    {
+    if let Some(driver) = app_server_driver(driver, isolation, codex_exec) {
         let mut args = codex_app_server_args(delegate.effort.as_ref(), permissions, codex_temp);
         args.extend(endpoint);
         let driver_plan = crate::appserver::DriverPlan {
@@ -75,7 +84,10 @@ pub(crate) fn prepare(
                 network_access: permissions.network_access,
             },
             cwd: cwd.to_path_buf(),
-            from_session: from_session.cloned(),
+            from_session: native_source.map_or_else(
+                || from_session.map(ThreadSource::from),
+                |session| Some(ThreadSource::ForkNative(session.clone())),
+            ),
             billing: invocation.billing(),
             turn_dir: turn.root.clone(),
         };

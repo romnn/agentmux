@@ -106,22 +106,55 @@ pub struct Meta {
     /// Every turn's delegate may read that consultation's directory, where its transcript is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues: Option<RunId>,
-    /// The consultation whose session this one's began as a fork of, when it did.
+    /// What this consultation's session began as a fork of, when it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) forked_from: Option<ForkedFrom>,
 }
 
-/// Where a consultation forked another.
+/// What a consultation's session began as a fork of, and where that one stood.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct ForkedFrom {
-    /// The other consultation, and its newest turn then.
     #[serde(flatten)]
-    pub(super) turn: TurnRef,
-    /// Where its session's running totals stood, which the fork's go on from.
+    pub(super) origin: ForkOrigin,
+    /// Where that session's running totals stood, which the fork's go on from.
     pub(super) session_totals: SessionTotals,
 }
 
+/// What a consultation's session began as a fork of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ForkOrigin {
+    /// Another consultation, after this turn, its newest then.
+    Turn(TurnRef),
+    /// A session agentmux did not start, such as the user's own in a terminal.
+    Session {
+        /// The delegate CLI's id of it.
+        session: SessionRef,
+    },
+}
+
+/// The one phrasing the transcript, the MCP server and the command line all give.
+impl std::fmt::Display for ForkOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Turn(turn) => write!(f, "{} after turn {}", turn.run_id(), turn.turn_number()),
+            Self::Session { session } => {
+                write!(f, "the session {session}, which agentmux did not start")
+            }
+        }
+    }
+}
+
 impl Meta {
+    /// The session agentmux did not start that the turn `index` begins as a fork of: the first
+    /// turn's, when the consultation began with one.
+    pub(super) fn native_source(&self, index: u32) -> Option<&SessionRef> {
+        match &self.forked_from.as_ref()?.origin {
+            ForkOrigin::Session { session } if index == 0 => Some(session),
+            ForkOrigin::Session { .. } | ForkOrigin::Turn(_) => None,
+        }
+    }
+
     /// What `turns`, the consultation's, spent.
     pub(super) fn spend(&self, turns: &[Turn]) -> Accounting {
         let forked_at = self.forked_from.as_ref().map(|from| &from.session_totals);

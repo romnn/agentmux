@@ -151,7 +151,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::delegate::{Billing, FromSession};
+use crate::delegate::{Billing, FromSession, SessionRef};
 use crate::run::layout::TurnDir;
 use crate::vendor::codex::AppServerSettings;
 
@@ -166,7 +166,8 @@ pub(crate) use protocol::initialize_params;
 pub const EXEC_FALLBACK_HINT: &str = "if the installed codex no longer speaks the app-server \
     protocol this agentmux expects, run the Codex consultation with `codex exec` instead: \
     `codex_exec: true` on the MCP `start` or `ask` tool, `--codex-launch exec` on the command \
-    line, or AGENTMUX_CODEX_LAUNCH=exec for every consultation an MCP server starts";
+    line, or AGENTMUX_CODEX_LAUNCH=exec for every consultation an MCP server starts. One that \
+    begins with a session of your own needs the app-server";
 
 /// The subcommand of the `agentmux` executable that runs [`drive`].
 ///
@@ -188,7 +189,7 @@ pub struct DriverPlan {
     /// Written as `resume`, which held a bare id before a thread could be forked, so a driver of
     /// another version fails on it rather than overlooks it and begins a new thread.
     #[serde(rename = "resume", default, skip_serializing_if = "Option::is_none")]
-    pub from_session: Option<FromSession>,
+    pub from_session: Option<ThreadSource>,
     /// The pricing the turn may run on.
     ///
     /// Under [`Billing::Subscription`] the driver scrubs the server's environment again.
@@ -196,6 +197,28 @@ pub struct DriverPlan {
     /// The turn's directory, which holds every file the driver reads or writes besides its
     /// capture.
     pub turn_dir: PathBuf,
+}
+
+/// How a turn takes up a thread codex saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadSource {
+    /// As [`FromSession::Resume`] does.
+    Resume(SessionRef),
+    /// As [`FromSession::Fork`] does.
+    Fork(SessionRef),
+    /// Fork a thread agentmux did not start: one of the turn's own directory, after the last turn
+    /// it completed, since its own CLI may be running another.
+    ForkNative(SessionRef),
+}
+
+impl From<&FromSession> for ThreadSource {
+    fn from(from: &FromSession) -> Self {
+        match from {
+            FromSession::Resume(session) => Self::Resume(session.clone()),
+            FromSession::Fork(session) => Self::Fork(session.clone()),
+        }
+    }
 }
 
 impl DriverPlan {

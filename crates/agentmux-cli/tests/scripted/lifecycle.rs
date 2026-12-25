@@ -448,6 +448,58 @@ pub async fn fork(
     )
 }
 
+/// Begin a consultation with a session by its id, with `delegate` as the delegate arguments, while
+/// that session's own CLI runs a turn: the model is shown the turn completed there and nothing of
+/// the running one, which ends as it would have.
+pub async fn fork_a_session_in_use(
+    agentmux: &Agentmux,
+    endpoint: &Endpoint<Heard>,
+    gate: &Gate,
+    checkout: &Path,
+    delegate: &[&str],
+) -> Result<()> {
+    // agentmux takes this session by its id alone, so whose it is makes no difference.
+    let id = agentmux
+        .start(checkout, &[delegate, &[FIRST]].concat())
+        .await?;
+    settled(agentmux, checkout, &id, 1, FIRST_ANSWER).await?;
+    let events = agentmux.run_dir(&id).join("turns/0001/events.jsonl");
+    let events = std::fs::read_to_string(events).or_fail()?;
+    let session = events
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|event| Some(event.get("thread_id")?.as_str()?.to_owned()))
+        .or_fail()?;
+    agentmux
+        .run(checkout, &["follow-up", &id, "--wait", "0", HOLD])
+        .await?;
+    verify_that!(gate.arrived(Duration::from_secs(60)), eq(true))?;
+
+    let from = ["--fork-session", &session, SECOND];
+    let forked = agentmux
+        .start(checkout, &[delegate, &from].concat())
+        .await?;
+    settled(agentmux, checkout, &forked, 1, SECOND_ANSWER).await?;
+    let status = agentmux.json(checkout, &["status", &forked]).await?;
+    verify_that!(
+        status.pointer("/forked_from/session"),
+        some(eq(&Value::from(session)))
+    )
+    .with_failure_message(|| format!("status: {status}"))?;
+    verify_that!(
+        endpoint.seen().last(),
+        some(matches_pattern!(Heard::Second {
+            remembered: eq(&true),
+            ..
+        }))
+    )?;
+    // The one request that holds the running turn's question is that turn's own.
+    verify_that!(endpoint.requests_with(HOLD), eq(1))?;
+
+    gate.release();
+    settled(agentmux, checkout, &id, 2, HELD_ANSWER).await
+}
+
 /// A PNG, as the vendors' requests carry one.
 const IMAGE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mP4z8CAFTEMLQkAKP8/wc53yE8AAAAASUVORK5CYII=";
 

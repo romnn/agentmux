@@ -493,8 +493,11 @@ pub fn usage_line(status: &RunStatus) -> String {
     let spend = &status.spend;
     // Each total says for itself whether it is all that was spent: a price that could not be
     // attributed says nothing about the tokens beside it.
-    let tokens = tokens_text(&status.usage)
-        .map(|tokens| format!("{}{tokens}", at_least(spend.tokens_incomplete)));
+    let tokens = match tokens_text(&status.usage) {
+        Some(tokens) => Some(format!("{}{tokens}", at_least(spend.tokens_incomplete))),
+        None if spend.tokens_incomplete => Some("tokens unknown".to_owned()),
+        None => None,
+    };
     // Labelled because the figure is token counts priced at list: on a subscription account
     // nothing of the sort is charged, and a bare dollar amount reads as money that was billed.
     let price = price_text(status.cost_usd, spend.price_incomplete, |cost| {

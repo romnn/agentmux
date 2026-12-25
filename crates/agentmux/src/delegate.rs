@@ -203,6 +203,14 @@ pub enum DelegateError {
     )]
     NoFork(Vendor),
 
+    /// A consultation was to begin with a session agentmux did not start, as a delegate that
+    /// cannot say where that session worked and which turns it completed.
+    #[error(
+        "{0} was not asked: only a Codex delegate over its app-server, which one that loads your \
+         configuration runs over, can begin with a session of your own"
+    )]
+    NoNativeFork(Vendor),
+
     /// An image was attached to a question that is launched in a way that carries text alone.
     #[error(
         "{vendor} was not asked: images are attached to the question, and {reason}. Ask without \
@@ -1935,6 +1943,9 @@ pub(crate) struct LaunchRequest<'a> {
     pub(crate) read_dirs: &'a [PathBuf],
     /// The delegate's own session the turn takes up, when it does.
     pub(crate) from_session: Option<&'a FromSession>,
+    /// The session agentmux did not start that the turn begins as a fork of, which only a Codex
+    /// turn over the app-server is asked to do.
+    pub(crate) native_source: Option<&'a SessionRef>,
     /// The isolation the turn runs under.
     pub(crate) isolation: Isolation,
     /// The CLI's version, as it printed it, or `None` when it could not say.

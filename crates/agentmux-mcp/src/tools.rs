@@ -1046,7 +1046,8 @@ async fn wait_reporting_progress<T>(
 }
 
 impl AgentMux {
-    /// Begin the consultation `ask` or `start` asks for, which may take over from another.
+    /// Begin the consultation `ask` or `start` asks for, which may take over from another or begin
+    /// with a session of the user's own.
     fn begin(
         &self,
         delegate: &DelegateParams,
@@ -1066,9 +1067,17 @@ impl AgentMux {
             force_codex_exec: delegate.force_codex_exec,
             label: question.label()?,
         };
-        match &old_id {
-            Some(id) => self.store.start_continuing(id, &request),
-            None => self.store.start(&request),
+        match (&old_id, question.fork_session()?) {
+            (Some(_), Some(_)) => {
+                return Err(ErrorData::invalid_params(
+                    "`continues` hands a consultation to a fresh session and `fork_session` begins \
+                     with another one: pass one of them",
+                    None,
+                ));
+            }
+            (Some(id), None) => self.store.start_continuing(id, &request),
+            (None, Some(session)) => self.store.start_from_session(&session, &request),
+            (None, None) => self.store.start(&request),
         }
         .map_err(|error| run_error(&error))
     }
@@ -1916,7 +1925,8 @@ mod tests {
     }
 
     /// `start` with `continues` hands a settled consultation to the delegate it names, in the old
-    /// one's working directory unless the call names another.
+    /// one's working directory unless the call names another, and takes no `fork_session` beside
+    /// it.
     #[gtest]
     fn a_started_consultation_can_take_another_over() -> Result<()> {
         let state = tempfile::tempdir().or_fail()?;
@@ -1943,6 +1953,12 @@ mod tests {
         let here = start(serde_json::json!({"continues": old.run_id}))?;
         assert_that!(here.continues, some(eq(&old.run_id)));
         assert_that!(here.cwd, eq(&old.cwd));
+
+        let both = start(serde_json::json!({"continues": old.run_id, "fork_session": "s"}));
+        assert_that!(
+            both.err().or_fail()?.to_string(),
+            contains_substring("pass one of them")
+        );
 
         let elsewhere = start(serde_json::json!({"continues": old.run_id, "cwd": other.path()}))?;
         assert_that!(elsewhere.cwd, not(eq(&old.cwd)));

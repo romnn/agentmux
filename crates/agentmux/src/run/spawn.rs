@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 
+use crate::accounting::SessionTotals;
 use crate::attachment::{self, Image, KeptImage};
 use crate::config::{NamedProvider, RefusedModel, ResolvedModel};
 use crate::delegate::{
@@ -14,7 +15,7 @@ use crate::delegate::{
 };
 use crate::launch::{LaunchInput, LaunchSpec, Liveness};
 use crate::transcript::{Outcome, ResumeAttempt};
-use crate::vendor::agy;
+use crate::vendor::{agy, codex};
 
 use super::auto_resume::AutoResumePlan;
 use super::continue_fresh::Continuation;
@@ -24,8 +25,8 @@ use super::label::RunLabel;
 use super::layout::{TurnDir, create_private_dir, reserve_dir};
 use super::lock::LockedRun;
 use super::records::{
-    ExitRecord, InvocationRecord, LaunchRecord, Meta, ProducerCommand, SettledTurn,
-    SupervisorPhase, SupervisorPlan, SupervisorRecord, read_json, write_json,
+    ExitRecord, ForkOrigin, ForkedFrom, InvocationRecord, LaunchRecord, Meta, ProducerCommand,
+    SettledTurn, SupervisorPhase, SupervisorPlan, SupervisorRecord, read_json, write_json,
 };
 use super::retention::Retention;
 use super::status::RunStatus;
@@ -198,6 +199,8 @@ pub(super) enum Admission<'a> {
     /// By a caller's `start`, which takes the machine file's defaults for whatever it leaves out,
     /// and may continue a consultation.
     New(Option<&'a Continuation>),
+    /// By a caller's `start` too, with what a session agentmux did not start knows.
+    FromNative(&'a SessionRef),
     /// By [`RunStore::continue_fresh`], continuing a consultation as its newest turn ran.
     AsBefore(&'a Continuation),
 }
@@ -207,7 +210,16 @@ impl<'a> Admission<'a> {
     fn continuation(self) -> Option<&'a Continuation> {
         match self {
             Self::New(continuation) => continuation,
+            Self::FromNative(_) => None,
             Self::AsBefore(continuation) => Some(continuation),
+        }
+    }
+
+    /// The session it begins as a fork of, when agentmux did not start that one.
+    fn native_session(self) -> Option<&'a SessionRef> {
+        match self {
+            Self::FromNative(session) => Some(session),
+            Self::New(_) | Self::AsBefore(_) => None,
         }
     }
 }
@@ -312,6 +324,26 @@ impl RunStore {
         self.begin(request, Admission::New(None))
     }
 
+    /// Begin the consultation `request` describes as [`RunStore::start`] does, with a delegate that
+    /// knows what `session` does, one agentmux did not start, such as the user's own in a terminal.
+    ///
+    /// The delegate gets a session of its own that begins as a fork of `session`, up to the last
+    /// turn completed there, and `session` is only read, so it can be in use.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`RunStore::start`], and [`RunError::Delegate`] with
+    /// [`DelegateError::NoNativeFork`] for any delegate but a Codex one over its app-server.
+    /// A session that is not in the account's store, that worked in another directory, or that has
+    /// completed no turn fails the first turn.
+    pub fn start_from_session(
+        &self,
+        session: &SessionRef,
+        request: &StartRequest,
+    ) -> Result<RunStatus, RunError> {
+        self.begin(request, Admission::FromNative(session))
+    }
+
     /// Begin a consultation as `admission` says.
     ///
     /// # Errors
@@ -376,7 +408,13 @@ impl RunStore {
             continues: admission
                 .continuation()
                 .map(|continuation| continuation.from.clone()),
-            forked_from: None,
+            forked_from: admission.native_session().map(|session| ForkedFrom {
+                origin: ForkOrigin::Session {
+                    session: session.clone(),
+                },
+                // Codex does not say what the user's session has spent.
+                session_totals: SessionTotals::default(),
+            }),
         };
         let question = attachment::named(&request.question, &images);
         self.launch_first(&meta, &config, request.label.as_ref(), &images, |_| {
@@ -501,7 +539,7 @@ impl RunStore {
         config: &crate::config::Config,
         admission: Admission<'_>,
     ) -> Result<Pinned, RunError> {
-        let fill_defaults = matches!(admission, Admission::New(_));
+        let fill_defaults = !matches!(admission, Admission::AsBefore(_));
         let isolation = delegate.resolved_isolation(config);
         let mut pinned = delegate.clone();
         if pinned.account == AccountChoice::Default {
@@ -900,6 +938,30 @@ impl RunStore {
         Ok(directory)
     }
 
+    /// Refuse a turn that begins with a session agentmux did not start, unless it runs over the
+    /// Codex app-server, before any vendor's home or login is touched.
+    fn refuse_native_fork(
+        &self,
+        meta: &Meta,
+        next: &NextTurn<'_>,
+        admitted: &Admitted,
+    ) -> Result<(), DelegateError> {
+        if meta.native_source(next.index).is_none() {
+            return Ok(());
+        }
+        let vendor = admitted.delegate.vendor();
+        let app_server = codex::app_server_driver(
+            self.driver.as_ref().map(super::Executable::path),
+            admitted.isolation,
+            meta.force_codex_exec || self.codex_exec,
+        );
+        if vendor == Vendor::Codex && app_server.is_some() {
+            Ok(())
+        } else {
+            Err(DelegateError::NoNativeFork(vendor))
+        }
+    }
+
     /// Check the agy session before any login is written to its home.
     fn check_agy_resume(
         &self,
@@ -1212,6 +1274,7 @@ impl RunStore {
             cwd: &meta.cwd,
         };
         let admitted = resolution.resolve(delegate, meta, &self.host_env)?;
+        self.refuse_native_fork(meta, next, &admitted)?;
         let agy_dir = self.check_agy_resume(meta, next, &admitted)?;
         let Admitted {
             delegate: admitted,
@@ -1268,6 +1331,7 @@ impl RunStore {
                 cwd: &meta.cwd,
                 read_dirs: &read_dirs,
                 from_session,
+                native_source: meta.native_source(index),
                 isolation,
                 cli_version: cli_version.as_deref(),
                 supervisor: self.supervisor.is_some(),

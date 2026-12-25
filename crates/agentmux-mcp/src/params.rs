@@ -15,7 +15,9 @@
 use std::path::PathBuf;
 
 use agentmux::delegate::SandboxMode;
-use agentmux::delegate::{Billing, Delegate, DelegateError, Isolation, PermissionOptions, Vendor};
+use agentmux::delegate::{
+    Billing, Delegate, DelegateError, Isolation, PermissionOptions, SessionRef, Vendor,
+};
 use agentmux::run::{Retention, RunId, RunLabel};
 use agentmux::transcript::TurnState;
 use agentmux::vendor::claude::{ClaudePermissionMode, ClaudeTool};
@@ -346,7 +348,8 @@ pub struct QuestionParams {
     /// The delegate starts with **no** conversation context and cannot see anything you have said,
     /// so restate everything it needs: the goal, the files or diff to read, the scope, and the
     /// output format you want back.
-    /// With `continues` it reads the old consultation first, so say only what to do next.
+    /// With `continues` it reads the old consultation first, and with `fork_session` it knows that
+    /// session, so say only what to do next.
     /// A one-line question gets a one-line answer.
     pub question: String,
 
@@ -371,6 +374,18 @@ pub struct QuestionParams {
     #[serde(default)]
     #[schemars(with = "String")]
     pub continues: Option<String>,
+
+    /// Begin with everything a session agentmux did not start knows, such as one the user had with
+    /// Codex in a terminal: its id, which `codex resume <id>` takes.
+    /// The delegate gets a session of its own that begins after the last turn completed there, and
+    /// the user's is only read, so it can be in use.
+    /// It must have worked in the same `cwd`.
+    /// For `codex` alone, and one that loads the user's configuration (`ignore_user_config`
+    /// `false`).
+    /// Not together with `continues`.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub fork_session: Option<String>,
 
     /// Absolute path to the checkout the delegate reads; it is the only project directory it
     /// sees.
@@ -473,6 +488,18 @@ impl QuestionParams {
     #[must_use]
     pub fn environment(&self) -> std::collections::BTreeMap<String, String> {
         self.env.clone().unwrap_or_default()
+    }
+
+    /// The session agentmux did not start that the consultation begins with.
+    ///
+    /// # Errors
+    ///
+    /// Returns an invalid-params error for one that is no session id.
+    pub fn fork_session(&self) -> Result<Option<SessionRef>, ErrorData> {
+        let session = self.fork_session.as_deref().map(SessionRef::parse);
+        session
+            .transpose()
+            .map_err(|error| ErrorData::invalid_params(error.to_string(), None))
     }
 
     /// The files to attach.

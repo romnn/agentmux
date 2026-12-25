@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::collections::BTreeMap;
 
 use agentmux::delegate::SandboxMode;
-use agentmux::delegate::{AccountAlias, Billing, Delegate, Isolation, PermissionOptions, Vendor};
+use agentmux::delegate::{
+    AccountAlias, Billing, Delegate, Isolation, PermissionOptions, SessionRef, Vendor,
+};
 use agentmux::run::{Retention, RunId, RunLabel};
 use agentmux::transcript::TurnState;
 use agentmux::vendor::claude::{ClaudePermissionMode, ClaudeTool};
@@ -512,6 +514,16 @@ pub struct QuestionArgs {
     /// `cancel` a pending automatic resume of the old one first.
     #[arg(long, value_name = "RUN_ID")]
     pub continues: Option<RunIdArg>,
+
+    /// Begin with everything this session of your own knows, such as one you had with Codex in a
+    /// terminal: its id, which `codex resume <id>` takes.
+    ///
+    /// The delegate gets a session of its own that begins after the last turn completed there, and
+    /// yours is only read, so you can go on in it.
+    /// It must have worked in the same directory.
+    /// For `codex` alone, with your configuration loaded (`--ignore-user-config=false`).
+    #[arg(long, value_name = "SESSION_ID", conflicts_with = "continues", value_parser = SessionRef::parse)]
+    pub fork_session: Option<SessionRef>,
 
     /// The directory the delegate reads the project from.
     /// Defaults to that of the consultation it `--continues`, and otherwise to the current

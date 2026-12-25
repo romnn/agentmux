@@ -26,7 +26,7 @@ use super::error::RunError;
 use super::id::RunId;
 use super::label::RunLabel;
 use super::lock::LockedRun;
-use super::records::{ForkedFrom, Meta, read_if_present};
+use super::records::{ForkOrigin, ForkedFrom, Meta, read_if_present};
 use super::settle::Finality;
 use super::status::RunStatus;
 use super::wait::TurnRef;
@@ -87,10 +87,10 @@ impl RunStore {
                 created_at: Utc::now(),
                 continues: None,
                 forked_from: Some(ForkedFrom {
-                    turn: TurnRef {
+                    origin: ForkOrigin::Turn(TurnRef {
                         run_id: run_id.clone(),
                         turn_index: newest,
-                    },
+                    }),
                     session_totals: forked.spend(turns).session_totals,
                 }),
                 ..forked

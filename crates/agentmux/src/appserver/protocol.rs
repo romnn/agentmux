@@ -188,9 +188,10 @@ pub(super) fn thread_resume_params(
 }
 
 /// `thread/fork`'s parameters, for the first turn of a fork: `thread/resume`'s, for a new thread
-/// that begins with `session`'s history.
+/// that begins with `session`'s history, up to the turn `last_turn` when there is one.
 pub(super) fn thread_fork_params(
     session: &SessionRef,
+    last_turn: Option<String>,
     model: &str,
     cwd: &str,
     sandbox: SandboxMode,
@@ -207,7 +208,7 @@ pub(super) fn thread_fork_params(
         base_instructions: None,
         config: None,
         developer_instructions: None,
-        last_turn_id: None,
+        last_turn_id: last_turn,
         model_provider: None,
         service_tier: None,
         thread_source: None,

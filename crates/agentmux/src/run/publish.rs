@@ -5,7 +5,7 @@ use crate::transcript::render_turn;
 
 use super::error::RunError;
 use super::lock::LockedRun;
-use super::records::{Meta, SettledRecord, write_json};
+use super::records::{ForkOrigin, ForkedFrom, Meta, SettledRecord, write_json};
 use super::settle::Finality;
 use super::status::describe_delegate;
 use super::{RunState, RunStore};
@@ -76,14 +76,22 @@ fn header(meta: &Meta) -> String {
     if let Some(continues) = &meta.continues {
         let _ = writeln!(text, "- continues: {continues}");
     }
-    if let Some(from) = &meta.forked_from {
-        let _ = writeln!(
-            text,
-            "- forked from: {} after turn {}, whose transcript until then is in `{}`",
-            from.turn.run_id(),
-            from.turn.turn_number(),
-            layout::FORKED_FROM
-        );
+    if let Some(ForkedFrom { origin, .. }) = &meta.forked_from {
+        let _ = write!(text, "- forked from: {origin}");
+        let _ = match origin {
+            ForkOrigin::Turn(_) => writeln!(
+                text,
+                ", whose transcript until then is in `{}`",
+                layout::FORKED_FROM
+            ),
+            ForkOrigin::Session { .. } => {
+                writeln!(
+                    text,
+                    "; this transcript does not hold its history, and the usage under each turn \
+                 includes what it had used"
+                )
+            }
+        };
     }
     text
 }

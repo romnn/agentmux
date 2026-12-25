@@ -4,10 +4,10 @@
 //
 // - degrade: unsupported-construct at /definitions/v2/ReasoningEffort: `minLength` narrows which values are valid in a way no Rust type expresses; the generated type accepts more than the document allows
 // - degrade: unsupported-construct at /definitions/v2/AdditionalFileSystemPermissions/properties/globScanMaxDepth: `minimum` narrows which values are valid in a way no Rust type expresses; the generated type accepts more than the document allows
-// - warn: unsatisfiable-derive at /definitions/v2/PlanType: the configuration asks every type to derive `Default`; this one cannot, so it was left off (140 occurrences) (and 5 more locations)
-// - degrade: presence-collapse at /definitions/v2/RateLimitSnapshot/properties/credits: the property may be absent and may be null, and the document says those are different; both become `None`. The type is reached from a root the caller receives, so a caller cannot tell an explicit null from an absent member (212 occurrences) (and 5 more locations)
+// - warn: unsatisfiable-derive at /definitions/v2/PlanType: the configuration asks every type to derive `Default`; this one cannot, so it was left off (142 occurrences) (and 5 more locations)
+// - degrade: presence-collapse at /definitions/v2/RateLimitSnapshot/properties/credits: the property may be absent and may be null, and the document says those are different; both become `None`. The type is reached from a root the caller receives, so a caller cannot tell an explicit null from an absent member (214 occurrences) (and 5 more locations)
 // - degrade: presence-collapse at /definitions/v2/AdditionalFileSystemPermissions/properties/entries: the property may be absent and may be null, and the document says those are different; both become `None`. The type is reached from a root the caller sends and one it receives, so a caller cannot send an explicit null, which is how a request says `clear this` rather than `leave it alone` (11 occurrences) (and 5 more locations)
-// - degrade: presence-collapse at /definitions/ClientInfo/properties/title: the property may be absent and may be null, and the document says those are different; both become `None`. The type is reached from a root the caller sends, so a caller cannot send an explicit null, which is how a request says `clear this` rather than `leave it alone` (67 occurrences) (and 5 more locations)
+// - degrade: presence-collapse at /definitions/ClientInfo/properties/title: the property may be absent and may be null, and the document says those are different; both become `None`. The type is reached from a root the caller sends, so a caller cannot send an explicit null, which is how a request says `clear this` rather than `leave it alone` (71 occurrences) (and 5 more locations)
 // - degrade: presence-collapse at /definitions/v2/GetAccountRateLimitsResponse/properties/rateLimitUpsell: the property may be absent, and its type also holds `null`; an explicit `null` is written out but read back as `None`, the same as absent. The type is reached from a root the caller receives, so a caller cannot tell an explicit null from an absent member (7 occurrences) (and 5 more locations)
 // - degrade: presence-collapse at /definitions/McpServerElicitationRequestResponse/properties/_meta: the property may be absent, and its type also holds `null`; an explicit `null` is written out but read back as `None`, the same as absent. The type is reached from a root the caller sends, so a request read through the generated type cannot tell an explicit null from an absent member (3 occurrences) (see also /definitions/McpServerElicitationRequestResponse/properties/content, /definitions/v2/TurnStartParams/properties/outputSchema)
 
@@ -14034,6 +14034,57 @@ pub mod types {
             state.end()
         }
     }
+    /// Generated from `/definitions/v2/SortDirection`.
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum SortDirection {
+        Asc,
+        Desc,
+        /// A value the description does not list, kept exactly as it arrived.
+        ///
+        /// Written back unchanged, so a value round-trips whether or not the
+        /// description knows it, and a request can carry one the description has
+        /// not caught up with.
+        Unknown(String),
+    }
+    impl SortDirection {
+        /// The string this value puts on the wire: the `enum` value the document declares,
+        /// not the Rust variant name — or the unlisted value itself.
+        #[must_use]
+        pub fn as_str(&self) -> &str {
+            match self {
+                Self::Asc => "asc",
+                Self::Desc => "desc",
+                Self::Unknown(value) => value,
+            }
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for SortDirection {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            serde::Deserializer::deserialize_str(
+                deserializer,
+                super::support::OpenVariants::new(
+                    "SortDirection",
+                    |name| match name {
+                        "asc" => Some(Self::Asc),
+                        "desc" => Some(Self::Desc),
+                        _ => None,
+                    },
+                    Self::Unknown,
+                ),
+            )
+        }
+    }
+    impl serde::Serialize for SortDirection {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            serializer.serialize_str(self.as_str())
+        }
+    }
     /// Generated from `/definitions/v2/Thread`.
     #[derive(Clone, Debug, PartialEq)]
     pub struct Thread {
@@ -15204,6 +15255,107 @@ pub mod types {
             state.end()
         }
     }
+    /// ThreadReadParams
+    #[derive(Clone, Debug, PartialEq, Default)]
+    pub struct ThreadReadParams {
+        /// When true, include turns and their items from rollout history. Full-history hydration is deprecated for paginated threads; prefer a metadata-only read and page with `thread/turns/list` and `thread/items/list`.
+        pub include_turns: Option<bool>,
+        pub thread_id: String,
+    }
+    impl<'de> super::support::Assemble<'de> for ThreadReadParams {
+        const NAME: &'static str = "ThreadReadParams";
+        const FIELDS: &'static [&'static str] = &["includeTurns", "threadId"];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                include_turns: buffer.take("includeTurns")?,
+                thread_id: buffer.take("threadId")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for ThreadReadParams {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for ThreadReadParams {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let mut count = 1usize;
+            if self.include_turns.is_some() {
+                count += 1;
+            }
+            let mut state = serializer.serialize_struct("ThreadReadParams", count)?;
+            if self.include_turns.is_some() {
+                state.serialize_field("includeTurns", &self.include_turns)?;
+            } else {
+                state.skip_field("includeTurns")?;
+            }
+            state.serialize_field("threadId", &self.thread_id)?;
+            state.end()
+        }
+    }
+    /// ThreadReadResponse
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ThreadReadResponse {
+        pub thread: Thread,
+    }
+    impl<'de> super::support::Assemble<'de> for ThreadReadResponse {
+        const NAME: &'static str = "ThreadReadResponse";
+        const FIELDS: &'static [&'static str] = &["thread"];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                thread: buffer.take("thread")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for ThreadReadResponse {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for ThreadReadResponse {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let count = 1usize;
+            let mut state = serializer.serialize_struct("ThreadReadResponse", count)?;
+            state.serialize_field("thread", &self.thread)?;
+            state.end()
+        }
+    }
     /// ThreadResumeParams
     ///
     /// There are three ways to resume a thread: 1. By thread_id: load the thread from disk by thread_id and resume it. 2. By history: instantiate the thread from memory and resume it. 3. By path: load the thread from disk by path and resume it.
@@ -16154,6 +16306,173 @@ pub mod types {
             state.serialize_field("threadId", &self.thread_id)?;
             state.serialize_field("tokenUsage", &self.token_usage)?;
             state.serialize_field("turnId", &self.turn_id)?;
+            state.end()
+        }
+    }
+    /// ThreadTurnsListParams
+    #[derive(Clone, Debug, PartialEq, Default)]
+    pub struct ThreadTurnsListParams {
+        /// Opaque cursor to pass to the next call to continue after the last turn.
+        pub cursor: Option<String>,
+        /// How much item detail to include for each returned turn; defaults to summary.
+        pub items_view: Option<TurnItemsView>,
+        /// Optional turn page size.
+        pub limit: Option<u32>,
+        /// Optional turn pagination direction; defaults to descending.
+        pub sort_direction: Option<SortDirection>,
+        pub thread_id: String,
+    }
+    impl<'de> super::support::Assemble<'de> for ThreadTurnsListParams {
+        const NAME: &'static str = "ThreadTurnsListParams";
+        const FIELDS: &'static [&'static str] = &[
+            "cursor",
+            "itemsView",
+            "limit",
+            "sortDirection",
+            "threadId",
+        ];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                cursor: buffer.take("cursor")?,
+                items_view: buffer.take("itemsView")?,
+                limit: buffer.take("limit")?,
+                sort_direction: buffer.take("sortDirection")?,
+                thread_id: buffer.take("threadId")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for ThreadTurnsListParams {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for ThreadTurnsListParams {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let mut count = 1usize;
+            if self.cursor.is_some() {
+                count += 1;
+            }
+            if self.items_view.is_some() {
+                count += 1;
+            }
+            if self.limit.is_some() {
+                count += 1;
+            }
+            if self.sort_direction.is_some() {
+                count += 1;
+            }
+            let mut state = serializer.serialize_struct("ThreadTurnsListParams", count)?;
+            if self.cursor.is_some() {
+                state.serialize_field("cursor", &self.cursor)?;
+            } else {
+                state.skip_field("cursor")?;
+            }
+            if self.items_view.is_some() {
+                state.serialize_field("itemsView", &self.items_view)?;
+            } else {
+                state.skip_field("itemsView")?;
+            }
+            if self.limit.is_some() {
+                state.serialize_field("limit", &self.limit)?;
+            } else {
+                state.skip_field("limit")?;
+            }
+            if self.sort_direction.is_some() {
+                state.serialize_field("sortDirection", &self.sort_direction)?;
+            } else {
+                state.skip_field("sortDirection")?;
+            }
+            state.serialize_field("threadId", &self.thread_id)?;
+            state.end()
+        }
+    }
+    /// ThreadTurnsListResponse
+    #[derive(Clone, Debug, PartialEq, Default)]
+    pub struct ThreadTurnsListResponse {
+        /// Opaque cursor to pass as `cursor` when reversing `sortDirection`. This is only populated when the page contains at least one turn. Use it with the opposite `sortDirection` to include the anchor turn again and catch updates to that turn.
+        pub backwards_cursor: Option<String>,
+        pub data: Vec<Turn>,
+        /// Opaque cursor to pass to the next call to continue after the last turn. if None, there are no more turns to return.
+        pub next_cursor: Option<String>,
+    }
+    impl<'de> super::support::Assemble<'de> for ThreadTurnsListResponse {
+        const NAME: &'static str = "ThreadTurnsListResponse";
+        const FIELDS: &'static [&'static str] = &[
+            "backwardsCursor",
+            "data",
+            "nextCursor",
+        ];
+        fn assemble<E>(buffer: &mut super::support::Buffer<'de>) -> Result<Self, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Self {
+                backwards_cursor: buffer.take("backwardsCursor")?,
+                data: buffer.take("data")?,
+                next_cursor: buffer.take("nextCursor")?,
+            })
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for ThreadTurnsListResponse {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            use super::support::Assemble as _;
+            serde::Deserializer::deserialize_struct(
+                deserializer,
+                Self::NAME,
+                Self::FIELDS,
+                super::support::BufferVisitor::<
+                    Self,
+                >::new(super::support::Unknown::Ignore),
+            )
+        }
+    }
+    impl serde::Serialize for ThreadTurnsListResponse {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeStruct as _;
+            let mut count = 1usize;
+            if self.backwards_cursor.is_some() {
+                count += 1;
+            }
+            if self.next_cursor.is_some() {
+                count += 1;
+            }
+            let mut state = serializer
+                .serialize_struct("ThreadTurnsListResponse", count)?;
+            if self.backwards_cursor.is_some() {
+                state.serialize_field("backwardsCursor", &self.backwards_cursor)?;
+            } else {
+                state.skip_field("backwardsCursor")?;
+            }
+            state.serialize_field("data", &self.data)?;
+            if self.next_cursor.is_some() {
+                state.serialize_field("nextCursor", &self.next_cursor)?;
+            } else {
+                state.skip_field("nextCursor")?;
+            }
             state.end()
         }
     }

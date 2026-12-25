@@ -506,6 +506,19 @@ async fn a_codex_consultation_is_forked() -> Result<()> {
     Ok(())
 }
 
+/// A consultation begins with a Codex session that is in use; see
+/// [`lifecycle::fork_a_session_in_use`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Codex installed; CI's codex job runs it"]
+async fn a_codex_session_in_use_is_forked() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    let gate = Gate::default();
+    let (agentmux, endpoint, checkout) = harness(root.path(), gate.clone())?;
+    let delegate = delegate("--ignore-user-config=false");
+    lifecycle::fork_a_session_in_use(&agentmux, &endpoint, &gate, &checkout, &delegate).await
+}
+
 /// A Codex turn whose CLI dies in the middle of it, over the app-server and with `codex exec`
 /// alike, is resumed; see [`lifecycle::die_mid_turn`].
 #[gtest]
