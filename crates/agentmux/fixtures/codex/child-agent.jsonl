@@ -1,0 +1,9 @@
+{"type":"thread.started","thread_id":"01a2ab2a-551b-7ae2-96c8-4df81bcdcbfd"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Model metadata for `scripted-model` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.","severity":"warning"}}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"item_1","type":"collab_tool_call","tool":"spawn_agent","sender_thread_id":"01a2ab2a-551b-7ae2-96c8-4df81bcdcbfd","receiver_thread_ids":[],"prompt":"Check the parser for dropped lines.","agents_states":{},"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"collab_tool_call","tool":"spawn_agent","sender_thread_id":"01a2ab2a-551b-7ae2-96c8-4df81bcdcbfd","receiver_thread_ids":["01a2ab2a-5598-77e2-86d0-cbd012942f20"],"prompt":"Check the parser for dropped lines.","agents_states":{"01a2ab2a-5598-77e2-86d0-cbd012942f20":{"status":"pending_init","message":null}},"status":"completed"}}
+{"type":"item.started","item":{"id":"item_2","type":"collab_tool_call","tool":"wait","sender_thread_id":"01a2ab2a-551b-7ae2-96c8-4df81bcdcbfd","receiver_thread_ids":["01a2ab2a-5598-77e2-86d0-cbd012942f20"],"prompt":null,"agents_states":{},"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"collab_tool_call","tool":"wait","sender_thread_id":"01a2ab2a-551b-7ae2-96c8-4df81bcdcbfd","receiver_thread_ids":["01a2ab2a-5598-77e2-86d0-cbd012942f20"],"prompt":null,"agents_states":{"01a2ab2a-5598-77e2-86d0-cbd012942f20":{"status":"completed","message":"The parser drops no line."}},"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"The parser is fine."}}
+{"type":"turn.completed","usage":{"input_tokens":30,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":15,"reasoning_output_tokens":0}}

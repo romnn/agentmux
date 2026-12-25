@@ -52,7 +52,8 @@ use uuid::Uuid;
 
 use crate::delegate::SessionRef;
 use crate::stream::{
-    Fold, InputTaken, MALFORMED_LINE, StreamInput, TurnInput, classify_reported, complete_lines,
+    ChildAgents, Fold, InputTaken, MALFORMED_LINE, StreamInput, TurnInput, classify_reported,
+    complete_lines,
 };
 use crate::transcript::{
     Activity, FailureKind, Message, Outcome, Retry, Role, SpendReport, Turn, Usage, UsageWindow,
@@ -152,11 +153,11 @@ enum SystemEvent {
     Notification {},
     HookStarted {},
     HookResponse {},
-    /// A backgrounded tool starting and finishing.
-    /// Both carry a description and a status and no part of the answer: what the task actually
-    /// produced arrives as an ordinary `tool_result`.
-    TaskStarted {},
-    TaskNotification {},
+    /// A child agent or a backgrounded command starting and finishing.
+    /// A command's carry a description and a status and no part of the answer: what it produced
+    /// arrives as an ordinary `tool_result`.
+    TaskStarted(TaskStarted),
+    TaskNotification(TaskNotification),
     /// The same task's status changing, and the set of running background tasks changing.
     /// A status patch and a task list; still nothing a reader of the answer needs.
     TaskUpdated {},
@@ -173,6 +174,27 @@ enum SystemEvent {
     ApiRetry(ApiRetry),
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Deserialize)]
+struct TaskStarted {
+    task_id: String,
+    /// `local_agent` for a child agent.
+    #[serde(default)]
+    task_type: Option<String>,
+    /// What a child agent was asked.
+    #[serde(default)]
+    prompt: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TaskNotification {
+    task_id: String,
+    #[serde(default)]
+    status: Option<String>,
+    /// A child agent's whole report.
+    #[serde(default)]
+    summary: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -541,6 +563,7 @@ fn fold_system(
     session: &mut Option<SessionRef>,
     cli_version: &mut Option<String>,
     announced: &mut bool,
+    children: &mut ChildAgents,
 ) {
     let init = match event {
         SystemEvent::Init(init) => init,
@@ -552,12 +575,23 @@ fn fold_system(
         | SystemEvent::Notification {}
         | SystemEvent::HookStarted {}
         | SystemEvent::HookResponse {}
-        | SystemEvent::TaskStarted {}
-        | SystemEvent::TaskNotification {}
         | SystemEvent::TaskUpdated {}
         | SystemEvent::BackgroundTasksChanged {}
         | SystemEvent::CompactBoundary {}
         | SystemEvent::SessionStateChanged {} => return,
+        SystemEvent::TaskStarted(task) => {
+            if task.task_type.as_deref() == Some("local_agent") {
+                children.started(turn, &task.task_id, &task.prompt.unwrap_or_default());
+            }
+            return;
+        }
+        SystemEvent::TaskNotification(task) => {
+            if children.knows(&task.task_id) {
+                let how = task.status.as_deref().unwrap_or("ended");
+                children.ended(turn, &task.task_id, how, &task.summary.unwrap_or_default());
+            }
+            return;
+        }
         SystemEvent::Status { status } => {
             match status.as_deref() {
                 Some("compacting") => turn.activity.compacting = true,
@@ -642,6 +676,7 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
     let mut session = None;
     let mut cli_version = None;
     let mut announced = false;
+    let mut children = ChildAgents::default();
     // Whether a hook reopened the CLI turn under way, so what the delegate says now is not the
     // answer.
     let mut reopened = false;
@@ -696,6 +731,7 @@ fn fold_with(index: u32, question: &str, events: &str, streamed: Option<&StreamI
                     &mut session,
                     &mut cli_version,
                     &mut announced,
+                    &mut children,
                 );
             }
             // A subagent's messages are not the delegate's.

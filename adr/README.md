@@ -154,6 +154,8 @@ A new decision gets a record with the next number.
   by its own supervisor once its usage window reopens.
 - [0055](0055-a-turn-ended-mid-reply-keeps-what-it-wrote.md): A turn that ends mid-reply keeps the
   reply it was writing, at the cost of larger captures.
+- [0074](0074-a-child-agent-shows-by-its-task-and-its-report.md): A child agent a delegate starts
+  shows by its task and its report, not by what it says on the way.
 
 - [0058](0058-native-delegate-questions.md) reports questions across vendors and lets `steer`
   answer the ones waiting for a native reply.

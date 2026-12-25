@@ -39,7 +39,9 @@ use serde_json::{Value, json};
 
 use scripted::cli::Agentmux;
 use scripted::conversation::{self, Answer, Gate, Heard, Message, Role};
-use scripted::lifecycle::{self, Steering};
+use scripted::lifecycle::{
+    self, CHILD_REPORT, CHILD_TASK, PARENT_ANSWER, PARENT_QUESTION, Steering,
+};
 use scripted::{Endpoint, Reply, Request, TURN_WAIT, printed, real_executable, shell_quoted};
 
 /// The route Codex sends every model request to, below the account's `base_url`.
@@ -420,18 +422,59 @@ fn harness(dir: &Path, gate: Gate) -> Result<(Agentmux, Endpoint<Heard>, PathBuf
     let checkout = dir.join("checkout");
     std::fs::create_dir_all(&checkout).or_fail()?;
     let endpoint = conversing(gate)?;
-    let agentmux = Agentmux::new(
+    Ok((reaching(dir, &endpoint.address)?, endpoint, checkout))
+}
+
+/// The binary on a store under `dir`, whose `[accounts.codex.mock]` reaches the scripted endpoint
+/// at `address`.
+fn reaching(dir: &Path, address: &str) -> Result<Agentmux> {
+    Agentmux::new(
         dir,
         &formatdoc! {r#"
             [accounts.codex.mock]
             base_url = "{address}/v1"
             api_key_env = "MOCK_OPENAI_KEY"
             billing = "api"
-        "#, address = endpoint.address},
+        "#},
         &wrapper_dir(dir)?,
         [("MOCK_OPENAI_KEY".to_owned(), KEY.to_owned())],
-    )?;
-    Ok((agentmux, endpoint, checkout))
+    )
+}
+
+/// A scripted Responses endpoint whose parent starts one child agent, waits for it and answers,
+/// and whose child reports.
+fn having_a_child() -> Result<Endpoint<()>> {
+    let call = |name: &str, arguments: &Value| {
+        json!({"type": "function_call", "id": format!("fc_{name}"), "call_id": format!("call_{name}"),
+            "namespace": "multi_agent_v1", "name": name, "status": "completed",
+            "arguments": arguments.to_string()})
+    };
+    let script = move |request: &Request| {
+        let messages = messages(&request.body);
+        if !messages
+            .iter()
+            .any(|(_, text)| text.contains(PARENT_QUESTION))
+        {
+            return message(CHILD_REPORT);
+        }
+        let mut results = messages.iter().filter(|(role, _)| *role == Role::Tool);
+        match (results.next(), results.next()) {
+            (None, _) => call("spawn_agent", &json!({"message": CHILD_TASK})),
+            (Some((_, spawned)), None) => {
+                let spawned: Value = serde_json::from_str(spawned).unwrap_or_default();
+                let child = spawned.get("agent_id").cloned().unwrap_or_default();
+                call(
+                    "wait_agent",
+                    &json!({"targets": [child], "timeout_ms": 20_000}),
+                )
+            }
+            (Some(_), Some(_)) => message(PARENT_ANSWER),
+        }
+    };
+    Endpoint::serve(
+        move |request: &Request| (None, Reply::Events(response_events(&script(request)))),
+        (),
+    )
 }
 
 /// The delegate arguments of a Codex consultation launched by `settings`.
@@ -612,6 +655,26 @@ async fn a_chat_with_codex_answers_in_the_terminal() -> Result<()> {
             mode,
         )
         .await?;
+    }
+    Ok(())
+}
+
+/// A child agent Codex starts shows in the transcript over the app-server and with `codex exec`
+/// alike; see [`lifecycle::have_a_child_agent_work`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Codex installed; CI's codex job runs it"]
+async fn a_codex_child_agent_shows_in_the_transcript() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    for (settings, mode, _) in LAUNCHES {
+        // Names the launch a failure below belongs to.
+        eprintln!("launch {mode}");
+        let dir = root.path().join(mode);
+        let checkout = dir.join("checkout");
+        std::fs::create_dir_all(&checkout).or_fail()?;
+        let endpoint = having_a_child()?;
+        let agentmux = reaching(&dir, &endpoint.address)?;
+        lifecycle::have_a_child_agent_work(&agentmux, &checkout, &delegate(settings), mode).await?;
     }
     Ok(())
 }

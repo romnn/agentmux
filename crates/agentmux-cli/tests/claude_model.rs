@@ -37,7 +37,9 @@ use serde_json::{Value, json};
 
 use scripted::cli::Agentmux;
 use scripted::conversation::{self, Answer, Gate, Heard, Message, Role};
-use scripted::lifecycle::{self, Steering};
+use scripted::lifecycle::{
+    self, CHILD_REPORT, CHILD_TASK, PARENT_ANSWER, PARENT_QUESTION, Steering,
+};
 use scripted::{Endpoint, Reply, Request, TURN_WAIT, printed, real_executable, shell_quoted};
 
 /// The route Claude sends every model request to.
@@ -454,18 +456,67 @@ fn harness(dir: &Path, gate: Gate) -> Result<(Agentmux, Endpoint<Heard>, PathBuf
     let checkout = dir.join("checkout");
     std::fs::create_dir_all(&checkout).or_fail()?;
     let endpoint = conversing(gate)?;
-    let agentmux = Agentmux::new(
+    Ok((reaching(dir, &endpoint.address)?, endpoint, checkout))
+}
+
+/// The binary on a store under `dir`, whose `[accounts.claude.mock]` reaches the scripted endpoint
+/// at `address`.
+fn reaching(dir: &Path, address: &str) -> Result<Agentmux> {
+    Agentmux::new(
         dir,
         &formatdoc! {r#"
             [accounts.claude.mock]
             base_url = "{address}"
             api_key_env = "MOCK_ANTHROPIC_KEY"
             billing = "api"
-        "#, address = endpoint.address},
+        "#},
         &wrapper_dir(dir)?,
         [("MOCK_ANTHROPIC_KEY".to_owned(), KEY.to_owned())],
-    )?;
-    Ok((agentmux, endpoint, checkout))
+    )
+}
+
+/// A scripted Anthropic endpoint whose parent has one child agent work in the foreground and then
+/// answers, and whose child reports.
+fn having_a_child() -> Result<Endpoint<()>> {
+    let script = |request: &Request| {
+        let messages = messages(&request.body);
+        let say = |text: &str| message_events(&json!({"type": "text", "text": text}), "end_turn");
+        if !messages
+            .iter()
+            .any(|(_, text)| text.contains(PARENT_QUESTION))
+        {
+            return say(CHILD_REPORT);
+        }
+        if messages.iter().any(|(role, _)| *role == Role::Tool) {
+            return say(PARENT_ANSWER);
+        }
+        let agent = json!({"type": "tool_use", "id": "toolu_child", "name": "Agent", "input": {
+            "description": "Check the parser", "prompt": CHILD_TASK,
+            "subagent_type": "general-purpose", "run_in_background": false,
+        }});
+        message_events(&agent, "tool_use")
+    };
+    Endpoint::serve(
+        move |request: &Request| (None, Reply::Events(script(request))),
+        (),
+    )
+}
+
+/// A child agent Claude starts shows in the transcript; see
+/// [`lifecycle::have_a_child_agent_work`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Claude Code installed; CI's claude job runs it"]
+async fn a_claude_child_agent_shows_in_the_transcript() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let checkout = root.path().join("checkout");
+    std::fs::create_dir_all(&checkout).or_fail()?;
+    let endpoint = having_a_child()?;
+    let agentmux = reaching(root.path(), &endpoint.address)?;
+    // A delegate is offered no child agents unless the caller asks for the tool.
+    let agents = ["--tools", "Agent,Read", "--allowed-tools", "Agent"];
+    let delegate = [&DELEGATE[..], &agents, &["--permission-mode", "dontAsk"]].concat();
+    lifecycle::have_a_child_agent_work(&agentmux, &checkout, &delegate, MODE).await
 }
 
 /// A Claude consultation on an API-key account runs through the commands of its life through the

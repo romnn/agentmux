@@ -1143,6 +1143,13 @@ have no deadline of their own:
   124 when `--timeout` passed first, 1 when agentmux itself failed and 2 for an id or a turn there
   is not.
 
+A child agent that a Codex or Claude delegate starts appears in the transcript as notes: the task it
+was given, how it ended and what it reported. What it said on the way is in the turn's
+`events.jsonl`, as far as the CLI writes it. Codex may start one whatever the consultation's
+permissions are, and leaves its tokens out of the usage it reports; Claude can only when `--tools`
+names `Agent`. Why it works this way is in
+[ADR 0074](adr/0074-a-child-agent-shows-by-its-task-and-its-report.md).
+
 Delegate questions appear in the transcript under `### assistant (question)`. Use `status` for
 the turn number, prompt and choices. To hear a question while the turn runs, wait with
 `--or-delegate-question` (`or_delegate_question: true` in MCP). The CLI exits 12 on a question.

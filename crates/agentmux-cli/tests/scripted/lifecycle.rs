@@ -486,6 +486,45 @@ pub async fn attach_an_image(
     verify_that!(endpoint.requests_with(IMAGE), gt(shown))
 }
 
+/// What the parent of [`have_a_child_agent_work`] is asked, which its child's requests never hold.
+pub const PARENT_QUESTION: &str = "PARENT QUESTION: have a child agent check the parser.";
+
+/// What the parent asks its child agent.
+pub const CHILD_TASK: &str = "CHILD TASK: check the parser.";
+
+/// What the child agent hands back.
+pub const CHILD_REPORT: &str = "CHILD REPORT: the parser drops no line.";
+
+/// What the parent answers once it has the report.
+pub const PARENT_ANSWER: &str = "PARENT ANSWER: the parser is fine.";
+
+/// Ask [`PARENT_QUESTION`] with `delegate` as the delegate arguments, on a launch that runs as
+/// `mode`, of a model that starts one child agent and waits for its report: the transcript must
+/// show the child's task and its report, and the parent's answer as the only one.
+pub async fn have_a_child_agent_work(
+    agentmux: &Agentmux,
+    checkout: &Path,
+    delegate: &[&str],
+    mode: &str,
+) -> Result<()> {
+    let id = agentmux
+        .start(checkout, &[delegate, &[PARENT_QUESTION]].concat())
+        .await?;
+    settled(agentmux, checkout, &id, 1, PARENT_ANSWER).await?;
+    verify_that!(launched(agentmux, &id, "0001")?, some(eq(mode)))?;
+    let transcript =
+        std::fs::read_to_string(agentmux.run_dir(&id).join("transcript.md")).or_fail()?;
+    for note in [
+        format!("> child agent 1 started: {CHILD_TASK}"),
+        format!("> child agent 1 completed: {CHILD_REPORT}"),
+    ] {
+        verify_that!(transcript.matches(&note).count(), eq(1))
+            .with_failure_message(|| format!("{note} in {transcript}"))?;
+    }
+    verify_that!(transcript.matches("### assistant").count(), eq(1))
+        .with_failure_message(|| transcript.clone())
+}
+
 /// What a question queued and then withdrawn asks, which the model is never to see.
 const WITHDRAWN: &str = "WITHDRAWN QUESTION: this must never reach the model.";
 
