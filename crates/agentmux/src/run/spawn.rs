@@ -7,7 +7,7 @@ use chrono::Utc;
 
 use crate::accounting::SessionTotals;
 use crate::attachment::{self, Image, KeptImage};
-use crate::config::{McpServer, NamedProvider, RefusedModel, ResolvedModel};
+use crate::config::{NamedProvider, Program, RefusedModel, ResolvedModel};
 use crate::delegate::{
     AccountChoice, Admitted, Billing, Delegate, DelegateError, DriverPlan, FromSession, Invocation,
     Isolation, LaunchRequest, ModelId, PermissionOptions, Permissions, PreparedLaunch, SandboxMode,
@@ -239,6 +239,8 @@ pub(super) struct Pinned {
     pub(super) rewritten_from: Option<ModelId>,
     /// The opencode provider the model in `delegate` selects.
     pub(super) opencode_provider: Option<NamedProvider>,
+    /// The ACP agent the model in `delegate` names.
+    pub(super) acp_agent: Option<Program>,
     /// The pricing the consultation runs on.
     pub(super) billing: Billing,
 }
@@ -377,6 +379,7 @@ impl RunStore {
             delegate,
             rewritten_from,
             opencode_provider,
+            acp_agent,
             billing,
         } = self.pin_defaults(&request.delegate, request.billing, &config, admission)?;
         self.refuse_writable_policy(&delegate, &cwd)?;
@@ -404,6 +407,7 @@ impl RunStore {
             rewritten_from,
             billing: Some(billing),
             opencode_provider,
+            acp_agent,
             mcp_servers,
             // A store that runs Codex with `exec` says so for the follow-ups, whichever store
             // continues the consultation.
@@ -578,6 +582,7 @@ impl RunStore {
         }
         let delegate = pinned.held_to_limits(config)?;
         let opencode_provider = config.opencode.selected_by(&delegate)?;
+        let acp_agent = config.acp_agent(&delegate)?;
         let billing = crate::delegate::resolve_identity(
             vendor,
             &delegate.account,
@@ -591,6 +596,7 @@ impl RunStore {
             delegate,
             rewritten_from,
             opencode_provider,
+            acp_agent,
             billing,
         })
     }
@@ -700,13 +706,23 @@ impl RunStore {
             }
         }
         let changed =
-            |(name, server): &(&String, &McpServer)| config.mcp_servers.get(*name) != Some(*server);
+            |(name, server): &(&String, &Program)| config.mcp_servers.get(*name) != Some(*server);
         if let Some((server, _)) = meta.mcp_servers.iter().find(changed) {
             return Err(NotResumable::McpServerChanged {
                 run_id: meta.run_id.clone(),
                 server: server.clone(),
             }
             .into());
+        }
+        if let Some(agent) = &meta.acp_agent {
+            let (name, _) = crate::vendor::acp::agent_and_model(&meta.delegate.model);
+            if config.acp_agents.get(name) != Some(agent) {
+                return Err(NotResumable::AcpAgentChanged {
+                    run_id: meta.run_id.clone(),
+                    agent: name.to_owned(),
+                }
+                .into());
+            }
         }
         let ran_with = delegate.isolation;
         let delegate = delegate.with_options(overrides)?.held_to_limits(&config)?;
@@ -723,7 +739,8 @@ impl RunStore {
             | Permissions::Codex(_)
             | Permissions::Agy { .. }
             | Permissions::Pi { .. }
-            | Permissions::Opencode => {}
+            | Permissions::Opencode
+            | Permissions::Acp => {}
         }
         Ok((delegate, config))
     }
@@ -1205,6 +1222,7 @@ fn write_driver_plan(turn: &TurnDir, plan: Option<&DriverPlan>) -> Result<(), Ru
         Some(DriverPlan::Codex(plan)) => write_json(&turn.app_server_plan_path(), plan),
         Some(DriverPlan::Pi(plan)) => write_json(&turn.pi_plan_path(), plan),
         Some(DriverPlan::Opencode(plan)) => write_json(&turn.opencode_plan_path(), plan),
+        Some(DriverPlan::Acp(plan)) => write_json(&turn.acp_plan_path(), plan),
     }
 }
 
@@ -1213,8 +1231,9 @@ impl RunStore {
     ///
     /// opencode is never asked: it sets up its home before it reads `--version`, so it would write
     /// into the user's own, and its driver checks the release in the consultation's home instead.
+    /// An ACP agent is not either: it need not know the option, and says its version as it starts.
     fn cli_version(&self, vendor: Vendor, invocation: &Invocation, cwd: &Path) -> Option<String> {
-        (vendor != Vendor::Opencode)
+        (!matches!(vendor, Vendor::Opencode | Vendor::Acp))
             .then(|| self.launcher.version(invocation, cwd))
             .flatten()
     }
@@ -1355,6 +1374,7 @@ impl RunStore {
                 agy_launch: resolution.agy_launch(),
                 codex_exec: meta.force_codex_exec || self.codex_exec,
                 opencode_provider: meta.opencode_provider.as_ref(),
+                acp_agent: meta.acp_agent.as_ref(),
                 mcp_servers: &meta.mcp_servers,
                 opencode_config_dir: account_config_dir.as_deref(),
                 codex_temp,

@@ -37,14 +37,14 @@ use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
 use crate::attachment::KeptImage;
-use crate::config::{Account, ChosenBy, Config, McpServer, NamedProvider, Secret};
+use crate::config::{Account, ChosenBy, Config, NamedProvider, Program, Secret};
 use crate::run::LaunchMode;
 use crate::run::layout::TurnDir;
 use crate::vendor::claude::{
     self, ClaudePermissionMode, ClaudePermissions, ClaudeTool, claude_args,
 };
 use crate::vendor::codex::{self, CodexPermissions, codex_args};
-use crate::vendor::{agy, opencode, pi};
+use crate::vendor::{acp, agy, opencode, pi};
 
 /// A delegate argument that could not be used.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -229,6 +229,23 @@ pub enum DelegateError {
         /// The names it defines.
         offered: Vec<String>,
     },
+
+    /// An ACP delegate's model names no agent the machine file defines.
+    #[error(
+        "this machine's agentmux.toml defines no ACP agent `{name}`; it defines: {}. An `acp` \
+         delegate's model is one of those names, or `<name>/<model>` for a model of that agent's",
+        if offered.is_empty() { "none".to_owned() } else { offered.join(", ") }
+    )]
+    UnknownAcpAgent {
+        /// The name that was asked for.
+        name: String,
+        /// The names it defines.
+        offered: Vec<String>,
+    },
+
+    /// An ACP agent was to be launched by something other than a run store with a driver.
+    #[error("an ACP agent runs only as a consultation of a run store that can drive it")]
+    AcpUndriven,
 
     /// An image was attached to a question that is launched in a way that carries text alone.
     #[error(
@@ -621,8 +638,8 @@ impl Isolation {
 /// What [`Delegate::from_parts`] builds a request from, and what [`Delegate::with_options`]
 /// applies to a recorded consultation as a follow-up's overrides; an absent value takes the
 /// default there, and keeps the recorded choice here.
-/// Each option belongs to one vendor except the isolation, and one given for another vendor is
-/// refused rather than ignored.
+/// Each option belongs to one vendor except the isolation, which all but acp take, and one given
+/// for another vendor is refused rather than ignored.
 /// agy has none of its own: its permissions are fixed, as `agy_args` describes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PermissionOptions {
@@ -665,6 +682,17 @@ impl PermissionOptions {
                 self.enable_extensions.is_some(),
                 &[Vendor::Pi][..],
             ),
+            (
+                "ignore_user_config",
+                self.isolation.is_some(),
+                &[
+                    Vendor::Claude,
+                    Vendor::Codex,
+                    Vendor::Agy,
+                    Vendor::Pi,
+                    Vendor::Opencode,
+                ][..],
+            ),
         ]
         .into_iter()
         .find_map(|(option, set, owners)| (set && !owners.contains(&vendor)).then_some(option))
@@ -695,6 +723,7 @@ impl PermissionOptions {
                 extensions: self.enable_extensions,
             },
             Vendor::Opencode => Permissions::Opencode,
+            Vendor::Acp => Permissions::Acp,
         })
     }
 
@@ -873,6 +902,9 @@ pub enum Permissions {
     /// The `opencode` CLI, which reaches the providers it finds without the user's
     /// configuration, such as a local Ollama, and those the machine's agentmux.toml defines.
     Opencode,
+    /// An agent that speaks the Agent Client Protocol, one the machine's agentmux.toml defines
+    /// under `[acp_agents]` and `model` names.
+    Acp,
 }
 
 impl Vendor {
@@ -885,6 +917,7 @@ impl Vendor {
             Self::Agy => "agy",
             Self::Pi => "pi",
             Self::Opencode => "opencode",
+            Self::Acp => "acp",
         }
     }
 
@@ -897,8 +930,9 @@ impl Vendor {
             Self::Codex => codex::config_dir(env),
             Self::Agy => agy::config_dir(env),
             Self::Pi => pi::config_dir(env),
-            // An opencode turn's configuration is in the consultation's own directory.
-            Self::Opencode => None,
+            // An opencode turn's configuration is in the consultation's own directory, and only an
+            // ACP agent knows where it keeps its own.
+            Self::Opencode | Self::Acp => None,
         }
     }
 
@@ -916,8 +950,9 @@ impl Vendor {
             Self::Codex => Some(config_dir.join("sessions")),
             // agy keeps a database per conversation, which `--conversation` reads back.
             Self::Agy => Some(config_dir.join("conversations")),
-            // A pi or opencode turn saves its session in the consultation's own directory.
-            Self::Pi | Self::Opencode => None,
+            // A pi or opencode turn saves its session in the consultation's own directory, and only
+            // an ACP agent knows where it saves one.
+            Self::Pi | Self::Opencode | Self::Acp => None,
         }
     }
 
@@ -932,7 +967,8 @@ impl Vendor {
     /// # Errors
     ///
     /// Returns the error of any part of the search that cannot be read, which leaves the answer
-    /// unknown, and [`std::io::ErrorKind::Unsupported`] for pi and opencode, which have no store.
+    /// unknown, and [`std::io::ErrorKind::Unsupported`] for pi, opencode and acp, which name no
+    /// store.
     pub(crate) fn holds_session(self, store: &Path, session: &SessionRef) -> std::io::Result<bool> {
         if !store.try_exists()? {
             return Ok(false);
@@ -942,7 +978,7 @@ impl Vendor {
             Self::Claude => claude::holds_session(store, id),
             Self::Codex => codex::holds_rollout(store, id),
             Self::Agy => crate::vendor::is_file(&store.join(format!("{id}.db"))),
-            Self::Pi | Self::Opencode => Err(std::io::ErrorKind::Unsupported.into()),
+            Self::Pi | Self::Opencode | Self::Acp => Err(std::io::ErrorKind::Unsupported.into()),
         }
     }
 
@@ -952,7 +988,7 @@ impl Vendor {
         match self {
             Self::Pi => Some(pi::SESSION_DIR),
             Self::Opencode => Some(opencode::SESSION_DIR),
-            Self::Claude | Self::Codex | Self::Agy => None,
+            Self::Claude | Self::Codex | Self::Agy | Self::Acp => None,
         }
     }
 
@@ -964,7 +1000,7 @@ impl Vendor {
     pub(crate) fn question_encoder(self) -> Option<fn(&str) -> String> {
         match self {
             Self::Agy => Some(agy::agy_input),
-            Self::Claude | Self::Codex | Self::Pi | Self::Opencode => None,
+            Self::Claude | Self::Codex | Self::Pi | Self::Opencode | Self::Acp => None,
         }
     }
 }
@@ -1164,6 +1200,7 @@ impl Delegate {
                 extensions: options.enable_extensions.or(extensions),
             },
             Permissions::Opencode => Permissions::Opencode,
+            Permissions::Acp => Permissions::Acp,
         };
         Ok(self)
     }
@@ -1199,7 +1236,8 @@ impl Delegate {
                 permissions.permission_mode(),
                 ClaudePermissionMode::Plan | ClaudePermissionMode::BypassPermissions
             ),
-            Permissions::Pi { .. } | Permissions::Opencode => false,
+            // An ACP agent may write anywhere too, whatever it says.
+            Permissions::Pi { .. } | Permissions::Opencode | Permissions::Acp => false,
         }
     }
 
@@ -1218,7 +1256,7 @@ impl Delegate {
     /// Interpret a stored isolation setting, including records that omitted it.
     pub(crate) fn recorded_isolation(&self) -> Isolation {
         self.isolation.unwrap_or(match self.vendor() {
-            Vendor::Pi => Isolation::Inherit,
+            Vendor::Pi | Vendor::Acp => Isolation::Inherit,
             _ => Isolation::Isolated,
         })
     }
@@ -1239,7 +1277,9 @@ impl Delegate {
             Permissions::Pi { extensions } => Permissions::Pi {
                 extensions: Some(config.pi.fill(extensions, isolation)),
             },
-            permissions @ (Permissions::Agy { .. } | Permissions::Opencode) => permissions,
+            permissions @ (Permissions::Agy { .. } | Permissions::Opencode | Permissions::Acp) => {
+                permissions
+            }
         };
         self
     }
@@ -1278,7 +1318,7 @@ impl Delegate {
                     .pi
                     .hold(extensions.unwrap_or(false), config.source.as_deref())?;
             }
-            Permissions::Opencode => {}
+            Permissions::Opencode | Permissions::Acp => {}
         }
         Ok(held)
     }
@@ -1304,7 +1344,8 @@ impl Delegate {
             // patch release must render byte for byte alike.
             Permissions::Agy { .. }
             | Permissions::Pi { extensions: None }
-            | Permissions::Opencode => String::new(),
+            | Permissions::Opencode
+            | Permissions::Acp => String::new(),
         };
         format!(
             "{} {model} effort={}{permissions} account={}{}",
@@ -1650,6 +1691,8 @@ fn is_vendor_billing_env_name(vendor: Vendor, upper: &str) -> bool {
         Vendor::Agy => agy::is_billing_env_name(upper),
         Vendor::Pi => pi::is_billing_env_name(upper),
         Vendor::Opencode => opencode::is_billing_env_name(upper),
+        // An agent agentmux does not know is kept from every name another vendor bills by.
+        Vendor::Acp => false,
     }
 }
 
@@ -1884,6 +1927,8 @@ impl Delegate {
                 pi::native_args(isolation, extensions.unwrap_or(false))
             }
             Permissions::Opencode => opencode::native_args(billing, &mut env),
+            // The driver starts the agent with the arguments the machine file gives it.
+            Permissions::Acp => Vec::new(),
         };
         Ok(Invocation::of_delegate(self.vendor(), args, env, billing))
     }
@@ -1924,6 +1969,7 @@ impl Delegate {
             },
             Permissions::Pi { .. } => pi::prepare(self, invocation, request)?,
             Permissions::Opencode => opencode::prepare(self, invocation, request)?,
+            Permissions::Acp => acp::prepare(self, invocation, request)?,
         };
         match prepared.text_only {
             Some(reason) if !request.images.is_empty() => Err(DelegateError::TextOnly {
@@ -1980,8 +2026,10 @@ pub(crate) struct LaunchRequest<'a> {
     /// The provider an opencode consultation's first turn pinned, when its model selects one;
     /// only opencode reads it.
     pub(crate) opencode_provider: Option<&'a NamedProvider>,
+    /// The agent an ACP consultation is pinned to; only acp reads it.
+    pub(crate) acp_agent: Option<&'a Program>,
     /// The MCP servers a Codex turn is given, by the name the machine file gives each.
-    pub(crate) mcp_servers: &'a BTreeMap<String, McpServer>,
+    pub(crate) mcp_servers: &'a BTreeMap<String, Program>,
     /// The configuration directory an inheriting opencode turn's account names, which it reads in
     /// place of the user's own.
     pub(crate) opencode_config_dir: Option<&'a Path>,
@@ -2018,6 +2066,8 @@ pub(crate) enum DriverPlan {
     Pi(pi::driver::PiPlan),
     /// `opencode-serve`'s.
     Opencode(Box<opencode::driver::OpencodePlan>),
+    /// `acp`'s.
+    Acp(acp::driver::AcpPlan),
 }
 
 impl Delegate {
@@ -2167,8 +2217,9 @@ pub(crate) fn credential_keys(vendor: Vendor) -> &'static [&'static str] {
         Vendor::Codex => codex::CREDENTIAL_KEYS,
         Vendor::Agy => agy::CREDENTIAL_KEYS,
         Vendor::Pi => pi::CREDENTIAL_KEYS,
-        // Every `OPENCODE_*` name is removed from an opencode launch.
-        Vendor::Opencode => &[],
+        // Every `OPENCODE_*` name is removed from an opencode launch, and agentmux knows none that
+        // an ACP agent reads.
+        Vendor::Opencode | Vendor::Acp => &[],
     }
 }
 
@@ -2196,13 +2247,13 @@ pub(crate) struct CredentialVars {
 }
 
 /// The variables a vendor's account fields map onto, or `None` for agy, which reads neither its
-/// login nor its configuration directory from a variable an account could set, and for pi and
-/// opencode, which have no accounts.
+/// login nor its configuration directory from a variable an account could set, and for pi,
+/// opencode and acp, which have no such fields.
 pub(crate) fn credential_vars(vendor: Vendor) -> Option<CredentialVars> {
     match vendor {
         Vendor::Claude => Some(claude::CREDENTIAL_VARS),
         Vendor::Codex => Some(codex::CREDENTIAL_VARS),
-        Vendor::Agy | Vendor::Pi | Vendor::Opencode => None,
+        Vendor::Agy | Vendor::Pi | Vendor::Opencode | Vendor::Acp => None,
     }
 }
 
@@ -2636,7 +2687,8 @@ mod tests {
                 eq(&json!("codex")),
                 eq(&json!("agy")),
                 eq(&json!("pi")),
-                eq(&json!("opencode"))
+                eq(&json!("opencode")),
+                eq(&json!("acp"))
             ]
         );
         assert_that!(

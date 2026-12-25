@@ -93,6 +93,8 @@ A new decision gets a record with the next number.
   `pi --mode rpc`, read-only, with the user's own configuration.
 - [0038](0038-opencode-driven-over-serve-in-a-home-of-its-own.md): An opencode turn is driven over
   `opencode serve --stdio`, read-only, in a home of its own.
+- [0075](0075-acp-agents-from-the-machine-file.md): An agent that speaks ACP is a delegate the
+  machine file defines, which agentmux gives a question and cannot confine.
 - [0039](0039-opencode-providers-from-the-machine-file.md): An opencode consultation reaches only
   the providers the machine file defines, one at a time.
 - [0047](0047-keyed-opencode-stderr-kept-redacted.md): A keyed opencode launch keeps opencode's

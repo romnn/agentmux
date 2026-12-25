@@ -377,6 +377,7 @@ impl RunStore {
         match newest.input {
             TurnInput::Pending => return Err(Refusal::Starting),
             TurnInput::Closed => return Err(Refusal::NotRunning(NotRunningReason::Finishing)),
+            TurnInput::QuestionOnly => return Err(Refusal::ReadsQuestionOnce),
             TurnInput::Open => {}
         }
         let server = match newest.launch_mode {
@@ -401,7 +402,7 @@ impl RunStore {
 pub(super) fn strict_steer(vendor: Vendor) -> bool {
     match vendor {
         Vendor::Codex | Vendor::Pi | Vendor::Opencode => true,
-        Vendor::Claude | Vendor::Agy => false,
+        Vendor::Claude | Vendor::Agy | Vendor::Acp => false,
     }
 }
 
@@ -449,6 +450,7 @@ pub(super) fn why_not_steerable(delegate: &Delegate) -> Option<UnsteerableReason
             Some(Isolation::Isolated) | None => UnsteerableReason::CodexIsolated,
         },
         Permissions::Agy { .. } => UnsteerableReason::AgyQueuesInput,
+        Permissions::Acp => UnsteerableReason::AcpAgent,
         Permissions::Pi { .. } | Permissions::Opencode => return None,
     })
 }

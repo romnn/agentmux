@@ -331,6 +331,8 @@ fn every_delegate_captures_its_whole_stream() -> Result<()> {
                 );
                 continue;
             }
+            // Its driver starts the agent the machine file defines, and captures all it sends.
+            agentmux::delegate::Vendor::Acp => continue,
         }
 
         // Model and effort are always pinned, never inherited from the host's defaults.
@@ -1411,6 +1413,13 @@ fn delegate_on_account(vendor: Vendor, alias: &str) -> Result<Delegate> {
             account,
             isolation: None,
             permissions: Permissions::Opencode,
+        },
+        Vendor::Acp => Delegate {
+            model: model("goose")?,
+            effort: None,
+            account,
+            isolation: None,
+            permissions: Permissions::Acp,
         },
     })
 }

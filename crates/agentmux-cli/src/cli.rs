@@ -185,6 +185,12 @@ pub enum Command {
     #[command(name = "opencode-serve", hide = true)]
     OpencodeServe(DriverArgs),
 
+    /// Drive one turn of an ACP agent.
+    ///
+    /// Launched by the run store as a consultation's delegate, never by hand.
+    #[command(name = "acp", hide = true)]
+    Acp(DriverArgs),
+
     /// Start one turn's delegate, wait for it, and settle the turn.
     ///
     /// Launched by the run store for every turn, never by hand.
@@ -205,7 +211,7 @@ pub enum CodexLaunchArg {
     Exec,
 }
 
-/// The plan a driven Codex, pi or opencode turn runs under.
+/// The plan a driven turn runs under.
 #[derive(Debug, Args)]
 pub struct DriverArgs {
     /// The plan the run store wrote into the turn's directory.
@@ -245,6 +251,8 @@ pub struct DelegateArgs {
     /// its own configuration names, and `opencode` the ones it finds without the user's
     /// configuration, such as a local Ollama, and those the machine's agentmux.toml defines; both
     /// take the model as `provider/id`.
+    /// `acp` reaches an agent `agentmux.toml` defines under `[acp_agents]`, whose name is the
+    /// model, or `<name>/<model>` for one of its models.
     #[arg(long, value_enum)]
     pub delegate: Vendor,
 

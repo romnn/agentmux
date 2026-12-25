@@ -73,6 +73,12 @@ fn header(meta: &Meta) -> String {
     );
     // Each is written only when there is one, so a transcript rendered before it existed renders
     // byte for byte as it did.
+    if meta.acp_agent.is_some() {
+        text.push_str(
+            "- ACP agent: acts with its own access and configuration, outside any sandbox of \
+             agentmux's\n",
+        );
+    }
     if !meta.mcp_servers.is_empty() {
         let names: Vec<&str> = meta.mcp_servers.keys().map(String::as_str).collect();
         let _ = writeln!(

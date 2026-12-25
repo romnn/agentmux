@@ -840,8 +840,8 @@ pub(super) fn validate(path: &Path, vendor: Vendor, config: &Config) -> Result<(
             Some(path),
         ),
         Vendor::Pi => config.pi.hold(config.pi.fill(None, isolation), Some(path)),
-        // Nothing in the file can change what an agy delegate may do.
-        Vendor::Agy | Vendor::Opencode => Ok(()),
+        // Nothing in the file can change what one of these may do.
+        Vendor::Agy | Vendor::Opencode | Vendor::Acp => Ok(()),
     }
     .map_err(|refusal| refused(defaults(), refusal))
 }

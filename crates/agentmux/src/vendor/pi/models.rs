@@ -58,6 +58,7 @@ pub(crate) fn list(mut query: Query<'_>) -> Result<Vec<NativeModel>, String> {
             name: model.name,
             // pi says only whether a model thinks, not at which levels.
             efforts: Vec::new(),
+            takes_follow_ups: true,
         })
         .collect())
 }

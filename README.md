@@ -98,8 +98,8 @@ tool_timeout_sec = 600
 `--deny <vendor>` keeps the server to the job it exists for. Each registration denies the vendor of
 the harness it is registered in, because that harness already spawns same-vendor subagents itself —
 natively, in-process, and under its own supervision, which is cheaper and better managed than
-anything `agentmux` can start for it. So under Claude Code the tools offer `codex`, `agy`, `pi` and
-`opencode`, and under Codex they offer `claude`, `agy`, `pi` and `opencode`.
+anything `agentmux` can start for it. So under Claude Code the tools offer `codex`, `agy`, `pi`,
+`opencode` and `acp`, and under Codex they offer `claude`, `agy`, `pi`, `opencode` and `acp`.
 
 A denied vendor is left out of the `delegate` choices `ask` and `start` advertise, so a calling
 model does not spend a call discovering it; one that names it anyway is refused before any process
@@ -1041,6 +1041,37 @@ After opencode's provider retries give up on an overload, agentmux can
 [resume the turn](#overloaded-models) with the same configuration directory.
 A turn's spend is every step's and compaction's usage, with cache reads and writes counted beside
 the input; opencode's price is an estimate from its model catalog and is not kept.
+
+### Agents that speak ACP
+
+Any other agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com) over stdio
+is a delegate once the machine file defines it:
+
+```toml
+[acp_agents.goose]
+command = "goose" # a name to find on PATH, or an absolute path
+args = ["acp"]
+```
+
+```bash
+agentmux start --delegate acp --model goose 'What does the retry loop in src/net.rs miss?'
+agentmux start --delegate acp --model goose/gpt-6-astra --effort high 'And the timeout?'
+agentmux models --delegate acp   # each agent's models and efforts, and which takes no follow-up
+```
+
+- **agentmux does not confine it.** It runs as you, with its own configuration, tools and MCP
+  servers. When it asks before a tool call, agentmux allows it to read and search and refuses the
+  rest, but an agent that does not ask writes what it likes. Give it the arguments of its own
+  read-only mode where it has one.
+- **It uses its own login.** Log in to it once yourself: there are no `acp` accounts, and no API key
+  from the environment reaches it.
+- **It takes a question and gives an answer.** It cannot be steered, asked with images, forked, or
+  given an MCP server, and it is refused `ignore_user_config`. A follow-up works when the agent can
+  go on with a session.
+- **Follow-ups keep the agent.** Once its definition has changed or gone, a follow-up is refused.
+  `continue-fresh` goes on with a changed definition.
+
+Why it works this way is in [ADR 0075](adr/0075-acp-agents-from-the-machine-file.md).
 
 ### What the delegate does and does not see
 

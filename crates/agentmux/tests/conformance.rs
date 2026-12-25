@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use agentmux::delegate::{Delegate, PermissionOptions, SessionRef, Vendor};
 use agentmux::run::{Retention, RunStore, StartRequest};
-use agentmux::testing::{Script, ScriptedLauncher, fixtures};
+use agentmux::testing::{Script, ScriptedLauncher, fixtures, write_config_file};
 use agentmux::transcript::Outcome;
 use agentmux::vendor::opencode::driver::OpencodePlan;
 use agentmux::vendor::pi::driver::PiPlan;
@@ -29,8 +29,8 @@ struct Conformance {
     /// The session `first` opened.
     session: &'static str,
     /// The argument the session to resume follows on the CLI's command line; pi's driver gives
-    /// it the session file its plan names, which every turn shares, and opencode's has none, its
-    /// plan naming the session.
+    /// it the session file its plan names, which every turn shares, and opencode's and an ACP
+    /// agent's have none, their plans naming the session.
     resume_arg: &'static str,
 }
 
@@ -78,6 +78,14 @@ fn conformance(vendor: Vendor) -> Conformance {
             session: "ses_agentmux_85462019770e4de0b69b5e9442a60fe4",
             resume_arg: "",
         },
+        // The one recorded ACP turn serves as its own follow-up, as Claude's does.
+        Vendor::Acp => Conformance {
+            model: "oc/scripted/scripted-model",
+            first: fixtures::ACP_TOOL_USE,
+            follow_up: fixtures::ACP_TOOL_USE,
+            session: "ses_d52835166ffe01gFc83B6m7Aat",
+            resume_arg: "",
+        },
     }
 }
 
@@ -93,8 +101,16 @@ fn harness(scripts: impl IntoIterator<Item = Script>) -> Result<Harness> {
     let dir = tempfile::tempdir().or_fail()?;
     let launcher =
         std::sync::Arc::new(ScriptedLauncher::new(scripts).saving_sessions_in(dir.path()));
+    let config = dir.path().join("agentmux.toml");
+    let agent = indoc::indoc! {r#"
+        [acp_agents.oc]
+        command = "opencode"
+        args = ["acp"]
+    "#};
+    write_config_file(&config, agent).or_fail()?;
     let env = BTreeMap::from([
         ("PATH".to_owned(), "/usr/bin".to_owned()),
+        ("AGENTMUX_CONFIG".to_owned(), config.display().to_string()),
         // A home beside the store that the scripted CLIs can save their sessions in.
         (
             "HOME".to_owned(),
@@ -195,6 +211,13 @@ fn every_vendor_settles_a_turn_and_resumes_its_session() -> Result<()> {
                     && resumed.session.id.as_str() == case.session
                     && resumed.home == first.home
             }
+            // The session an ACP agent is to go on with is in its driver's plan too.
+            Vendor::Acp => {
+                let path = resumed.args.get(1).or_fail()?;
+                let plan = std::fs::read_to_string(path).or_fail()?;
+                let plan: serde_json::Value = serde_json::from_str(&plan).or_fail()?;
+                plan["resume"] == case.session
+            }
             Vendor::Claude | Vendor::Codex | Vendor::Agy => {
                 resumed.has_flag_with(case.resume_arg, case.session)
             }
@@ -211,7 +234,7 @@ fn every_vendor_settles_a_turn_and_resumes_its_session() -> Result<()> {
                 .as_str()
                 .or_fail()?
                 .to_owned(),
-            Vendor::Claude | Vendor::Codex | Vendor::Pi | Vendor::Opencode => {
+            Vendor::Claude | Vendor::Codex | Vendor::Pi | Vendor::Opencode | Vendor::Acp => {
                 resumed.question.clone()
             }
         };

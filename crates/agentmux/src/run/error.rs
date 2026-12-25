@@ -335,6 +335,20 @@ pub enum NotResumable {
         server: String,
     },
 
+    /// The machine file no longer defines the ACP agent the consultation is held with as it did.
+    #[error(
+        "consultation {run_id} is held with the ACP agent `{agent}`, which the machine's \
+         agentmux.toml no longer defines as it did then. Restore it, use `continue_fresh` if it is \
+         still defined, which takes the definition as it is now, or go on with another delegate \
+         with `start` and `continues`."
+    )]
+    AcpAgentChanged {
+        /// Which consultation.
+        run_id: RunId,
+        /// The agent's name in the machine file.
+        agent: String,
+    },
+
     /// The consultation was cancelled, so the delegate was stopped part-way through a turn.
     #[error(
         "consultation {run_id} was cancelled, so its delegate was stopped part-way through a \
@@ -536,6 +550,8 @@ pub enum UnsteerableReason {
     CodexIsolated,
     /// An Antigravity delegate using headless stream-json.
     AgyQueuesInput,
+    /// An ACP agent, which is given its question alone.
+    AcpAgent,
 }
 
 impl std::fmt::Display for UnsteerableReason {
@@ -563,6 +579,10 @@ impl std::fmt::Display for UnsteerableReason {
                  consultation that loads it runs over it: one with `ignore_user_config: false`, \
                  which is the default unless this machine's agentmux.toml says otherwise, and \
                  which a follow-up may also ask for"
+            }
+            Self::AcpAgent => {
+                "an ACP agent is given its question and nothing after it. Wait for the turn and \
+                 ask with `follow_up`, or `cancel` it"
             }
             Self::AgyQueuesInput => {
                 "headless agy runs a message written to it while a turn runs only as a new turn \

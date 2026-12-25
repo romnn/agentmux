@@ -696,11 +696,11 @@ fn probe_claude_with_fake_cli(script: &str) -> Result<Observation> {
 fn a_probe_child_is_given_no_billing_credentials() -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
 
-    // pi's and opencode's quota is unavailable without asking anything, so no child of their
-    // probes exists.
+    // These vendors' quota is unavailable without asking anything, so no child of their probes
+    // exists.
     for &vendor in Vendor::VARIANTS
         .iter()
-        .filter(|vendor| !matches!(vendor, Vendor::Pi | Vendor::Opencode))
+        .filter(|vendor| !matches!(vendor, Vendor::Pi | Vendor::Opencode | Vendor::Acp))
     {
         let root = tempfile::tempdir().or_fail()?;
         let config_dir = root.path().join("config");

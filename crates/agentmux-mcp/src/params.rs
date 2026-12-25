@@ -83,6 +83,9 @@ pub struct DelegateParams {
     /// `pi` reaches whichever providers its own configuration names, and `opencode` the ones it
     /// finds without the user's configuration, such as a local Ollama, and those the machine's
     /// agentmux.toml defines; both take their `model` as `provider/id`.
+    /// `acp` reaches an agent the machine's agentmux.toml defines under `[acp_agents]`, which the
+    /// server instructions list; its name is the `model`, or `<name>/<model>` for one of its
+    /// models.
     #[schemars(schema_with = "vendor_schema")]
     pub delegate: Vendor,
 
@@ -290,7 +293,7 @@ pub(crate) fn invalid_delegate(error: &DelegateError) -> ErrorData {
         DelegateError::NotForVendor { .. } => {
             " `sandbox` is Codex's and agy's; `network_access` is Codex's; `permission_mode` and \
              the tool lists are Claude's; `enable_extensions` is pi's; opencode takes none of \
-             them."
+             them, and acp not even `ignore_user_config`."
         }
         _ => "",
     };

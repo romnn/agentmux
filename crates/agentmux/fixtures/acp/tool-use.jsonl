@@ -1,0 +1,8 @@
+{"acp":"started","session":"ses_d52835166ffe01gFc83B6m7Aat","continues":true,"model":"oc/scripted/scripted-model","agent":"OpenCode 2.5.1"}
+{"acp":"update","update":{"sessionId":"ses_d52835166ffe01gFc83B6m7Aat","update":{"sessionUpdate":"session_info_update","title":"Read the notes"}}}
+{"acp":"update","update":{"sessionId":"ses_d52835166ffe01gFc83B6m7Aat","update":{"sessionUpdate":"tool_call","toolCallId":"call_0","title":"read","name":"read","kind":"read","rawInput":{}}}}
+{"acp":"update","update":{"sessionId":"ses_d52835166ffe01gFc83B6m7Aat","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_0","kind":"read","status":"in_progress","title":"read","locations":[{"path":"/work/project/notes.txt"}],"rawInput":{"path":"/work/project/notes.txt"}}}}
+{"acp":"update","update":{"sessionId":"ses_d52835166ffe01gFc83B6m7Aat","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_0","status":"completed","content":[{"type":"content","content":{"type":"text","text":"Read file /work/project/notes.txt, lines 1-1\n1: The sky is teal."}}],"locations":[{"path":"/work/project/notes.txt"}],"rawOutput":{"metadata":{"truncated":false}}}}}
+{"acp":"update","update":{"sessionId":"ses_d52835166ffe01gFc83B6m7Aat","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"The notes say the sky is teal."},"messageId":"msg_2ad7caf6e001mwRW5iekqPPGBw"}}}
+{"acp":"update","update":{"sessionId":"ses_d52835166ffe01gFc83B6m7Aat","update":{"sessionUpdate":"usage_update","used":15,"size":65536,"cost":{"amount":0.0,"currency":"USD"}}}}
+{"acp":"finished","response":{"stopReason":"end_turn","usage":{"totalTokens":30,"inputTokens":20,"outputTokens":10},"_meta":{}}}

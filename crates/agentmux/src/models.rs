@@ -22,7 +22,7 @@ use serde::Serialize;
 
 use crate::config::Config;
 use crate::delegate::{AccountAlias, Admitted, Vendor};
-use crate::vendor::{agy, claude, codex, opencode, pi};
+use crate::vendor::{acp, agy, claude, codex, opencode, pi};
 
 /// How long a CLI may take to list its models.
 ///
@@ -56,6 +56,10 @@ pub struct ListedModel {
     /// The CLI's own name for the model that runs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Whether a consultation naming it takes no follow-up, as with an ACP agent that cannot go on
+    /// with a session.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_follow_ups: bool,
     /// The efforts the model that runs takes; empty when the CLI does not say.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub efforts: Vec<String>,
@@ -101,6 +105,7 @@ impl ListedModel {
         Self {
             name: described.and_then(|model| model.name.clone()),
             efforts: described.map_or_else(Vec::new, |model| model.efforts.clone()),
+            no_follow_ups: described.is_some_and(|model| !model.takes_follow_ups),
             runs: launched.filter(|launched| *launched != asked),
             model: asked,
             refused,
@@ -117,6 +122,8 @@ pub(crate) struct NativeModel {
     pub(crate) resolved: Option<String>,
     pub(crate) name: Option<String>,
     pub(crate) efforts: Vec<String>,
+    /// Whether a consultation with it takes a follow-up.
+    pub(crate) takes_follow_ups: bool,
 }
 
 /// Where a vendor's CLI is asked for its models: as a consultation in `cwd` would launch it.
@@ -137,6 +144,7 @@ impl Query<'_> {
             Vendor::Agy => agy::models::list(self),
             Vendor::Pi => pi::models::list(self),
             Vendor::Opencode => return opencode::models::known(self),
+            Vendor::Acp => return acp::models::known(&self),
         };
         match listed {
             Ok(models) => (models, None),
@@ -150,7 +158,7 @@ impl Query<'_> {
         args: &[String],
         env: &BTreeMap<String, String>,
     ) -> Result<Vec<String>, String> {
-        self.run(args, env, "", |_| false)
+        self.exchange(self.program(), args, env, "", |_| false)
     }
 
     /// The first line `answers` accepts from the CLI, which gets `input` and serves requests until
@@ -162,24 +170,26 @@ impl Query<'_> {
         input: &str,
         answers: fn(&str) -> bool,
     ) -> Result<String, String> {
-        self.run(args, env, input, answers)?
+        let program = self.program();
+        self.exchange(program, args, env, input, answers)?
             .pop()
             .filter(|line| answers(line))
-            .ok_or_else(|| {
-                let program = self.admitted.delegate.vendor().program();
-                format!("`{program}` ended without listing its models")
-            })
+            .ok_or_else(|| format!("`{program}` ended without listing its models"))
     }
 
-    /// Run the CLI until it prints a line `answers` accepts or exits, and return what it printed.
-    fn run(
+    fn program(&self) -> &'static str {
+        self.admitted.delegate.vendor().program()
+    }
+
+    /// Run `program` until it prints a line `answers` accepts or exits, and return what it printed.
+    pub(crate) fn exchange(
         &self,
+        program: &str,
         args: &[String],
         env: &BTreeMap<String, String>,
         input: &str,
         answers: fn(&str) -> bool,
     ) -> Result<Vec<String>, String> {
-        let program = self.admitted.delegate.vendor().program();
         let cannot_run = |error: std::io::Error| format!("cannot run `{program}`: {error}");
         let mut errors = tempfile::tempfile().map_err(cannot_run)?;
         let stderr = errors.try_clone().map_err(cannot_run)?;

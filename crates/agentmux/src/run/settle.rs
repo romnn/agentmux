@@ -802,7 +802,7 @@ fn usage_window_or_lookup(
             turn.usage_window = agy_exhausted_window(&files.dir, &turn.outcome);
             None
         }
-        Vendor::Claude | Vendor::Pi | Vendor::Opencode => None,
+        Vendor::Claude | Vendor::Pi | Vendor::Opencode | Vendor::Acp => None,
     }
 }
 
@@ -1254,7 +1254,9 @@ fn decided_by_stream(outcome: &Outcome, dir: &TurnDir) -> bool {
 fn classify_exit(vendor: Vendor, detail: &str) -> FailureKind {
     let kind = match vendor {
         Vendor::Agy => crate::vendor::agy::fold::classify(detail),
-        Vendor::Claude | Vendor::Codex | Vendor::Pi | Vendor::Opencode => stream::classify(detail),
+        Vendor::Claude | Vendor::Codex | Vendor::Pi | Vendor::Opencode | Vendor::Acp => {
+            stream::classify(detail)
+        }
     };
     match kind {
         FailureKind::Unclassified => FailureKind::LaunchFailed,

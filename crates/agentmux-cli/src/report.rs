@@ -22,7 +22,6 @@ use agentmux::run::{
 use agentmux::transcript::{Outcome, TurnState};
 use color_eyre::eyre::Result;
 use serde::Serialize;
-use strum::VariantArray as _;
 
 use crate::cli::{TailArgs, WaitArgs};
 
@@ -770,8 +769,6 @@ pub fn accounts(
     host_env: &BTreeMap<String, String>,
     json: bool,
 ) -> Result<()> {
-    use agentmux::delegate::Vendor;
-
     if json {
         // The prose form names the files it read, so the machine form has to carry them too.
         let report = AccountsJson {
@@ -779,9 +776,9 @@ pub fn accounts(
             project_config_path: config.project_source.as_deref(),
             config,
             unknown_keys: &config.unknown,
-            permits: Vendor::VARIANTS
-                .iter()
-                .copied()
+            permits: config
+                .vendors()
+                .into_iter()
                 .map(|vendor| (vendor, config.describe_permissions(vendor)))
                 .collect(),
         };
@@ -861,36 +858,54 @@ pub fn accounts(
 
     let home = agentmux::config::home_dir(host_env);
 
-    for &vendor in Vendor::VARIANTS {
-        println!();
-        let label = format!("{vendor}");
-        match config.default_account(vendor) {
-            Some(agentmux::config::DefaultAccount {
-                alias,
-                chosen_by: agentmux::config::ChosenBy::Project(_),
-            }) => {
-                println!("{label:<11} default: {alias} (selected by the project file)");
-            }
-            Some(default) => println!("{label:<11} default: {}", default.alias),
-            None => println!("{label:<11} default: the {vendor} CLI's own login"),
-        }
-        // Printed where the accounts are, because it answers the same kind of question: what this
-        // machine does with what a caller asks for.
-        print_vendor_rules(config, vendor);
-        let accounts = config.accounts(vendor);
-        if accounts.is_empty() {
-            println!("  (none configured — omit --account to use the CLI's own default)");
-            continue;
-        }
-        for (alias, account) in accounts {
-            let how = describe_account(account, home.as_deref());
-            println!("  {alias:<14} {}", how.join(", "));
-            if let Some(description) = &account.description {
-                println!("  {:<14} {description}", "");
-            }
-        }
+    for vendor in config.vendors() {
+        print_vendor(config, vendor, home.as_deref());
     }
     Ok(())
+}
+
+/// Print what `agentmux accounts` says of one vendor: its default, what this machine does with what
+/// a caller asks of it, and its accounts, or the agents of one that has those.
+fn print_vendor(
+    config: &agentmux::config::Config,
+    vendor: agentmux::delegate::Vendor,
+    home: Option<&Path>,
+) {
+    println!();
+    let label = format!("{vendor}");
+    if vendor == agentmux::delegate::Vendor::Acp {
+        println!("{label:<11} agents, each asked for as the model:");
+        print_vendor_rules(config, vendor);
+        for (name, agent) in &config.acp_agents {
+            println!("  {name:<14} {} {}", agent.command, agent.args.join(" "));
+        }
+        return;
+    }
+    match config.default_account(vendor) {
+        Some(agentmux::config::DefaultAccount {
+            alias,
+            chosen_by: agentmux::config::ChosenBy::Project(_),
+        }) => {
+            println!("{label:<11} default: {alias} (selected by the project file)");
+        }
+        Some(default) => println!("{label:<11} default: {}", default.alias),
+        None => println!("{label:<11} default: the {vendor} CLI's own login"),
+    }
+    // Printed where the accounts are, because it answers the same kind of question: what this
+    // machine does with what a caller asks for.
+    print_vendor_rules(config, vendor);
+    let accounts = config.accounts(vendor);
+    if accounts.is_empty() {
+        println!("  (none configured — omit --account to use the CLI's own default)");
+        return;
+    }
+    for (alias, account) in accounts {
+        let how = describe_account(account, home);
+        println!("  {alias:<14} {}", how.join(", "));
+        if let Some(description) = &account.description {
+            println!("  {:<14} {description}", "");
+        }
+    }
 }
 
 /// Print what this machine does with what a caller asks of one vendor: its model rules, and what

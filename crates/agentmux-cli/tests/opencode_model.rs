@@ -26,7 +26,8 @@ use agentmux::launch::ProcessLauncher;
 use agentmux::run::{Retention, RunStore, StartRequest};
 use agentmux::transcript::Outcome;
 use googletest::prelude::*;
-use indoc::formatdoc;
+use indoc::{formatdoc, indoc};
+use serde_json::json;
 
 use scripted::Endpoint;
 use scripted::chat::{self, PROBE_TEXT, QUESTION, Seen, completions};
@@ -286,6 +287,116 @@ async fn an_opencode_turn_is_steered_and_cancelled() -> Result<()> {
         &DELEGATE,
         MODE,
         Steering::Takes,
+    )
+    .await
+}
+
+/// The delegate arguments of a consultation with opencode as an ACP agent of the machine file, on
+/// the scripted provider its own configuration names.
+const ACP_DELEGATE: [&str; 4] = ["--delegate", "acp", "--model", "oc/scripted/scripted-model"];
+
+/// As [`harness`], with `opencode acp` as an ACP agent, which finds the provider in the user's own
+/// opencode configuration.
+fn acp_harness(dir: &Path, gate: Gate) -> Result<(Agentmux, Endpoint<Heard>, PathBuf)> {
+    let checkout = dir.join("checkout");
+    std::fs::create_dir_all(&checkout).or_fail()?;
+    // What the model reads while it works.
+    std::fs::write(checkout.join("notes.txt"), format!("{PROBE_TEXT}\n")).or_fail()?;
+    let endpoint = chat::conversing(gate)?;
+    let config = dir.join("home/.config/opencode");
+    std::fs::create_dir_all(&config).or_fail()?;
+    let providers = json!({"providers": {"scripted": {
+        "package": "@opencode/ai/providers/openai-compatible",
+        "settings": {"baseURL": format!("{}/v1", endpoint.address)},
+        "models": {"scripted-model": {"limit": {"context": 65_536}}},
+    }}});
+    std::fs::write(config.join("opencode.json"), providers.to_string()).or_fail()?;
+    let agentmux = Agentmux::new(
+        dir,
+        indoc! {r#"
+            [acp_agents.oc]
+            command = "opencode"
+            args = ["acp"]
+        "#},
+        &wrapper_dir(dir)?,
+        [],
+    )?;
+    Ok((agentmux, endpoint, checkout))
+}
+
+/// A consultation with an ACP agent runs through the commands of its life through the `agentmux`
+/// binary; see [`lifecycle::run_through_the_commands`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs opencode installed; CI's opencode job runs it"]
+async fn an_acp_consultation_runs_through_the_commands() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, endpoint, checkout) = acp_harness(root.path(), Gate::default())?;
+    lifecycle::run_through_the_commands(&agentmux, &endpoint, &checkout, &ACP_DELEGATE, MODE).await
+}
+
+/// A consultation with an ACP agent continues in a fresh one that reads its transcript, outside the
+/// agent's working directory; see [`lifecycle::continue_fresh`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs opencode installed; CI's opencode job runs it"]
+async fn an_acp_consultation_continues_in_a_fresh_one() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, endpoint, checkout) = acp_harness(root.path(), Gate::default())?;
+    lifecycle::continue_fresh(&agentmux, &endpoint, &checkout, &ACP_DELEGATE, MODE).await
+}
+
+/// A consultation with an ACP agent runs the follow-ups queued on it; see
+/// [`lifecycle::queue_follow_ups`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs opencode installed; CI's opencode job runs it"]
+async fn an_acp_consultation_runs_its_queued_follow_ups() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let gate = Gate::default();
+    let (agentmux, endpoint, checkout) = acp_harness(root.path(), gate.clone())?;
+    lifecycle::queue_follow_ups(&agentmux, &endpoint, &gate, &checkout, &ACP_DELEGATE, MODE).await
+}
+
+/// A turn of an ACP agent that dies in the middle of it is resumed; see
+/// [`lifecycle::die_mid_turn`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs opencode installed; CI's opencode job runs it"]
+async fn an_acp_turn_that_dies_is_resumed() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let gate = Gate::default();
+    let (agentmux, endpoint, checkout) = acp_harness(root.path(), gate.clone())?;
+    lifecycle::die_mid_turn(&agentmux, &endpoint, &gate, &checkout, &ACP_DELEGATE).await
+}
+
+/// A consultation with an ACP agent runs through `agentmux mcp`; see [`lifecycle::over_mcp`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs opencode installed; CI's opencode job runs it"]
+async fn an_acp_consultation_runs_over_mcp() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, endpoint, checkout) = acp_harness(root.path(), Gate::default())?;
+    lifecycle::over_mcp(&agentmux, &endpoint, &checkout, &ACP_DELEGATE, MODE).await
+}
+
+/// A turn of an ACP agent refuses a steer, and another is cancelled; see
+/// [`lifecycle::steer_and_cancel`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs opencode installed; CI's opencode job runs it"]
+async fn an_acp_turn_refuses_a_steer_and_is_cancelled() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let gate = Gate::default();
+    let (agentmux, endpoint, checkout) = acp_harness(root.path(), gate.clone())?;
+    lifecycle::steer_and_cancel(
+        &agentmux,
+        &endpoint,
+        &gate,
+        &checkout,
+        &ACP_DELEGATE,
+        MODE,
+        Steering::Refuses,
     )
     .await
 }

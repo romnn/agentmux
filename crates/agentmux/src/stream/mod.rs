@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use crate::delegate::{SessionRef, Vendor};
 use crate::transcript::{Outcome, SpendReport, Turn, Usage};
-use crate::vendor::{agy, claude, codex, opencode, pi};
+use crate::vendor::{acp, agy, claude, codex, opencode, pi};
 
 pub(crate) use children::ChildAgents;
 
@@ -91,6 +91,8 @@ pub enum TurnInput {
     Pending,
     /// The delegate takes an instruction.
     Open,
+    /// The delegate has its question and takes nothing after it, as an ACP agent.
+    QuestionOnly,
     /// No longer: Claude has reported its result, or pi has settled, and takes nothing more while
     /// it finishes.
     Closed,
@@ -127,6 +129,7 @@ pub fn fold(vendor: Vendor, index: u32, question: &str, events: &str) -> Fold {
         Vendor::Agy => agy::fold_turn(index, question, events),
         Vendor::Pi => pi::fold::fold(index, question, events),
         Vendor::Opencode => opencode::fold::fold(index, question, events),
+        Vendor::Acp => acp::fold::fold(index, question, events),
     }
 }
 

@@ -206,8 +206,8 @@ fn reported(vendor: Vendor, alias: &str, percent: i64) -> Result<AccountQuota> {
                 ]}]
             })
         }
-        // pi and opencode report no window, so nothing they could report has a shape.
-        Vendor::Pi | Vendor::Opencode => serde_json::Value::Null,
+        // These report no window, so nothing they could report has a shape.
+        Vendor::Pi | Vendor::Opencode | Vendor::Acp => serde_json::Value::Null,
     };
     Ok(AccountQuota {
         vendor,
