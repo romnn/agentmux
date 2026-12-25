@@ -6,7 +6,6 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::{ConnectionTo, Responder, schema as wire};
@@ -93,7 +92,7 @@ async fn run(plan_path: &Path) -> Result<DriverOutcome, Box<dyn std::error::Erro
             let io = ByteStreams::new(Unblock::new(input), Unblock::new(output));
             converse(io, &plan, question).await
         }
-        _ => Err(wire_error("the agent did not offer its input and output")),
+        _ => return Err("the agent did not offer its input and output".into()),
     };
     let left_running = stop_server(
         &mut child,
@@ -163,10 +162,7 @@ async fn run_turn(
     };
     let (session, started) = match started {
         Ok(started) => started,
-        Err(error) if agent_client_protocol::is_incoming_transport_closed(&error) => {
-            return Ok(gone(plan));
-        }
-        Err(error) => return failed(&mut capture, setup_failure(plan, &error)),
+        Err(failure) => return fail(&mut capture, plan, failure),
     };
     // An agent loading a session replays it first, which earlier turns have shown.
     while receiver.try_recv().is_ok() {}
@@ -192,24 +188,17 @@ async fn run_turn(
         prompt.cancelling = true;
         // What the agent sends until it has stopped is recorded, and an answer it finishes.
         let grace = DriverTimeouts::default().interrupt_completion;
-        if let Ok(ended) = tokio::time::timeout(grace, prompt.finish()).await
-            && let Some(Ok(response)) = ended?
-        {
+        if let Ok(Ok(response)) = tokio::time::timeout(grace, prompt.finish()).await {
             record(&mut prompt.capture, &Event::Finished { response })?;
         }
         return Ok(DriverOutcome::Cancelled);
     };
-    match ended? {
-        None => Ok(gone(plan)),
-        Some(Ok(response)) => {
+    match ended {
+        Ok(response) => {
             record(&mut prompt.capture, &Event::Finished { response })?;
             Ok(DriverOutcome::TurnEnded)
         }
-        // Its exit then settles the turn.
-        Some(Err(error)) if agent_client_protocol::is_incoming_transport_closed(&error) => {
-            Ok(gone(plan))
-        }
-        Some(Err(error)) => failed(&mut prompt.capture, error.to_string()),
+        Err(error) => fail(&mut prompt.capture, plan, error.into()),
     }
 }
 
@@ -236,13 +225,14 @@ struct Prompt {
     capture: std::io::Stdout,
 }
 
-/// How a prompt ended: `None` once the agent has gone without an answer.
-type Ended = Option<agent_client_protocol::Result<Box<wire::PromptResponse>>>;
-
 impl Prompt {
     /// Record what the agent sends, and answer what it asks, until it ends the prompt.
-    async fn finish(&mut self) -> agent_client_protocol::Result<Ended> {
-        while let Some(message) = self.receiver.recv().await {
+    async fn finish(&mut self) -> agent_client_protocol::Result<Box<wire::PromptResponse>> {
+        loop {
+            // The connection holds the other end for as long as this runs.
+            let Some(message) = self.receiver.recv().await else {
+                return Err(agent_client_protocol::Error::internal_error());
+            };
             match message {
                 Traffic::Update(update) if update.session_id == self.session => {
                     self.observe(&update.update);
@@ -253,10 +243,9 @@ impl Prompt {
                     let outcome = self.permission(*request);
                     responder.respond(wire::RequestPermissionResponse::new(outcome))?;
                 }
-                Traffic::Finished(result) => return Ok(Some(result)),
+                Traffic::Finished(result) => return result,
             }
         }
-        Ok(None)
     }
 
     fn observe(&mut self, update: &wire::SessionUpdate) {
@@ -303,35 +292,39 @@ impl Prompt {
     }
 }
 
+/// Why a turn failed.
+enum Failure {
+    /// The agent answered with an error, or has gone.
+    Agent(agent_client_protocol::Error),
+    /// agentmux cannot ask what the turn is to ask, for this reason.
+    Refused(String),
+}
+
+impl From<agent_client_protocol::Error> for Failure {
+    fn from(error: agent_client_protocol::Error) -> Self {
+        Self::Agent(error)
+    }
+}
+
 /// Open the turn's session with the model and the effort it asks for.
 async fn setup(
     connection: &ConnectionTo<Agent>,
     plan: &AcpPlan,
-) -> agent_client_protocol::Result<(wire::SessionId, Event)> {
-    let timeout = DriverTimeouts::default().setup_response;
+) -> Result<(wire::SessionId, Event), Failure> {
     let agent = within(
-        timeout,
         connection
             .send_request(wire::InitializeRequest::new(ProtocolVersion::V1))
             .block_task(),
     )
     .await?;
-    if agent.protocol_version != ProtocolVersion::V1 {
-        return Err(wire_error("the agent does not speak version 1 of ACP"));
-    }
     let capabilities = &agent.agent_capabilities;
-    let (session, options) = within(timeout, open_session(connection, plan, capabilities)).await?;
-    let mut options = options.unwrap_or_default();
-    let (_, model) = agent_and_model(&plan.model);
-    if let Some(model) = model {
-        let id = offered(plan, "model", model, model_selector(&options))?;
-        options = within(timeout, select(connection, &session, id, model)).await?;
-    }
-    if let Some(effort) = &plan.effort {
-        let effort = effort.as_str();
-        let id = offered(plan, "effort", effort, effort_selector(&options))?;
-        options = within(timeout, select(connection, &session, id, effort)).await?;
-    }
+    let (session, options) = within(open_session(connection, plan, capabilities)).await?;
+    let options = match options {
+        // An agent need not say what a session it goes on with is set to, which is what the
+        // consultation's first turn set.
+        None if plan.resume.is_some() => Vec::new(),
+        options => configure(connection, plan, &session, options.unwrap_or_default()).await?,
+    };
     let started = Event::Started {
         session: session.0.to_string(),
         continues: continues_sessions(capabilities),
@@ -340,6 +333,27 @@ async fn setup(
         agent: agent.agent_info.as_ref().map(describe),
     };
     Ok((session, started))
+}
+
+/// Set the model and the effort the plan names, and return the session's `options` as they then
+/// are.
+async fn configure(
+    connection: &ConnectionTo<Agent>,
+    plan: &AcpPlan,
+    session: &wire::SessionId,
+    mut options: Vec<wire::SessionConfigOption>,
+) -> Result<Vec<wire::SessionConfigOption>, Failure> {
+    let (_, model) = agent_and_model(&plan.model);
+    if let Some(model) = model {
+        let id = offered(plan, "model", model, model_selector(&options))?;
+        options = within(select(connection, session, id, model)).await?;
+    }
+    if let Some(effort) = &plan.effort {
+        let effort = effort.as_str();
+        let id = offered(plan, "effort", effort, effort_selector(&options))?;
+        options = within(select(connection, session, id, effort)).await?;
+    }
+    Ok(options)
 }
 
 /// Begin a session, or go on with the one the plan names, in whichever way the agent offers.
@@ -379,15 +393,15 @@ fn offered(
     what: &str,
     asked: &str,
     selector: Option<Selector<'_>>,
-) -> agent_client_protocol::Result<wire::SessionConfigId> {
+) -> Result<wire::SessionConfigId, Failure> {
     let name = plan.name();
     let Some(Selector { id, offered, .. }) = selector else {
-        return Err(wire_error(format!(
+        return Err(Failure::Refused(format!(
             "`{name}` does not let a caller choose the {what}; ask without one"
         )));
     };
     if !offered.contains(&asked) {
-        return Err(wire_error(format!(
+        return Err(Failure::Refused(format!(
             "`{name}` offers no {what} `{asked}`; it offers: {}",
             offered.join(", ")
         )));
@@ -407,18 +421,18 @@ async fn select(
     Ok(response.config_options)
 }
 
+/// What the agent answers, if it does in time.
 async fn within<T>(
-    timeout: Duration,
     answer: impl Future<Output = agent_client_protocol::Result<T>>,
-) -> agent_client_protocol::Result<T> {
-    tokio::time::timeout(timeout, answer)
-        .await
-        .unwrap_or_else(|_| {
-            Err(wire_error(format!(
-                "the agent did not answer within {}s",
-                timeout.as_secs()
-            )))
-        })
+) -> Result<T, Failure> {
+    let timeout = DriverTimeouts::default().setup_response;
+    match tokio::time::timeout(timeout, answer).await {
+        Ok(answer) => Ok(answer?),
+        Err(_) => Err(Failure::Refused(format!(
+            "the agent did not answer within {}s",
+            timeout.as_secs()
+        ))),
+    }
 }
 
 /// What an agent calls itself, with its version.
@@ -427,50 +441,34 @@ pub(super) fn describe(agent: &wire::Implementation) -> String {
     format!("{name} {}", agent.version)
 }
 
-/// Why the turn could not be set up, with what to do about an agent nobody has logged in to.
-fn setup_failure(plan: &AcpPlan, error: &agent_client_protocol::Error) -> String {
-    let reason = said(error);
-    if error.code == ErrorCode::AUTH_REQUIRED {
-        return format!(
-            "`{}` wants a login ({reason}). Log in to it yourself once, outside agentmux, which \
-             passes an agent no API key",
-            plan.name()
-        );
-    }
-    reason
-}
-
-/// What an error says: the detail agentmux or the agent put into it, or else its message.
-fn said(error: &agent_client_protocol::Error) -> String {
-    match &error.data {
-        Some(serde_json::Value::String(detail)) => detail.clone(),
-        _ => error.to_string(),
-    }
-}
-
-fn gone(plan: &AcpPlan) -> DriverOutcome {
-    DriverOutcome::Failed(format!(
-        "`{}` exited while the turn was still running",
-        plan.name()
-    ))
-}
-
-fn failed(
+/// End the turn for `failure`, which the capture says unless the agent has gone: its exit then
+/// settles the turn.
+fn fail(
     capture: &mut impl Write,
-    detail: String,
+    plan: &AcpPlan,
+    failure: Failure,
 ) -> agent_client_protocol::Result<DriverOutcome> {
+    let name = plan.name();
+    let detail = match failure {
+        Failure::Refused(reason) => reason,
+        Failure::Agent(error) if agent_client_protocol::is_incoming_transport_closed(&error) => {
+            return Ok(DriverOutcome::Failed(format!(
+                "`{name}` exited while the turn was still running"
+            )));
+        }
+        Failure::Agent(error) if error.code == ErrorCode::AUTH_REQUIRED => format!(
+            "`{name}` wants a login ({error}). Log in to it yourself once, outside agentmux, which \
+             passes an agent no API key"
+        ),
+        Failure::Agent(error) => error.to_string(),
+    };
     record(capture, &Event::Failed { detail })?;
     Ok(DriverOutcome::TurnEnded)
 }
 
 fn record(capture: &mut impl Write, event: &Event) -> agent_client_protocol::Result<()> {
-    let line = serde_json::to_string(event).map_err(wire_error)?;
+    let line = serde_json::to_string(event)?;
     writeln!(capture, "{line}")
         .and_then(|()| capture.flush())
-        .map_err(wire_error)
-}
-
-fn wire_error(error: impl std::fmt::Display) -> agent_client_protocol::Error {
-    agent_client_protocol::Error::internal_error()
-        .data(serde_json::Value::String(error.to_string()))
+        .map_err(agent_client_protocol::Error::into_internal_error)
 }

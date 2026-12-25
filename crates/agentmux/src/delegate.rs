@@ -1334,6 +1334,14 @@ impl Delegate {
             permissions,
         } = self;
         let permissions = match permissions {
+            // It has no account, and there is nothing to choose about what it loads.
+            Permissions::Acp => {
+                return format!(
+                    "{} {model} effort={}",
+                    self.vendor(),
+                    describe_effort(effort.as_ref())
+                );
+            }
             Permissions::Claude(permissions) => permissions.describe(),
             Permissions::Codex(permissions) => format!(" sandbox={}", permissions.describe()),
             // Only a record that names the choice says it, so an older one's line stays as it was.
@@ -1344,8 +1352,7 @@ impl Delegate {
             // patch release must render byte for byte alike.
             Permissions::Agy { .. }
             | Permissions::Pi { extensions: None }
-            | Permissions::Opencode
-            | Permissions::Acp => String::new(),
+            | Permissions::Opencode => String::new(),
         };
         format!(
             "{} {model} effort={}{permissions} account={}{}",

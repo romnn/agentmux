@@ -8,7 +8,6 @@ use agent_client_protocol::v1::schema::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::accounting::Scope;
 use crate::delegate::SessionRef;
 use crate::stream::{
     Fold, InputTaken, MALFORMED_LINE, TurnInput, classify_reported, complete_lines, report_spend,
@@ -27,7 +26,8 @@ pub(super) enum Event {
         /// The model that answers, as a consultation names it, where the agent says.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
-        /// The agent's own name and version, where it gives them.
+        /// The agent's own name and version, where it gives them: what wrote the capture, as
+        /// `invocation.json` says of a CLI that is asked.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,
     },
@@ -69,7 +69,6 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                     ));
                 }
                 turn.resolved_model = model;
-                turn.token_scope = Some(Scope::Turn);
                 input = TurnInput::QuestionOnly;
             }
             Event::Update { update } => {
@@ -125,21 +124,40 @@ fn fold_update(
             }
         }
         SessionUpdate::ToolCall(call) => {
-            turn.used_tools = true;
             flush(turn, text);
-            titles.insert(call.tool_call_id, call.title);
+            titles.insert(call.tool_call_id.clone(), call.title);
+            fold_tool_call(turn, text, titles, &call.tool_call_id, Some(call.status));
         }
-        SessionUpdate::ToolCallUpdate(update)
-            if update.fields.status == Some(ToolCallStatus::Failed) =>
-        {
-            flush(turn, text);
-            let id = update.tool_call_id;
-            let title = update.fields.title.or_else(|| titles.remove(&id));
-            let title = title.unwrap_or_else(|| id.0.to_string());
-            turn.messages
-                .push(Message::synthetic(format!("a tool call failed: {title}")));
+        SessionUpdate::ToolCallUpdate(update) => {
+            if let Some(title) = update.fields.title {
+                titles.insert(update.tool_call_id.clone(), title);
+            }
+            fold_tool_call(
+                turn,
+                text,
+                titles,
+                &update.tool_call_id,
+                update.fields.status,
+            );
         }
         _ => {}
+    }
+}
+
+/// Note that the call `id` failed, when `status` says so.
+fn fold_tool_call(
+    turn: &mut Turn,
+    text: &mut String,
+    titles: &HashMap<ToolCallId, String>,
+    id: &ToolCallId,
+    status: Option<ToolCallStatus>,
+) {
+    turn.used_tools = true;
+    if status == Some(ToolCallStatus::Failed) {
+        flush(turn, text);
+        let title = titles.get(id).map_or(id.0.as_ref(), String::as_str);
+        turn.messages
+            .push(Message::synthetic(format!("a tool call failed: {title}")));
     }
 }
 

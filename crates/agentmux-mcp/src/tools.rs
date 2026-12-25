@@ -715,7 +715,7 @@ impl AgentMux {
                        Whatever you ask the old consultation next is no part of the fork: that \
                        turn's delegate starts once the fork has read the session, usually within \
                        seconds. An `agy` delegate that may write runs without ACP and cannot \
-                       fork."
+                       fork, and neither can an `acp` one."
     )]
     fn fork(
         &self,
@@ -1184,16 +1184,12 @@ fn run_error(error: &agentmux::run::RunError) -> ErrorData {
 /// A caller told only that a delegate is unavailable retries it with another model or another
 /// account; one told the delegation is redundant reaches for the subagent its own harness already
 /// gives it, which is the outcome the operator asked for by denying the vendor.
-fn denial(denied: &BTreeSet<Vendor>) -> String {
+fn denial(denied: &BTreeSet<Vendor>, vendors: &[Vendor]) -> String {
     if denied.is_empty() {
         return String::new();
     }
-    let allowed = named(
-        Vendor::VARIANTS
-            .iter()
-            .copied()
-            .filter(|vendor| !denied.contains(vendor)),
-    );
+    let allowed = vendors.iter().filter(|vendor| !denied.contains(vendor));
+    let allowed = named(allowed.copied());
     // The binary refuses a server that denies every vendor, but this library is not the only
     // thing that can build a store.
     let here = if allowed.is_empty() {
@@ -1228,16 +1224,16 @@ fn instructions(
     cwd: &std::path::Path,
     denied: &BTreeSet<Vendor>,
 ) -> String {
-    let denial = denial(denied);
     let machine = match agentmux::config::Config::load_machine(host_env) {
         Ok(machine) => machine,
         Err(error) => {
             // Said out loud: a server that starts fine but names no accounts looks like a machine
             // with none, and the operator has no other signal that their file was rejected.
             tracing::warn!(%error, "the machine configuration could not be read; instructions omit the roster");
-            return format!("{INSTRUCTIONS}{denial}");
+            return format!("{INSTRUCTIONS}{}", denial(denied, Vendor::VARIANTS));
         }
     };
+    let denial = denial(denied, &machine.vendors());
 
     // A paragraph of its own, after the accounts, because it answers the next question a caller
     // has: which `model` to name.

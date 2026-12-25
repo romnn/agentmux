@@ -840,10 +840,12 @@ pub fn model_catalog(catalog: &ModelCatalog) -> Vec<String> {
     let incomplete = incomplete
         .as_ref()
         .map_or_else(String::new, |reason| format!(", maybe more: {reason}"));
-    let mut lines = vec![format!(
-        "{vendor} on {account}: {} model(s){incomplete}",
-        models.len()
-    )];
+    // An ACP agent is a model here, and each has a login of its own.
+    let whose = match vendor {
+        Vendor::Acp => vendor.to_string(),
+        _ => format!("{vendor} on {account}"),
+    };
+    let mut lines = vec![format!("{whose}: {} model(s){incomplete}", models.len())];
     lines.extend(models.iter().map(|listed| {
         let runs = listed.runs.as_ref().map(|model| format!("runs {model}"));
         let efforts =

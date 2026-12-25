@@ -551,8 +551,8 @@ delegates that may write share one working tree, so give the second something to
 fork, however soon you ask it: that turn's delegate starts once the fork has read the session, which
 usually takes seconds.
 
-`agy` with `workspace_write` cannot be forked, since only agy's ACP can. Hand such a consultation
-over with `start --continues` instead. Why it works this way is in
+`agy` with `workspace_write` cannot be forked, since only agy's ACP can, and neither can an `acp`
+delegate. Hand such a consultation over with `start --continues` instead. Why it works this way is in
 [ADR 0069](adr/0069-a-fork-is-a-consultation-in-a-copy-of-the-session.md).
 
 ### Beginning with a session of your own
@@ -1109,9 +1109,9 @@ or JPEG, up to 10 MiB together. The MCP tools take absolute paths as `attachment
 copy with the turn, so the file can change or go afterwards, and the delegate need not be allowed to
 read it. The question names each image, so the transcript shows what was attached.
 
-A delegate known not to see images is not asked at all: `agy` with `workspace_write`, and a model
-that pi, opencode, or Codex over its app-server lists as taking none. Over `codex exec`, or for a
-model Codex does not list, agentmux cannot tell, and Codex may hand the model a line of text in an
+A delegate known not to see images is not asked at all: `agy` with `workspace_write`, `acp`, and a
+model that pi, opencode, or Codex over its app-server lists as taking none. Over `codex exec`, or for
+a model Codex does not list, agentmux cannot tell, and Codex may hand the model a line of text in an
 image's place. Steers and queued follow-ups are text only. Put a log or other text in the question,
 or name a file the delegate can read. Why is in
 [ADR 0068](adr/0068-a-question-carries-its-images-to-every-launch.md).

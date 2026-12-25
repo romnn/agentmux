@@ -16,17 +16,21 @@ use serde_json::{Value, json};
 
 use scripted::cli::Agentmux;
 
-/// An agent that writes every line it reads to `got` in its home.
+/// An agent that writes every line it reads to a file in its home, `got` with its argument.
 ///
-/// Its first argument says how it behaves: `login` refuses a session until the user has logged in,
-/// `plain` offers nothing to choose, `dies` exits at its prompt, `loads` can go on with a session,
-/// which it replays first, and any other works, asking for permission twice.
+/// Its argument says how it behaves: `login` refuses a session until the user has logged in, `old`
+/// speaks another version, `plain` offers nothing to choose, `dies` exits at its prompt, `loads` can
+/// go on with a session, which it replays first and says no settings of, and without one it works,
+/// asking for permission three times.
 const AGENT: &str = indoc! {r#"
     #!/bin/sh
     options='[{"id":"m","category":"model","name":"Model","type":"select","currentValue":"small","options":[{"value":"small","name":"Small"},{"value":"large","name":"Large"}]},{"id":"t","category":"thought_level","name":"Thinking","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]'
     [ "$1" = plain ] && options='[]'
     sessions=false
     [ "$1" = loads ] && sessions=true
+    version=1
+    [ "$1" = old ] && version=0
+    log="$HOME/got$1"
 
     answer() {
       printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$(printf '%s\n' "$line" | sed -n 's/.*"id":\([^,}]*\).*/\1/p')" "$1"
@@ -37,14 +41,14 @@ const AGENT: &str = indoc! {r#"
     }
 
     ask() {
-      printf '{"jsonrpc":"2.0","id":%s,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"%s"},"options":%s}}\n' "$1" "$2" "$3"
-      IFS= read -r got && printf '%s\n' "$got" >> "$HOME/got"
+      printf '{"jsonrpc":"2.0","id":%s,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":%s,"options":%s}}\n' "$1" "$2" "$3"
+      IFS= read -r got && printf '%s\n' "$got" >> "$log"
     }
 
     while IFS= read -r line; do
-      printf '%s\n' "$line" >> "$HOME/got"
+      printf '%s\n' "$line" >> "$log"
       case "$line" in
-        *'"initialize"'*) answer "\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":$sessions},\"agentInfo\":{\"name\":\"mini\",\"version\":\"3\"}}" ;;
+        *'"initialize"'*) answer "\"result\":{\"protocolVersion\":$version,\"agentCapabilities\":{\"loadSession\":$sessions},\"agentInfo\":{\"name\":\"mini\",\"version\":\"3\"}}" ;;
         *'"session/new"'*)
           case "$1" in
             login) answer '"error":{"code":-32000,"message":"Authentication required"}' ;;
@@ -52,15 +56,16 @@ const AGENT: &str = indoc! {r#"
           esac ;;
         *'"session/load"'*)
           update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OLD WORDS"}}'
-          answer "\"result\":{\"configOptions\":$options}" ;;
+          answer '"result":{}' ;;
         *'"session/set_config_option"'*) answer "\"result\":{\"configOptions\":$options}" ;;
         *'"session/prompt"'*)
           [ "$1" = dies ] && exit 3
           prompt=$line
           update '{"sessionUpdate":"tool_call","toolCallId":"r","title":"Read notes.txt","kind":"read"}'
-          ask 50 r '[{"optionId":"yes","name":"Yes","kind":"allow_once"},{"optionId":"no","name":"No","kind":"reject_once"}]'
+          ask 50 '{"toolCallId":"r"}' '[{"optionId":"yes","name":"Yes","kind":"allow_once"},{"optionId":"no","name":"No","kind":"reject_once"}]'
           update '{"sessionUpdate":"tool_call","toolCallId":"w","title":"Write notes.txt","kind":"edit"}'
-          ask 51 w '[{"optionId":"yes","name":"Yes","kind":"allow_once"},{"optionId":"never","name":"Never","kind":"reject_always"}]'
+          ask 51 '{"toolCallId":"w"}' '[{"optionId":"yes","name":"Yes","kind":"allow_once"},{"optionId":"never","name":"Never","kind":"reject_always"}]'
+          ask 52 '{"toolCallId":"x","kind":"execute"}' '[{"optionId":"yes","name":"Yes","kind":"allow_once"},{"optionId":"no","name":"No","kind":"reject_once"}]'
           update '{"sessionUpdate":"tool_call_update","toolCallId":"w","status":"failed"}'
           update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"The sky is teal."}}'
           line=$prompt
@@ -90,6 +95,10 @@ fn harness(dir: &Path) -> Result<(Agentmux, PathBuf)> {
         [acp_agents.login]
         command = "mini-agent"
         args = ["login"]
+
+        [acp_agents.old]
+        command = "mini-agent"
+        args = ["old"]
 
         [acp_agents.loads]
         command = "mini-agent"
@@ -160,7 +169,7 @@ async fn an_agent_is_allowed_to_read_alone() -> Result<()> {
     let chosen = |line: &Value| line.pointer("/result/outcome/optionId").cloned();
     expect_that!(
         got.iter().filter_map(chosen).collect::<Vec<_>>(),
-        elements_are![eq(&json!("yes")), eq(&json!("never"))]
+        elements_are![eq(&json!("yes")), eq(&json!("never")), eq(&json!("no"))]
     );
     Ok(())
 }
@@ -189,6 +198,7 @@ async fn a_turn_an_agent_cannot_take_says_why() -> Result<()> {
             "`plain` does not let a caller choose the model; ask without one",
         ),
         ("login", &[], "`login` wants a login"),
+        ("old", &[], "only supports ACP protocol version 1"),
         (
             "dies",
             &[],
@@ -202,15 +212,17 @@ async fn a_turn_an_agent_cannot_take_says_why() -> Result<()> {
     Ok(())
 }
 
-/// A follow-up loads the session of an agent that offers no other way to go on with it, and shows
-/// nothing of what the agent replays as it does.
+/// A follow-up loads the session of an agent that offers no other way to go on with it, though the
+/// agent then says nothing of the model and the effort the session keeps, and shows nothing of what
+/// the agent replays.
 #[gtest]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_loaded_session_is_not_shown_again() -> Result<()> {
     let root = tempfile::tempdir().or_fail()?;
     let (agentmux, checkout) = harness(root.path())?;
     let question = "What colour is it?";
-    let start = ["--delegate", "acp", "--model", "loads", question];
+    let delegate = ["--delegate", "acp", "--model", "loads/large"];
+    let start = [&delegate[..], &["--effort", "high", question]].concat();
     let id = agentmux.start(&checkout, &start).await?;
     agentmux
         .run(&checkout, &["wait", &id, "--turn", "1"])
@@ -227,7 +239,7 @@ async fn a_loaded_session_is_not_shown_again() -> Result<()> {
     let transcript = transcript.or_fail()?;
     expect_that!(transcript.matches("The sky is teal.").count(), eq(2));
     expect_that!(transcript, not(contains_substring("OLD WORDS")));
-    let got = std::fs::read_to_string(root.path().join("home/got")).or_fail()?;
+    let got = std::fs::read_to_string(root.path().join("home/gotloads")).or_fail()?;
     expect_that!(got.matches(r#""session/load""#).count(), eq(1));
     Ok(())
 }
@@ -258,7 +270,13 @@ async fn the_agents_say_what_they_offer() -> Result<()> {
     );
     assert_that!(
         catalog.get("incomplete").and_then(Value::as_str),
-        some(eq("login: it refused: Authentication required"))
+        some(eq(
+            "login: it refused: Authentication required; old: the agent does not speak version 1 \
+             of ACP"
+        ))
     );
+    // Asked for a session only once it has said which version it speaks.
+    let got = std::fs::read_to_string(root.path().join("home/gotold")).or_fail()?;
+    expect_that!(got, not(contains_substring("session/new")));
     Ok(())
 }
