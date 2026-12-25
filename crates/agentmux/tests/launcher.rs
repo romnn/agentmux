@@ -166,6 +166,7 @@ fn a_recycled_pid_is_not_mistaken_for_the_child() -> Result<()> {
     // The same pid and group, but started at some other time: not our child.
     let impostor = Launched {
         started: Some(1),
+        start_ticks: launched.start_ticks.map(|ticks| ticks.saturating_add(1)),
         ..launched
     };
     assert_that!(restarted.liveness(impostor), eq(Liveness::Gone));
@@ -174,6 +175,7 @@ fn a_recycled_pid_is_not_mistaken_for_the_child() -> Result<()> {
     // neither alive, which would let it be signalled, nor gone, which would let its run go.
     let unidentified = Launched {
         started: None,
+        start_ticks: None,
         ..launched
     };
     assert_that!(restarted.liveness(unidentified), eq(Liveness::Unknown));
@@ -183,6 +185,37 @@ fn a_recycled_pid_is_not_mistaken_for_the_child() -> Result<()> {
         fixture.gone_within(launched, Duration::from_secs(5)),
         eq(true)
     );
+    Ok(())
+}
+
+/// Setting the system clock does not make a running child look gone.
+///
+/// The start time Linux reports in seconds since the epoch moves with the clock, so after a step
+/// of one second it is one second off the one recorded at launch.
+#[cfg(target_os = "linux")]
+#[gtest]
+fn a_clock_step_does_not_change_which_process_is_the_child() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let launched = fixture.launch("sleep 30")?;
+    let recorded_before_the_step = Launched {
+        started: launched.started.map(|started| started.saturating_add(1)),
+        ..launched
+    };
+    assert_that!(
+        ProcessLauncher::new().liveness(recorded_before_the_step),
+        eq(Liveness::Alive)
+    );
+
+    // A record of an agentmux that kept no ticks still names its child by the start time.
+    let without_ticks = Launched {
+        start_ticks: None,
+        ..launched
+    };
+    assert_that!(
+        ProcessLauncher::new().liveness(without_ticks),
+        eq(Liveness::Alive)
+    );
+    fixture.launcher.kill(launched);
     Ok(())
 }
 

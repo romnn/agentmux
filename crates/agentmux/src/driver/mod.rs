@@ -782,6 +782,7 @@ mod tests {
                 pid,
                 process_group: Some(pid),
                 started: None,
+                start_ticks: None,
             },
             "started_at": "2026-10-19T12:00:00Z",
         });

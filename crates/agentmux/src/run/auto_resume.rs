@@ -294,7 +294,7 @@ impl RunStore {
             return Ok(Some(AutoResume::Cancelled { attempt, attempts }));
         }
         let supervised = read_json::<SupervisorRecord>(&dir.supervisor())?
-            .is_some_and(|supervisor| !self.child_has_gone(supervisor.launched));
+            .is_some_and(|supervisor| self.supervisor_runs(&dir, &supervisor));
         Ok(Some(if supervised {
             AutoResume::Scheduled {
                 turn,
@@ -500,7 +500,7 @@ impl LockedRun<'_> {
             return Ok(());
         }
         let supervised = read_json::<SupervisorRecord>(&dir.supervisor())?.is_some_and(|record| {
-            is_this_process(record.launched) || !self.store.child_has_gone(record.launched)
+            is_this_process(record.launched) || self.store.supervisor_runs(&dir, &record)
         });
         // Asked before the store is read: nobody resumes a turn whose supervisor has gone.
         if !supervised {

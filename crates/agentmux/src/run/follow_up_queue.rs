@@ -313,7 +313,7 @@ impl LockedRun<'_> {
             queue.held = Some("the consultation has no turn to follow up".into());
             return Ok(Dispatch::Settled);
         };
-        if newest.settled.is_none() && store.supervisor_will_settle(newest.supervisor.as_ref()) {
+        if newest.settled.is_none() && store.supervisor_will_settle(&newest) {
             return Ok(Dispatch::Wait);
         }
         let index = newest.index;

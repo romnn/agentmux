@@ -22,9 +22,9 @@
 //! While agentmux lives it keeps the child handle, so exit status, termination and a forced kill
 //! work on every platform.
 //! After a restart the handle is gone, and all that is left is the pid on disk.
-//! A pid is recycled, so it is recorded together with the process's start time, and a process
-//! found under that pid is the child only if its start time matches; the exit status is lost,
-//! which the store records as an exit with an unknown status.
+//! A pid is recycled, so it is recorded together with when the process started, and a process
+//! found under that pid is the child only if it started then; the exit status is lost, which the
+//! store records as an exit with an unknown status.
 //!
 //! # The one trait in the crate
 //!
@@ -122,6 +122,15 @@ pub struct Launched {
     /// without a start time on record, it is never taken to be the child.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started: Option<u64>,
+    /// When the child started, in clock ticks since the machine booted, as Linux reports it.
+    ///
+    /// Decides in place of [`Launched::started`] where it is recorded: Linux derives that time
+    /// from the system clock, so it moves for every running process when the clock is set, while
+    /// the ticks never do.
+    /// Absent on other platforms, whose start times are fixed when a process starts, and from a
+    /// record older than agentmux keeping it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_ticks: Option<u64>,
 }
 
 /// How a child ended, as recorded once it has been reaped.
@@ -472,6 +481,7 @@ impl Launcher for ProcessLauncher {
             pid,
             process_group: if cfg!(unix) { Some(pid) } else { None },
             started,
+            start_ticks: identity::start_ticks(pid),
         };
         self.children().insert(
             pid,
@@ -554,6 +564,7 @@ impl ProcessLauncher {
 /// The operating system's process table is the only witness that outlives agentmux, and it is
 /// asked through a crate rather than through platform calls of our own so the answer is the same
 /// shape on every release target and needs no `unsafe` here.
+/// Only Linux's start ticks are read past it, since it does not hand them out.
 mod identity {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
@@ -578,6 +589,16 @@ mod identity {
             .map(sysinfo::Process::start_time)
     }
 
+    /// When a process started, in clock ticks since boot: field 22 of Linux's `/proc/<pid>/stat`,
+    /// which other platforms do not have.
+    pub(super) fn start_ticks(pid: u32) -> Option<u64> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // Field 2, the process's name in brackets, may hold spaces and brackets itself, so fields
+        // are counted from the last closing one.
+        let (_, from_field_3) = stat.rsplit_once(')')?;
+        from_field_3.split_ascii_whitespace().nth(19)?.parse().ok()
+    }
+
     /// The pid of a process's parent, if both are in the table.
     pub(super) fn parent_of(pid: u32) -> Option<u32> {
         lookup(pid)?
@@ -600,15 +621,20 @@ mod identity {
         ) {
             return Liveness::Gone;
         }
-        // The recorded start time is the identity; a pid handed to a different process since is
-        // not this child, however much else it has in common.
-        // Without one, a process holding the pid may or may not be the child, and nothing here
+        // When it started is the identity; a pid handed to a different process since is not this
+        // child, however much else it has in common.
+        // Without it, a process holding the pid may or may not be the child, and nothing here
         // can tell: it is not called alive, so it is never signalled, nor gone, so its run is
         // never deleted under it.
-        match launched.started {
-            Some(started) if started == process.start_time() => Liveness::Alive,
-            Some(_) => Liveness::Gone,
-            None => Liveness::Unknown,
+        let is_the_child = match (launched.start_ticks, launched.started) {
+            (Some(ticks), _) => start_ticks(launched.pid) == Some(ticks),
+            (None, Some(started)) => process.start_time() == started,
+            (None, None) => return Liveness::Unknown,
+        };
+        if is_the_child {
+            Liveness::Alive
+        } else {
+            Liveness::Gone
         }
     }
 }
@@ -773,6 +799,18 @@ pub(crate) fn keep_std_handles_from_children() {
             }
         }
     }
+}
+
+/// Whether a recorded process is this one, which a supervisor asks of its own record so that it
+/// never waits on itself.
+///
+/// The pid alone would also name the process that holds it in another container on the same store.
+/// The start time is not asked: it moves with the clock on Linux, and a supervisor that no longer
+/// knew itself would leave its own turn unsettled.
+pub(crate) fn is_this_process(launched: Launched) -> bool {
+    launched.pid == std::process::id()
+        && (launched.start_ticks.is_none()
+            || launched.start_ticks == identity::start_ticks(launched.pid))
 }
 
 /// The pids of this process's ancestors, nearest first.

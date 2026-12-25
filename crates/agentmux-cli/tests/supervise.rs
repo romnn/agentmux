@@ -9,13 +9,17 @@
 //! themselves rather than asking agentmux.
 //! Nothing here is specific to one platform.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use agentmux::testing::fixtures;
+use agentmux::run::{RunId, RunStore, WaitFor};
+use agentmux::testing::{ScriptedLauncher, fixtures};
+use agentmux::transcript::TurnState;
 use googletest::prelude::*;
 
 /// An example of this package, built once per test process into `built` with the profile and
@@ -138,6 +142,16 @@ impl Machine {
         let mut args = vec!["wait", run_id];
         args.extend_from_slice(extra);
         run_in_background(self.agentmux(&args))
+    }
+
+    /// This machine's store, opened by a process that finds none of the processes its turns run.
+    fn reader_that_finds_no_process(&self) -> Result<RunStore> {
+        RunStore::open(
+            self.root.path().join("state"),
+            Arc::new(ScriptedLauncher::default()),
+            BTreeMap::new(),
+        )
+        .or_fail()
     }
 
     fn run_dir(&self, run_id: &str) -> PathBuf {
@@ -1074,6 +1088,108 @@ fn a_dead_supervisor_leaves_its_turn_to_the_next_observer() -> Result<()> {
         .finish(Duration::from_secs(20))?;
     assert_that!(waited.status.code(), some(eq(0)));
     assert_that!(machine.marker(&run_id).exists(), eq(true));
+    Ok(())
+}
+
+/// A reader that cannot find a turn's processes, as in a shell in Codex's sandbox, which has a
+/// process table of its own, leaves the turn to its supervisor: it neither settles nor removes it,
+/// and reads the settlement the supervisor writes.
+///
+/// The scripted launcher stands in for such a table: it finds no process it did not start.
+#[gtest]
+#[tokio::test]
+async fn a_reader_that_cannot_find_the_processes_waits_for_the_supervisor() -> Result<()> {
+    let machine = machine(&FakeRun {
+        stdout: fixtures::CLAUDE_HAPPY,
+        stderr: "",
+        exit_code: 0,
+    })?;
+    let id = machine.start()?;
+    let launch = machine.run_dir(&id).join("turns/0001/launch.json");
+    assert_that!(until_exists(&launch, Duration::from_secs(10)), eq(true));
+    let run_id = RunId::parse(&id).or_fail()?;
+    let reader = machine.reader_that_finds_no_process()?;
+    let turn = reader.pin_turn(&run_id, Some(1))?;
+
+    // Everything that would settle or remove a turn whose delegate has gone leaves this one be.
+    assert_that!(reader.status(&run_id)?.settled, eq(false));
+    assert_that!(reader.remove(&run_id), err(anything()));
+    let waited = reader
+        .wait_for(
+            std::slice::from_ref(&turn),
+            WaitFor::All,
+            Some(tokio::time::Instant::now() + Duration::from_millis(500)),
+        )
+        .await?;
+    assert_that!(waited.timed_out, eq(true));
+    assert_that!(machine.marker(&id).exists(), eq(false));
+
+    machine.release()?;
+    let settled = tokio::time::timeout(COMMAND_LIMIT, reader.wait_for_settlement(&turn))
+        .await
+        .or_fail()??;
+    assert_that!(settled.outcome().state(), eq(TurnState::Completed));
+    Ok(())
+}
+
+/// A waiter leaves a turn whose exit is recorded to its supervisor, which commits the settlement a
+/// moment later: one that may not write the store, as in Codex's sandbox, could only fail to.
+#[gtest]
+#[tokio::test]
+async fn a_recorded_exit_is_left_to_the_running_supervisor() -> Result<()> {
+    let machine = machine(&FakeRun {
+        stdout: fixtures::CLAUDE_HAPPY,
+        stderr: "",
+        exit_code: 0,
+    })?;
+    let id = machine.start()?;
+    let turn_dir = machine.run_dir(&id).join("turns/0001");
+    assert_that!(
+        until_exists(&turn_dir.join("launch.json"), Duration::from_secs(10)),
+        eq(true)
+    );
+    let exit = serde_json::json!({"kind": "exited", "events_len": 0});
+    std::fs::write(turn_dir.join("exit.json"), exit.to_string()).or_fail()?;
+
+    let reader = machine.reader_that_finds_no_process()?;
+    let turn = reader.pin_turn(&RunId::parse(&id).or_fail()?, Some(1))?;
+    let waited = reader
+        .wait_for(
+            &[turn],
+            WaitFor::All,
+            Some(tokio::time::Instant::now() + Duration::from_millis(500)),
+        )
+        .await?;
+    assert_that!(waited.timed_out, eq(true));
+    assert_that!(machine.marker(&id).exists(), eq(false));
+    Ok(())
+}
+
+/// A reader that cannot find the delegate can still cancel the turn: the supervisor, which finds it,
+/// stops it, and the cancellation is over only once it has.
+#[gtest]
+#[tokio::test]
+async fn a_reader_that_cannot_find_the_delegate_cancels_it_through_the_supervisor() -> Result<()> {
+    let machine = machine(&FakeRun {
+        stdout: fixtures::CLAUDE_HAPPY,
+        stderr: "",
+        exit_code: 0,
+    })?;
+    let id = machine.start()?;
+    let launch = machine.run_dir(&id).join("turns/0001/launch.json");
+    assert_that!(until_exists(&launch, Duration::from_secs(10)), eq(true));
+    let delegate = recorded_pid(&launch)?;
+
+    let cancelled = tokio::time::timeout(
+        COMMAND_LIMIT,
+        machine
+            .reader_that_finds_no_process()?
+            .cancel(&RunId::parse(&id).or_fail()?),
+    )
+    .await
+    .or_fail()??;
+    assert_that!(is_running(delegate), eq(false));
+    assert_that!(cancelled.settled, eq(true));
     Ok(())
 }
 

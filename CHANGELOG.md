@@ -35,6 +35,13 @@
 - **A Claude that npm installed on Windows can be steered,** and `cancel` stops it: agentmux runs
   the `claude.exe` behind npm's `claude.cmd` rather than the shim.
 
+- **Setting the system clock on Linux no longer fails a running consultation,** as a laptop does
+  when it corrects its clock after a sleep; the delegate worked on, but its report was lost.
+
+- **`agentmux wait` waits in a shell that cannot see the turn's processes,** such as one in Codex's
+  sandbox on Linux, where it failed at once; `status` and `list` no longer end a running turn there,
+  nor does `prune` remove it.
+
 - **A steer refused just as its turn ends is reported refused, with the reason,** where the
   delegate's exit could hide the refusal and leave the steer unconfirmed.
 

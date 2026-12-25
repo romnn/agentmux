@@ -14,6 +14,7 @@ use super::records::{
     ExitRecord, InvocationRecord, LaunchMode, read_complete_records, read_json, write_json_once,
 };
 use super::status::RunStatus;
+use super::wait::TurnRef;
 
 impl RunStore {
     /// How long a cancelled child is given to leave after being asked.
@@ -114,6 +115,16 @@ impl RunStore {
         let Some((newest, cancelling)) = marked else {
             return self.status(run_id);
         };
+        // Out of this process's sight, only the supervisor can stop the delegate and see it go: it
+        // acts on the marker, and settles the turn once the delegate has left.
+        if cancelling && self.runs_out_of_sight(&newest) {
+            let turn = TurnRef {
+                run_id: run_id.clone(),
+                turn_index: newest.index,
+            };
+            self.wait_for_settlement(&turn).await?;
+            return self.status(run_id);
+        }
         // A supervised turn whose delegate is not recorded yet has nothing to stop: its
         // supervisor starts nothing once it sees the marker, under the same lock.
         // A supervisor that is running stops its delegate too, the same way, and either stop is
