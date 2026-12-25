@@ -148,6 +148,8 @@ A new decision gets a record with the next number.
   a copy of the delegate's session, and holds only its own turns and spend.
 - [0071](0071-a-consultation-can-begin-with-a-session-of-the-users.md): A consultation can begin as
   a fork of a Codex session agentmux did not start.
+- [0073](0073-a-consultation-is-given-the-mcp-servers-it-names.md): A consultation is given the MCP
+  servers it names, which the machine file defines.
 - [0068](0068-a-question-carries-its-images-to-every-launch.md): A question carries its images to
   every way a delegate is launched, or is refused.
 - [0030](0030-refuse-to-launch-from-a-replaced-executable.md): A store refuses to launch once the

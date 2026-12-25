@@ -38,6 +38,7 @@ pub(super) async fn run(store: RunStore, args: ChatArgs, json: bool) -> Result<(
             delegate: delegate.build()?,
             question: String::new(),
             attachments: Vec::new(),
+            mcp_servers: Vec::new(),
             cwd,
             retention: Retention::Ttl,
             env: BTreeMap::new(),

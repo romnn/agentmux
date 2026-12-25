@@ -390,6 +390,7 @@ async fn consult_scripted(
         },
         question: question.to_owned(),
         attachments: Vec::new(),
+        mcp_servers: Vec::new(),
         cwd: checkout.to_path_buf(),
         retention: Retention::UntilReleased,
         env: BTreeMap::new(),

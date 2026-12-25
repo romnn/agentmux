@@ -267,6 +267,7 @@ mod tests {
                     delegate,
                     question: "Is it sound?".to_owned(),
                     attachments: Vec::new(),
+                    mcp_servers: Vec::new(),
                     cwd: dir.join("project"),
                     retention: Retention::Ttl,
                     env: BTreeMap::new(),

@@ -1562,6 +1562,7 @@ fn a_plan_only_turn_keeps_its_report_for_store_readers() -> Result<()> {
             },
             question: "q".to_owned(),
             attachments: Vec::new(),
+            mcp_servers: Vec::new(),
             cwd: dir.path().to_path_buf(),
             retention: Retention::Ttl,
             env: std::collections::BTreeMap::new(),

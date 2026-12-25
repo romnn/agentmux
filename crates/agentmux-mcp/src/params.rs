@@ -367,6 +367,19 @@ pub struct QuestionParams {
     #[schemars(with = "Vec<String>")]
     pub attachments: Option<Vec<PathBuf>>,
 
+    /// `codex` only: the MCP servers to give the delegate, by the names this machine's
+    /// `agentmux.toml` defines under `[mcp_servers]`, such as `["docs"]`.
+    ///
+    /// The server instructions list them, and a name that is not defined is refused with those that
+    /// are.
+    /// The delegate gets these whatever `ignore_user_config` is.
+    /// A server runs outside the delegate's sandbox with its own access, and its tools are approved
+    /// in advance, so one that can write does so under `read_only` too.
+    /// Follow-ups keep them.
+    #[serde(default)]
+    #[schemars(with = "Vec<String>")]
+    pub mcp_servers: Option<Vec<String>>,
+
     /// The id of a settled consultation this one takes over from, such as one whose account ran
     /// out of quota: the delegate named here first reads its transcript and working tree.
     /// Each one's `status` names the other.

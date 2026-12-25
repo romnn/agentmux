@@ -68,6 +68,10 @@ pub fn header(status: &RunStatus, caller: Caller, page: Option<&TranscriptPage>)
             "continued:  in {continued_by}, a fresh session; follow that consultation instead"
         );
     }
+    if !status.mcp_servers.is_empty() {
+        let servers = status.mcp_servers.join(", ");
+        let _ = writeln!(out, "mcp:        {servers}, outside the sandbox");
+    }
     if let Some(continues) = &status.continues {
         let _ = writeln!(
             out,

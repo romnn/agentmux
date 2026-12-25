@@ -124,6 +124,7 @@ impl Machine {
             },
             question: question.to_owned(),
             attachments: Vec::new(),
+            mcp_servers: Vec::new(),
             cwd: self.path("project"),
             retention: Retention::Ttl,
             env: BTreeMap::new(),

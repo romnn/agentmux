@@ -70,6 +70,7 @@ impl RunStore {
                 cwd: meta.cwd.clone(),
                 retention: meta.retention,
                 env: meta.env.clone(),
+                mcp_servers: meta.mcp_servers.keys().cloned().collect(),
                 billing: meta.billing,
                 force_codex_exec: meta.force_codex_exec,
                 label: self.label_of_turn(run_id, newest)?,

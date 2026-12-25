@@ -42,6 +42,7 @@ fn begin(store: &RunStore, delegate: &DelegateArgs, question: &QuestionArgs) -> 
         delegate: delegate.build()?,
         question: question.text()?,
         attachments: question.attach.clone(),
+        mcp_servers: question.mcp_servers.clone(),
         cwd: cli::working_dir(question.cwd.as_deref(), old.map(|meta| meta.cwd))?,
         retention: question.retention(),
         env: question.environment()?,

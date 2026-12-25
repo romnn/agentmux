@@ -43,6 +43,7 @@ use strum::VariantArray as _;
 use crate::delegate::{AccountAlias, AccountChoice, Effort, ModelId, Vendor, resolve_isolation};
 use trust::refuse_if_untrusted;
 
+mod mcp_servers;
 mod model_rules;
 mod opencode;
 mod permissions;
@@ -56,6 +57,7 @@ cfg_select! {
     }
 }
 
+pub use mcp_servers::McpServer;
 pub use model_rules::{BlockedModel, ModelRules, RefusedModel, ResolvedModel};
 pub use opencode::{
     NamedProvider, OpencodeConfig, OpencodeDefaults, OpencodeLimits, OpencodeModel,
@@ -125,7 +127,7 @@ pub enum ConfigError {
     #[error(
         "{path} defines accounts, model rewrites, default efforts, blocked models, a retention, \
          [codex], [claude], [agy], [pi] or [opencode] permission defaults or limits, [opencode] \
-         providers, or a \
+         providers, [mcp_servers], or a \
          [launch] environment, and a project agentmux.toml may only select an account with \
          [defaults.<vendor>]. Move the \
          definitions to your machine configuration: a file that travels with a repository must \
@@ -751,6 +753,12 @@ pub struct Config {
     /// key pays.
     #[serde(default)]
     pub opencode: OpencodeConfig,
+    /// The MCP servers a consultation may be given: `[mcp_servers.<name>]`.
+    ///
+    /// Only a machine file may set it: each is a program that runs as the user, and defining one
+    /// lets every caller hand it to a delegate.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mcp_servers: BTreeMap<String, McpServer>,
     /// How long a consultation without `keep` survives after its delegate last wrote anything,
     /// written as a duration such as `"7d"`, `"1w"`, `"36h"` or `"2w 3d"`.
     ///
@@ -1234,6 +1242,7 @@ impl Config {
             self.model_rules(vendor).validate(path)?;
         }
         self.opencode.validate(path)?;
+        self.validate_mcp_servers(path)?;
         self.launch.validate(path)
     }
 

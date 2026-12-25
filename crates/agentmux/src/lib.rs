@@ -61,6 +61,7 @@
 //!     },
 //!     question: "Review the merge-base diff for correctness bugs.".to_owned(),
 //!     attachments: Vec::new(),
+//!     mcp_servers: Vec::new(),
 //!     cwd: std::env::current_dir()?,
 //!     retention: Retention::Ttl,
 //!     env: Default::default(),

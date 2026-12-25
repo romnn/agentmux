@@ -392,6 +392,7 @@ async fn a_claude_turn_on_an_api_account_runs_its_command() -> Result<()> {
         },
         question: command.to_owned(),
         attachments: Vec::new(),
+        mcp_servers: Vec::new(),
         cwd: checkout.clone(),
         retention: Retention::UntilReleased,
         env: BTreeMap::new(),

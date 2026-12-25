@@ -7,7 +7,7 @@ use chrono::Utc;
 
 use crate::accounting::SessionTotals;
 use crate::attachment::{self, Image, KeptImage};
-use crate::config::{NamedProvider, RefusedModel, ResolvedModel};
+use crate::config::{McpServer, NamedProvider, RefusedModel, ResolvedModel};
 use crate::delegate::{
     AccountChoice, Admitted, Billing, Delegate, DelegateError, DriverPlan, FromSession, Invocation,
     Isolation, LaunchRequest, ModelId, PermissionOptions, Permissions, PreparedLaunch, SandboxMode,
@@ -83,6 +83,10 @@ pub struct StartRequest {
     pub retention: Retention,
     /// Extra environment for the delegate, applied over the machine and account layers.
     pub env: BTreeMap<String, String>,
+    /// The MCP servers to give the delegate, by their names in the machine file.
+    ///
+    /// They run as the user and act with their own access, whatever the delegate's sandbox is.
+    pub mcp_servers: Vec<String>,
     /// The pricing the caller asks for, or `None` to let the account decide.
     ///
     /// [`Billing::Api`] is refused unless the machine's configuration opts the account in, and
@@ -376,6 +380,7 @@ impl RunStore {
             billing,
         } = self.pin_defaults(&request.delegate, request.billing, &config, admission)?;
         self.refuse_writable_policy(&delegate, &cwd)?;
+        let mcp_servers = config.requested_mcp_servers(delegate.vendor(), &request.mcp_servers)?;
         // Refused before anything is written: a key the request carries would be recorded.
         if let Some(NamedProvider { id, provider }) = &opencode_provider
             && let Some(name) = &provider.api_key_env
@@ -399,6 +404,7 @@ impl RunStore {
             rewritten_from,
             billing: Some(billing),
             opencode_provider,
+            mcp_servers,
             // A store that runs Codex with `exec` says so for the follow-ups, whichever store
             // continues the consultation.
             force_codex_exec: request.force_codex_exec || self.codex_exec || self.driver.is_none(),
@@ -692,6 +698,15 @@ impl RunStore {
                 }
                 .into());
             }
+        }
+        let changed =
+            |(name, server): &(&String, &McpServer)| config.mcp_servers.get(*name) != Some(*server);
+        if let Some((server, _)) = meta.mcp_servers.iter().find(changed) {
+            return Err(NotResumable::McpServerChanged {
+                run_id: meta.run_id.clone(),
+                server: server.clone(),
+            }
+            .into());
         }
         let ran_with = delegate.isolation;
         let delegate = delegate.with_options(overrides)?.held_to_limits(&config)?;
@@ -1182,13 +1197,14 @@ fn unsaved_session_store(
     Some(store)
 }
 
-/// Write the plan a turn's driver runs under where that driver reads it.
-fn write_driver_plan(turn: &TurnDir, plan: &DriverPlan) -> Result<(), RunError> {
+/// Write the plan a turn's driver runs under, if it has one, where that driver reads it.
+fn write_driver_plan(turn: &TurnDir, plan: Option<&DriverPlan>) -> Result<(), RunError> {
     match plan {
-        DriverPlan::Agy(plan) => write_json(&turn.agy_plan_path(), plan),
-        DriverPlan::Codex(plan) => write_json(&turn.app_server_plan_path(), plan),
-        DriverPlan::Pi(plan) => write_json(&turn.pi_plan_path(), plan),
-        DriverPlan::Opencode(plan) => write_json(&turn.opencode_plan_path(), plan),
+        None => Ok(()),
+        Some(DriverPlan::Agy(plan)) => write_json(&turn.agy_plan_path(), plan),
+        Some(DriverPlan::Codex(plan)) => write_json(&turn.app_server_plan_path(), plan),
+        Some(DriverPlan::Pi(plan)) => write_json(&turn.pi_plan_path(), plan),
+        Some(DriverPlan::Opencode(plan)) => write_json(&turn.opencode_plan_path(), plan),
     }
 }
 
@@ -1339,14 +1355,13 @@ impl RunStore {
                 agy_launch: resolution.agy_launch(),
                 codex_exec: meta.force_codex_exec || self.codex_exec,
                 opencode_provider: meta.opencode_provider.as_ref(),
+                mcp_servers: &meta.mcp_servers,
                 opencode_config_dir: account_config_dir.as_deref(),
                 codex_temp,
                 images: &images,
             },
         )?;
-        if let Some(driver_plan) = &driver_plan {
-            write_driver_plan(turn, driver_plan)?;
-        }
+        write_driver_plan(turn, driver_plan.as_ref())?;
 
         let unsaved_session_store =
             unsaved_session_store(admitted.vendor(), config_dir.as_deref(), meta, index);

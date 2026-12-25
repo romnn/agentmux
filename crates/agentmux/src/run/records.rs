@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::accounting::{Accounting, SessionTotals};
-use crate::config::NamedProvider;
+use crate::config::{McpServer, NamedProvider};
 use crate::delegate::{Billing, Delegate, ModelId, SessionRef};
 use crate::launch::{ExitStatus, Launched};
 use crate::transcript::Turn;
@@ -93,6 +93,12 @@ pub struct Meta {
     /// or bills another key; a follow-up the machine file no longer lets reach it is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode_provider: Option<NamedProvider>,
+    /// The MCP servers the caller asked for, as the machine file defined them then.
+    ///
+    /// Pinned like the provider, so every turn reaches the same ones; a follow-up the machine file
+    /// no longer offers one of them is refused.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mcp_servers: BTreeMap<String, McpServer>,
     /// Whether every Codex turn runs with `codex exec`, because the caller asked or the store that
     /// started the consultation drives none, kept for the follow-ups.
     #[serde(

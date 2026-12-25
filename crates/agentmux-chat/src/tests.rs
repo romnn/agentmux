@@ -33,6 +33,7 @@ fn renders_a_saved_consultation_and_keeps_a_refused_steer_as_a_draft() -> Result
         },
         question: "Review the cache expiration rules".to_owned(),
         attachments: Vec::new(),
+        mcp_servers: Vec::new(),
         cwd: dir.path().to_path_buf(),
         retention: Retention::Ttl,
         env: BTreeMap::new(),

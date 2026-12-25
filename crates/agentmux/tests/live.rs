@@ -60,6 +60,7 @@ async fn consult_in(
             delegate,
             question: question.to_owned(),
             attachments: Vec::new(),
+            mcp_servers: Vec::new(),
             cwd: cwd.to_path_buf(),
             retention: Retention::UntilReleased,
             env: BTreeMap::new(),

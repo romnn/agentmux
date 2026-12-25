@@ -77,6 +77,7 @@ impl Machine {
             question: "What is this?".to_owned(),
             attachments,
             cwd: self.dir.path().join("project"),
+            mcp_servers: Vec::new(),
             retention: Retention::Ttl,
             env: BTreeMap::new(),
             billing: None,

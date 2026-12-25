@@ -93,6 +93,7 @@ async fn a_live_codex_turn_is_steered_followed_up_and_cancelled() -> Result<()> 
                    one line: LIVE_DONE, followed by anything else you have been asked to add."
             .to_owned(),
         attachments: Vec::new(),
+        mcp_servers: Vec::new(),
         cwd: project,
         retention: Retention::UntilReleased,
         env: BTreeMap::new(),
@@ -220,6 +221,7 @@ async fn a_live_claude_turn_is_steered() -> Result<()> {
                    to add."
             .to_owned(),
         attachments: Vec::new(),
+        mcp_servers: Vec::new(),
         cwd: project,
         retention: Retention::UntilReleased,
         env: BTreeMap::new(),
@@ -458,6 +460,7 @@ async fn a_live_opencode_turn_on_a_keyed_provider_keeps_its_key_out() -> Result<
             },
             question: "Reply with one line: LIVE_DONE.".to_owned(),
             attachments: Vec::new(),
+            mcp_servers: Vec::new(),
             cwd: project.clone(),
             retention: Retention::UntilReleased,
             env: BTreeMap::new(),
@@ -538,6 +541,7 @@ async fn steer_follow_up_and_cancel(
                    asked to add."
                 .to_owned(),
         attachments: Vec::new(),
+        mcp_servers: Vec::new(),
         cwd: project,
         retention: Retention::UntilReleased,
         env: BTreeMap::new(),
@@ -751,6 +755,7 @@ async fn a_live_agy_command_writes_only_where_its_mode_allows() -> Result<()> {
                      done."
                 ),
                 attachments: Vec::new(),
+                mcp_servers: Vec::new(),
                 cwd: checkout.clone(),
                 retention: Retention::UntilReleased,
                 env: BTreeMap::new(),

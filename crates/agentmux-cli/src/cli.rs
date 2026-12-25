@@ -509,6 +509,15 @@ pub struct QuestionArgs {
     #[arg(long, value_name = "PATH")]
     pub attach: Vec<PathBuf>,
 
+    /// Give the delegate this MCP server, one the machine's `agentmux.toml` defines under
+    /// `[mcp_servers]`; repeat it for more.
+    ///
+    /// For `codex` alone, whatever configuration it loads.
+    /// The server runs outside the delegate's sandbox, and its tools are approved in advance.
+    /// Follow-ups keep it.
+    #[arg(long = "mcp-server", value_name = "NAME")]
+    pub mcp_servers: Vec<String>,
+
     /// A settled consultation this one takes over from, such as one whose account ran out of
     /// quota: the delegate named here first reads its transcript and working tree.
     /// Each one's `status` names the other, and nothing else is taken over.

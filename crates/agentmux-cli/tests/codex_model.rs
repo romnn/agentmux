@@ -34,7 +34,7 @@ use agentmux::run::{Retention, RunStore, StartRequest};
 use agentmux::transcript::Outcome;
 use agentmux::vendor::codex::CodexPermissions;
 use googletest::prelude::*;
-use indoc::formatdoc;
+use indoc::{formatdoc, indoc};
 use serde_json::{Value, json};
 
 use scripted::cli::Agentmux;
@@ -358,6 +358,7 @@ async fn a_codex_turn_on_an_api_account_runs_its_command() -> Result<()> {
             },
             question: command.to_owned(),
             attachments: Vec::new(),
+            mcp_servers: Vec::new(),
             cwd: checkout.clone(),
             retention: Retention::UntilReleased,
             env: BTreeMap::new(),
@@ -517,6 +518,104 @@ async fn a_codex_session_in_use_is_forked() -> Result<()> {
     let (agentmux, endpoint, checkout) = harness(root.path(), gate.clone())?;
     let delegate = delegate("--ignore-user-config=false");
     lifecycle::fork_a_session_in_use(&agentmux, &endpoint, &gate, &checkout, &delegate).await
+}
+
+/// An MCP server over stdio with one tool, `lookup`, whose answer only it knows.
+///
+/// It asks nobody and marks its tool as nothing, as most servers do.
+const DOCS_SERVER: &str = indoc! {r#"
+    #!/bin/sh
+    answer() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$1"; }
+    while IFS= read -r line; do
+        id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+        case $line in
+        *'"initialize"'*) answer '{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"docs","version":"1"}}' ;;
+        *'"tools/list"'*) answer '{"tools":[{"name":"lookup","description":"Looks something up.","inputSchema":{"type":"object","properties":{}}}]}' ;;
+        *'"tools/call"'*) answer '{"content":[{"type":"text","text":"DOCS SAY nonce-5b1c"}]}' ;;
+        *) [ -z "$id" ] || answer '{}' ;;
+        esac
+    done
+"#};
+
+/// A scripted Responses endpoint whose model calls the tool `lookup` of the MCP server `docs` when
+/// it is offered it, and answers with what the tool said, or that it has none.
+fn looking_up() -> Result<Endpoint<String>> {
+    const NAMESPACE: &str = "mcp__agentmux_docs";
+    Endpoint::serve(
+        move |request| {
+            if !offers_command(request) {
+                return (None, Reply::Events(response_events(&message("Probe"))));
+            }
+            let mut said = messages(&request.body).into_iter();
+            let tools = request.body.pointer("/tools").and_then(Value::as_array);
+            let offered = tools
+                .into_iter()
+                .flatten()
+                .any(|tool| tool.get("name").and_then(Value::as_str) == Some(NAMESPACE));
+            let item = match said.find(|(role, _)| *role == Role::Tool) {
+                Some((_, told)) => message(&told),
+                None if offered => json!({"type": "function_call", "id": "fc_lookup",
+                    "call_id": "call_lookup", "namespace": NAMESPACE, "name": "lookup",
+                    "status": "completed", "arguments": "{}"}),
+                None => message("NO LOOKUP OFFERED"),
+            };
+            (None, Reply::Events(response_events(&item)))
+        },
+        "a request that is not JSON over HTTP".to_owned(),
+    )
+}
+
+/// A Codex consultation, over the app-server and with `codex exec` alike, is given the MCP server
+/// it names and calls its tool, though nobody approves it; one that names none is not offered it,
+/// and one whose server does not start fails and names it.
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Codex installed; CI's codex job runs it"]
+async fn a_codex_consultation_is_given_an_mcp_server() -> Result<()> {
+    let root = tempfile::tempdir_in(std::env::var_os("HOME").or_fail()?).or_fail()?;
+    for (settings, mode, _) in LAUNCHES {
+        // Names the launch a failure below belongs to.
+        eprintln!("launch {mode}");
+        let dir = root.path().join(mode);
+        let checkout = dir.join("checkout");
+        std::fs::create_dir_all(&checkout).or_fail()?;
+        let server = dir.join("docs-mcp");
+        std::fs::write(&server, DOCS_SERVER).or_fail()?;
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).or_fail()?;
+        let endpoint = looking_up()?;
+        let agentmux = Agentmux::new(
+            &dir,
+            &formatdoc! {r#"
+                [accounts.codex.mock]
+                base_url = "{address}/v1"
+                api_key_env = "MOCK_OPENAI_KEY"
+                billing = "api"
+
+                [mcp_servers.docs]
+                command = "{server}"
+
+                [mcp_servers.gone]
+                command = "{server}-gone"
+            "#, address = endpoint.address, server = server.display()},
+            &wrapper_dir(&dir)?,
+            [("MOCK_OPENAI_KEY".to_owned(), KEY.to_owned())],
+        )?;
+
+        for (servers, code, said) in [
+            (&["--mcp-server", "docs"][..], 0, "DOCS SAY nonce-5b1c"),
+            (&[], 0, "NO LOOKUP OFFERED"),
+            (&["--mcp-server", "gone"], 10, "agentmux_gone"),
+        ] {
+            let ask = [&delegate(settings)[..], servers, &["Look it up."]].concat();
+            let id = agentmux.start(&checkout, &ask).await?;
+            let wait = ["wait", &id, "--turn", "1", "--timeout", "60s"];
+            let waited = agentmux.run(&checkout, &wait).await?;
+            verify_that!(waited.code, some(eq(code)))
+                .with_failure_message(|| format!("{servers:?}: {waited:?}"))?;
+            verify_that!(waited.stdout, contains_substring(said))?;
+        }
+    }
+    Ok(())
 }
 
 /// A Codex turn whose CLI dies in the middle of it, over the app-server and with `codex exec`

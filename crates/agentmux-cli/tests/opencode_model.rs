@@ -108,6 +108,7 @@ async fn an_opencode_turn_on_a_machine_provider_reads_its_file() -> Result<()> {
         },
         question: QUESTION.to_owned(),
         attachments: Vec::new(),
+        mcp_servers: Vec::new(),
         cwd: checkout.clone(),
         retention: Retention::UntilReleased,
         env: BTreeMap::new(),
