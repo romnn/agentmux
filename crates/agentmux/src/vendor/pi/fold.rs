@@ -394,7 +394,7 @@ fn track_activity(event: &Event, activity: &mut Activity) {
             error_message,
         } => {
             activity.retry = Some(Retry {
-                attempt: *attempt,
+                attempt: Some(*attempt),
                 max_attempts: Some(*max_attempts),
                 // pi says how long it waits, and not since when.
                 next_at: None,

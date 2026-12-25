@@ -45,7 +45,9 @@ use crate::delegate::SessionRef;
 use crate::stream::{
     Fold, InputTaken, MALFORMED_LINE, TurnInput, classify_reported, complete_lines,
 };
-use crate::transcript::{Message, Outcome, QuestionPrompt, Role, SpendReport, Turn, Usage};
+use crate::transcript::{
+    Activity, Message, Outcome, QuestionPrompt, Role, SpendReport, Turn, Usage,
+};
 
 /// One line of a Codex capture: an event `codex exec --json` writes, or one agentmux adds.
 ///
@@ -81,6 +83,10 @@ pub enum CaptureEvent {
         /// The text it adds.
         delta: String,
     },
+    /// What codex is busy with from here on while it adds nothing to its answer, which `exec` says
+    /// only in prose, if at all.
+    #[serde(rename = "agentmux.activity")]
+    Activity(Activity),
     /// Something `codex app-server` said that the generated types could not read, kept with
     /// what it said.
     #[serde(rename = "agentmux.undecoded")]
@@ -244,6 +250,7 @@ fn record_own_event(
                 });
             }
         },
+        CaptureEvent::Activity(activity) => turn.activity = activity,
         // The latest report decides on its own, so the turn never shows a window an earlier
         // report named in place of the one that refused it.
         CaptureEvent::RateLimits(snapshot) => {

@@ -547,7 +547,7 @@ impl UnrecognisedEvents {
 /// What a delegate's CLI reports it is busy with while it adds nothing to its answer.
 ///
 /// The two are apart because a CLI can retry the request that a compaction makes.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Activity {
     /// The failed model request the CLI is making again, inside the turn.
     ///
@@ -559,10 +559,11 @@ pub struct Activity {
 }
 
 /// A model request that failed and that a delegate's CLI makes again.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Retry {
-    /// Which attempt this is, counted from 1.
-    pub attempt: u64,
+    /// Which attempt this is, counted from 1, when the CLI says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u64>,
     /// How many the CLI makes before it gives up, when it says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_attempts: Option<u64>,

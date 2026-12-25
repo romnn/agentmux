@@ -359,7 +359,7 @@ fn fold_retry(turn: &mut Turn, scheduled: ScheduledRetry) {
         error.message
     )));
     turn.activity.retry = Some(Retry {
-        attempt,
+        attempt: Some(attempt),
         max_attempts: None,
         next_at: at.and_then(DateTime::from_timestamp_millis),
         reason: error.message,

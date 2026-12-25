@@ -506,11 +506,15 @@ is in [ADR 0070](adr/0070-a-turn-whose-delegate-died-is-resumed.md).
 
 ### A delegate that has gone quiet
 
-A Claude, opencode or pi turn can say nothing for a while because its CLI is asking an overloaded
-model again, or is summarizing the conversation to make room in the model's context. `status` says
-so as `activity` while the CLI reports it, with the attempt and, for Claude and opencode, when it
-asks again. This retry is the CLI's own, inside the turn; a turn agentmux resumes after a failure is
-shown as `auto_resume`. Codex and agy turns show no activity yet.
+A turn can say nothing for a while because its CLI is asking an overloaded model again, or is
+summarizing the conversation to make room in the model's context. `status` says so as `activity`
+while the CLI reports it, with the attempt and, for Claude and opencode, when it asks again; Codex
+counts its attempts only in the reason. This retry is the CLI's own, inside the turn; a turn agentmux
+resumes after a failure is shown as `auto_resume`.
+
+Codex says when a request failed but never that the next one got through, so its retry is shown only
+for as long as it is the last thing Codex reported about the turn. agy reports neither, and Codex
+only over its app-server, not with `codex exec`.
 
 ### Sessions a content filter keeps refusing
 

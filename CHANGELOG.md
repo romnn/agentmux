@@ -63,7 +63,7 @@
 - **A Claude consultation that continues another may edit its working directory,** where it was
   refused in every mode but `plan`.
 
-- **`status` says when a Claude, opencode or pi delegate is retrying its model or compacting its
+- **`status` says when a Claude, Codex, opencode or pi delegate is retrying its model or compacting its
   context,** with the attempt and the time of the next one where the CLI reports it (`activity`).
 
 - **A Claude turn that retried an overloaded model or compacted its context no longer warns of

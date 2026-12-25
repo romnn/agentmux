@@ -189,7 +189,7 @@ impl From<ApiRetry> for Retry {
     fn from(retry: ApiRetry) -> Self {
         let delay = retry.retry_delay_ms.and_then(TimeDelta::try_milliseconds);
         Self {
-            attempt: retry.attempt,
+            attempt: Some(retry.attempt),
             max_attempts: retry.max_retries,
             next_at: retry
                 .written_at

@@ -466,12 +466,15 @@ pub fn activity_line(activity: &Activity) -> String {
         let of = retry
             .max_attempts
             .map_or_else(String::new, |most| format!(" of {most}"));
+        let attempt = retry
+            .attempt
+            .map_or_else(String::new, |attempt| format!(", attempt {attempt}{of}"));
         let at = retry.next_at.map_or_else(String::new, |at| {
             format!(" at {}", at.format("%Y-%m-%d %H:%M:%S UTC"))
         });
         format!(
-            "asking the model again{at}, attempt {}{of}, after: {}",
-            retry.attempt, retry.reason
+            "asking the model again{at}{attempt}, after: {}",
+            retry.reason
         )
     });
     compacting
