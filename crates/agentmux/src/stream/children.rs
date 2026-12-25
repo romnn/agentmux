@@ -2,7 +2,7 @@
 //!
 //! A parent's own stream names each child, what it was asked, and what it handed back, which is
 //! all of a child's work the parent's answer can rest on.
-//! What a child says on the way stays in the capture (ADR 0074).
+//! What a child says on the way is left out (ADR 0074).
 
 use std::collections::BTreeMap;
 

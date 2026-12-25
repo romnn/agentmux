@@ -1144,11 +1144,11 @@ have no deadline of their own:
   is not.
 
 A child agent that a Codex or Claude delegate starts appears in the transcript as notes: the task it
-was given, how it ended and what it reported. What it said on the way is in the turn's
-`events.jsonl`, as far as the CLI writes it. Codex may start one whatever the consultation's
-permissions are, and leaves its tokens out of the usage it reports; Claude can only when `--tools`
-names `Agent`. Why it works this way is in
-[ADR 0074](adr/0074-a-child-agent-shows-by-its-task-and-its-report.md).
+was given, how it ended and what it reported. A long task or report is cut there and whole in the
+turn's `events.jsonl`; what the child said on the way is not kept. The turn's token counts leave the
+child out, while the cost Claude reports includes it. Codex may start one whatever the
+consultation's permissions are, Claude only when `--tools` names `Agent`. Why it works this way is
+in [ADR 0074](adr/0074-a-child-agent-shows-by-its-task-and-its-report.md).
 
 Delegate questions appear in the transcript under `### assistant (question)`. Use `status` for
 the turn number, prompt and choices. To hear a question while the turn runs, wait with

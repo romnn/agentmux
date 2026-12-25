@@ -210,7 +210,6 @@ pub enum ThreadItemDetails {
     #[serde(deserialize_with = "deserialize_or_default")]
     McpToolCall(Box<McpToolCallItem>),
     /// A call to a sub-agent tool.
-    #[serde(deserialize_with = "deserialize_or_default")]
     CollabToolCall(CollabToolCallItem),
     /// A web search.
     #[serde(deserialize_with = "deserialize_or_default")]

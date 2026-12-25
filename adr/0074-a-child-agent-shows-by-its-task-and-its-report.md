@@ -25,7 +25,7 @@ Several children that report at length would otherwise push the parent's answer 
 
 **What a child says on the way stays out.**
 It is not what the parent's answer rests on, and it would need the child's thread followed on the app-server, where `codex exec` has nothing of it, and Claude asked to forward it.
-The folds go on skipping it: Claude's messages with a `parent_tool_use_id`, and the app-server's other threads.
+So it is not kept: the app-server driver goes on dropping other threads before it writes the capture, and Claude's fold skips the messages with a `parent_tool_use_id` that Claude writes unasked.
 
 **An end is noted once.**
 Codex repeats a child's state on every later `wait` and `close_agent`, so an end that says what the last one did is left out.
@@ -38,4 +38,4 @@ Codex repeats a child's state on every later `wait` and `close_agent`, so an end
 - opencode's delegates may not start child agents, and pi has none of its own.
 - agy lists tools that start agents. What its stream says of one was never captured, so nothing is noted.
 - Codex's newer set of agent tools, which it does not offer by default, is written with calls that agentmux does not read, so a child started with it is not noted.
-- What a child spent is counted as the CLI counts it. Claude's cost covers its children; the tokens Codex reports for a turn are the parent's alone.
+- The tokens shown for a turn are the parent's alone, as the `usage` both CLIs end a turn with is. The cost Claude reports covers its children too.

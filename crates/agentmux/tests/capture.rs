@@ -197,13 +197,12 @@ fn three_codex_failure_events_fold_into_one_outcome() {
     );
 }
 
-/// What agentmux's notes say of the child agents of the turn `stream` holds, in order.
-fn child_agent_notes(turn: &Turn) -> Vec<&str> {
+/// What `turn` says of its child agents, and what the delegate said itself, in order.
+fn child_agents_and_answers(turn: &Turn) -> Vec<&str> {
     turn.messages
         .iter()
-        .filter(|message| message.source == MessageSource::Synthetic)
+        .filter(|message| message.is_report_content() || message.text.starts_with("child agent"))
         .map(|message| message.text.as_str())
-        .filter(|text| text.starts_with("child agent"))
         .collect()
 }
 
@@ -219,10 +218,11 @@ fn a_child_agent_shows_by_its_task_and_its_report() {
             continue;
         };
         expect_that!(
-            child_agent_notes(&turn),
+            child_agents_and_answers(&turn),
             elements_are![
                 eq(&"child agent 1 started: Check the parser for dropped lines."),
                 starts_with("child agent 1 completed: The parser drops no line."),
+                eq(&"The parser is fine."),
             ],
             "{name}"
         );
@@ -230,13 +230,7 @@ fn a_child_agent_shows_by_its_task_and_its_report() {
             .messages
             .iter()
             .filter(|message| message.is_report_content());
-        expect_that!(
-            answers
-                .map(|message| message.text.as_str())
-                .collect::<Vec<_>>(),
-            elements_are![eq(&"The parser is fine.")],
-            "{name}"
-        );
+        expect_that!(answers.count(), eq(1), "{name}");
         expect_that!(turn.used_tools, eq(true), "{name}");
     }
 }
@@ -274,7 +268,7 @@ fn a_child_agents_end_is_noted_once() {
     let Fold { turn, .. } = stream::fold(Vendor::Codex, 1, "Is it fine?", &stream);
 
     expect_that!(
-        child_agent_notes(&turn),
+        child_agents_and_answers(&turn),
         elements_are![
             all![
                 starts_with("child agent 1 completed: word word"),
