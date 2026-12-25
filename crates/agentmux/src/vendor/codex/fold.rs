@@ -36,14 +36,16 @@
 //! A reply's deltas are what [`Fold::unfinished`] keeps of it until its item completes.
 
 use chrono::{DateTime, Utc};
-use codex_app_server_protocol::exec::{self, ThreadEvent, ThreadItemDetails};
+use codex_app_server_protocol::exec::{
+    self, CollabAgentStatus, CollabTool, CollabToolCallItem, ThreadEvent, ThreadItemDetails,
+};
 use codex_app_server_protocol::rollout::RateLimitSnapshot;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::delegate::SessionRef;
 use crate::stream::{
-    Fold, InputTaken, MALFORMED_LINE, TurnInput, classify_reported, complete_lines,
+    ChildAgents, Fold, InputTaken, MALFORMED_LINE, TurnInput, classify_reported, complete_lines,
 };
 use crate::transcript::{
     Activity, Message, Outcome, QuestionPrompt, Role, SpendReport, Turn, Usage,
@@ -282,6 +284,34 @@ fn is_tool_call(item: &ThreadItemDetails) -> bool {
     }
 }
 
+/// Note the child agents a completed `call` started, and those it found at their end.
+fn fold_child_agents(turn: &mut Turn, children: &mut ChildAgents, call: &CollabToolCallItem) {
+    if call.tool == CollabTool::SpawnAgent {
+        for child in &call.receiver_thread_ids {
+            children.started(turn, child, call.prompt.as_deref().unwrap_or_default());
+        }
+    }
+    for (child, state) in &call.agents_states {
+        let how = match state.status {
+            CollabAgentStatus::Completed => "completed",
+            CollabAgentStatus::Errored => "failed",
+            CollabAgentStatus::Interrupted => "was interrupted",
+            // Codex shuts down a child its parent closes, which says nothing of its work.
+            CollabAgentStatus::PendingInit
+            | CollabAgentStatus::Running
+            | CollabAgentStatus::Shutdown
+            | CollabAgentStatus::NotFound
+            | CollabAgentStatus::Unknown => continue,
+        };
+        children.ended(
+            turn,
+            child,
+            how,
+            state.message.as_deref().unwrap_or_default(),
+        );
+    }
+}
+
 /// Fold a Codex `--json` stream into a turn.
 #[must_use]
 pub fn fold(index: u32, question: &str, events: &str) -> Fold {
@@ -289,6 +319,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
     let mut session = None;
     let mut input = TurnInput::Pending;
     let mut streaming: Option<StreamingReply> = None;
+    let mut children = ChildAgents::default();
 
     for line in complete_lines(events) {
         // Read as a JSON value first, which settles a key codex writes twice; see
@@ -352,6 +383,10 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                 // would be all that stands between a silently empty report and a caller who
                 // notices.
                 ThreadItemDetails::Unknown => turn.unrecognised.record(drift_label(&value)),
+                ThreadItemDetails::CollabToolCall(call) => {
+                    turn.used_tools = true;
+                    fold_child_agents(&mut turn, &mut children, &call);
+                }
                 // The delegate narrating its own work: kept in the capture and, like all
                 // narration, not rendered.
                 details => turn.used_tools |= is_tool_call(&details),

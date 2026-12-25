@@ -9,6 +9,9 @@
   takes, this machine's aliases, and what `start` would refuse and why, by asking its CLI, without a
   model turn.
 
+- **The transcript notes the child agents a Codex or Claude delegate starts,** with the task each was
+  given, how it ended and what it reported.
+
 - **`sandbox` says that agy's sandbox can block the network,** and what to ask for when a
   delegate's commands need it, in the MCP parameter and in `--sandbox`'s help.
 

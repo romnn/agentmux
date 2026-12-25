@@ -634,11 +634,32 @@ pub mod fixtures {
         }
     }
 
+    /// A Claude turn that had a child agent do part of its work and waited for it, recorded against
+    /// a scripted model.
+    ///
+    /// The child's task and its report are in `system`/`task_started` and `task_notification`; the
+    /// child's own messages carry a `parent_tool_use_id`.
+    /// It folds under [`claude_child_agent_input`].
+    pub const CLAUDE_CHILD_AGENT: &str = include_str!("../fixtures/claude/child-agent.jsonl");
+
+    /// The id [`CLAUDE_CHILD_AGENT`]'s turn was sent its question under.
+    #[must_use]
+    pub fn claude_child_agent_input() -> crate::stream::StreamInput {
+        crate::stream::StreamInput {
+            question: uuid::Uuid::try_parse("15d3625ea7a344b1a9b9dbfaf0f7db4f").ok(),
+            steers: std::iter::empty().collect(),
+        }
+    }
+
     /// A short Codex consultation that answered and finished cleanly.
     pub const CODEX_HAPPY: &str = include_str!("../fixtures/codex/happy.jsonl");
 
     /// A Codex consultation that ran a shell command, so `command_execution` items appear.
     pub const CODEX_TOOL_USE: &str = include_str!("../fixtures/codex/tool-use.jsonl");
+
+    /// A Codex consultation that started a child agent and waited for its report, recorded against a
+    /// scripted model.
+    pub const CODEX_CHILD_AGENT: &str = include_str!("../fixtures/codex/child-agent.jsonl");
 
     /// A Codex resume whose model differed from the recorded one.
     ///
@@ -746,7 +767,12 @@ pub mod fixtures {
                 input: Some(claude_steered_input()),
                 ..fixture(Claude, "claude/steered", CLAUDE_STEERED)
             },
+            Fixture {
+                input: Some(claude_child_agent_input()),
+                ..fixture(Claude, "claude/child-agent", CLAUDE_CHILD_AGENT)
+            },
             fixture(Codex, "codex/happy", CODEX_HAPPY),
+            fixture(Codex, "codex/child-agent", CODEX_CHILD_AGENT),
             fixture(Codex, "codex/tool-use", CODEX_TOOL_USE),
             fixture(
                 Codex,

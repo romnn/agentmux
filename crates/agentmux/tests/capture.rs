@@ -7,11 +7,12 @@ use agentmux::delegate::Vendor;
 use agentmux::stream::{self, Fold, StreamInput, TurnInput};
 use agentmux::testing::fixtures::{self, Fixture};
 use agentmux::transcript::{
-    FailureKind, Message, MessageSource, Outcome, Role, UnrecognisedEvents, Usage, UsageWindow,
-    render_turn,
+    FailureKind, Message, MessageSource, Outcome, Role, Turn, UnrecognisedEvents, Usage,
+    UsageWindow, render_turn,
 };
 use googletest::prelude::*;
 use indoc::formatdoc;
+use serde_json::json;
 use uuid::Uuid;
 
 /// The reason this project exists.
@@ -193,6 +194,89 @@ fn three_codex_failure_events_fold_into_one_outcome() {
             .filter(|message| message.is_report_content())
             .count(),
         eq(0)
+    );
+}
+
+/// What `turn` says of its child agents, and what the delegate said itself, in order.
+fn child_agents_and_answers(turn: &Turn) -> Vec<&str> {
+    turn.messages
+        .iter()
+        .filter(|message| message.is_report_content() || message.text.starts_with("child agent"))
+        .map(|message| message.text.as_str())
+        .collect()
+}
+
+/// A delegate's child agent shows by what it was asked and what it reported, as notes above the
+/// answer, which stays the parent's.
+#[gtest]
+fn a_child_agent_shows_by_its_task_and_its_report() {
+    for name in ["claude/child-agent", "codex/child-agent"] {
+        let fixtures = fixtures::all();
+        let fixture = fixtures.iter().find(|fixture| fixture.name == name);
+        let Some(Fold { turn, .. }) = fixture.map(|fixture| fixture.fold(fixture.stream)) else {
+            fail!("no fixture {name}").and_log_failure();
+            continue;
+        };
+        expect_that!(
+            child_agents_and_answers(&turn),
+            elements_are![
+                eq(&"child agent 1 started: Check the parser for dropped lines."),
+                starts_with("child agent 1 completed: The parser drops no line."),
+                eq(&"The parser is fine."),
+            ],
+            "{name}"
+        );
+        let answers = turn
+            .messages
+            .iter()
+            .filter(|message| message.is_report_content());
+        expect_that!(answers.count(), eq(1), "{name}");
+        expect_that!(turn.used_tools, eq(true), "{name}");
+    }
+}
+
+/// A child whose end Codex reports again, as each later `wait` and `close_agent` does, is noted
+/// once; one that failed says so; and a long report is cut, with the way to the rest.
+#[gtest]
+fn a_child_agents_end_is_noted_once() {
+    let call = |tool: &str, states: serde_json::Value| {
+        let item = json!({
+            "id": "item_1", "type": "collab_tool_call", "tool": tool, "sender_thread_id": "parent",
+            "receiver_thread_ids": ["a", "b"], "prompt": null, "agents_states": states,
+            "status": "completed",
+        });
+        json!({"type": "item.completed", "item": item}).to_string() + "\n"
+    };
+    let long = "word ".repeat(1_000);
+    let done = json!({"status": "completed", "message": long});
+    let stream = [
+        call(
+            "wait",
+            json!({"a": done, "b": {"status": "running", "message": null}}),
+        ),
+        call(
+            "wait",
+            json!({"a": done, "b": {"status": "errored", "message": "no quota"}}),
+        ),
+        call(
+            "close_agent",
+            json!({"a": done, "b": {"status": "shutdown", "message": null}}),
+        ),
+    ]
+    .concat();
+
+    let Fold { turn, .. } = stream::fold(Vendor::Codex, 1, "Is it fine?", &stream);
+
+    expect_that!(
+        child_agents_and_answers(&turn),
+        elements_are![
+            all![
+                starts_with("child agent 1 completed: word word"),
+                ends_with("… (the rest is in the turn's events.jsonl)"),
+                char_count(lt(2_100)),
+            ],
+            eq(&"child agent 2 failed: no quota"),
+        ]
     );
 }
 

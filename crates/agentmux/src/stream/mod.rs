@@ -18,11 +18,15 @@
 //! parser does not name.
 //! Drift becomes loud instead of lossy.
 
+mod children;
+
 use uuid::Uuid;
 
 use crate::delegate::{SessionRef, Vendor};
 use crate::transcript::{Outcome, SpendReport, Turn, Usage};
 use crate::vendor::{agy, claude, codex, opencode, pi};
+
+pub(crate) use children::ChildAgents;
 
 /// The result of folding one child process's event stream.
 #[derive(Debug, Clone, PartialEq)]
