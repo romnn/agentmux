@@ -38,6 +38,12 @@
 - **A steer refused just as its turn ends is reported refused, with the reason,** where the
   delegate's exit could hide the refusal and leave the steer unconfirmed.
 
+- **A turn on Windows no longer opens a console window,** which stayed in front of everything else
+  until the turn ended, and ended the turn when it was closed.
+
+- **`quota` asks a codex or claude that npm installed on Windows,** where it reported codex as
+  unavailable and claude's figures only as old as the CLI last kept them.
+
 - **An agy turn no longer waits forever for a tool agy never reported finished,** over ACP: it fails
   after two hours without progress, naming the tool and keeping everything agy sent.
 

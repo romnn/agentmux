@@ -9,8 +9,7 @@ use codex_app_server_protocol::rollout::{
     EventMsg, RateLimitSnapshot, RateLimitWindow, RolloutItem,
 };
 
-use crate::delegate::Vendor;
-use crate::quota::{Observation, Origin, PROBE_TIMEOUT, ProbeRequest, ProbeTarget, probe_command};
+use crate::quota::{Observation, Origin, PROBE_TIMEOUT, ProbeRequest, ProbeTarget, spawn_probe};
 use crate::report::duration;
 use crate::transcript::UsageWindow;
 
@@ -48,15 +47,15 @@ pub(crate) fn probe(request: &ProbeRequest<'_>) -> Observation {
 fn codex_rate_limits(request: &ProbeRequest<'_>) -> Result<serde_json::Value, String> {
     use std::process::Stdio;
 
-    let mut command = probe_command(request, Vendor::Codex.program());
-    command.arg("app-server");
-
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| format!("cannot run `codex app-server`: {error}"))?;
+    let mut child = spawn_probe(request, |command| {
+        command
+            .arg("app-server")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+    })
+    .map_err(|error| format!("cannot run `codex app-server`: {error}"))?;
 
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         let _ = child.kill();
