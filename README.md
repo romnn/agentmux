@@ -570,10 +570,12 @@ as a copy of yours, up to the last turn completed there, so you can go on in you
 nothing you say there later reaches the consultation. Its transcript holds its own turns alone and
 names your session, as `status` does under `forked_from`.
 
-The session must have worked in the consultation's directory and belong to the account the
-consultation runs as. It works for Codex delegates that load your configuration, the ones agentmux
-runs over Codex's app-server; any other is refused. What your session had spent is not known, so the
-usage of the consultation's first turn is not counted. Why it works this way is in
+The session must have worked in the consultation's directory, and is looked for in the Codex home of
+the consultation's account, whichever login it was had with. It works for Codex delegates that load
+your configuration, the ones agentmux runs over Codex's app-server; any other is refused. What your
+session had spent is not known, so `status` leaves the usage of the consultation's first turn out of
+its total, and the line under that turn includes what your session had used. Why it works this way is
+in
 [ADR 0071](adr/0071-a-consultation-can-begin-with-a-session-of-the-users.md).
 
 ### Handing a consultation to another delegate

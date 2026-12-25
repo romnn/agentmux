@@ -20,6 +20,16 @@ use crate::delegate::{
 use crate::run::LaunchMode;
 use crate::transcript::Usage;
 
+/// `driver`, when it runs a turn over the app-server: one that loads the user's configuration, as
+/// the app-server always does, unless `codex exec` was asked for.
+pub(crate) fn app_server_driver(
+    driver: Option<&Path>,
+    isolation: Isolation,
+    codex_exec: bool,
+) -> Option<&Path> {
+    driver.filter(|_| isolation.inherits() && !codex_exec)
+}
+
 /// How a run store launches `invocation`, Codex's own CLI for one turn of `delegate` with
 /// `permissions`.
 ///
@@ -60,10 +70,7 @@ pub(crate) fn prepare(
     let endpoint = provider_args(invocation.env());
 
     // Driven over the app-server
-    if let Some(driver) = driver
-        && isolation.inherits()
-        && !codex_exec
-    {
+    if let Some(driver) = app_server_driver(driver, isolation, codex_exec) {
         let mut args = codex_app_server_args(delegate.effort.as_ref(), permissions, codex_temp);
         args.extend(endpoint);
         let driver_plan = crate::appserver::DriverPlan {

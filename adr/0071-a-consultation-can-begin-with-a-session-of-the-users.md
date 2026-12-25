@@ -26,13 +26,13 @@ Its delegate knows files by what it read there, and would take another checkout'
 Codex forks a thread into any directory, so the driver compares the two before it asks for the fork.
 
 **Only Codex over its app-server can begin this way.**
-`FromSession::ForkNative` (`crates/agentmux/src/delegate.rs`) is turned down by `Delegate::prepare` for every launch but that one.
+`FromSession::ForkNative` (`crates/agentmux/src/delegate.rs`) is turned down for every launch but that one before a vendor's home or login is touched (`crates/agentmux/src/run/spawn.rs`).
 The app-server answers where a thread worked and which turns it completed (`thread/read` and `thread/turns/list`), and `last_completed_turn` in `crates/agentmux/src/appserver/driver.rs` asks it.
 For the other CLIs, and for `codex exec`, both would have to be read from private session files, whose layout changes with their releases.
 
 **The record names the session and holds none of its history.**
 `forked_from` in `status` and in `meta.json` is a turn of a consultation or a session (`ForkOrigin`).
-The transcript says that the delegate knows the session and that the transcript does not hold it.
+The transcript names the session and says that it does not hold its history.
 Copying the history into the transcript was dropped: agentmux could not say which of it the user, a hook or a tool had written, and it would read as output of the consultation.
 
 **What it had spent is unknown.**
@@ -42,8 +42,10 @@ The accounting begins from an unknown total, as for a fork whose source reported
 ## Consequences
 
 - The first turn's usage is missing from the consultation's total, which `status` says is incomplete.
+  Its footer quotes codex's figure, as every footer does, and that includes the session's.
 - An isolated Codex delegate is refused, since it runs with `codex exec`.
-- The session is looked for in the store of the account the consultation runs as.
-  One of another account is not found, and the first turn fails with codex's own message.
+- The session is looked for in the Codex home of the account the consultation runs as.
+  One that is not there fails the first turn with codex's own message.
+  A home that several logins share holds the sessions of all of them.
 - A session is checked by the driver, after the consultation was recorded, so one that cannot be forked leaves a failed first turn.
 - Only the newest page of a thread's turns is looked at, so a session whose last turns were all cut off is refused although an earlier one was completed.

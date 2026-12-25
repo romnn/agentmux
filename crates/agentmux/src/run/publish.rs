@@ -84,10 +84,9 @@ fn header(meta: &Meta) -> String {
                 ", whose transcript until then is in `{}`",
                 layout::FORKED_FROM
             ),
-            ForkOrigin::Session { .. } => writeln!(
-                text,
-                "; the delegate knows what was said there, and this transcript does not hold it"
-            ),
+            ForkOrigin::Session { .. } => {
+                writeln!(text, "; this transcript does not hold its history")
+            }
         };
     }
     text

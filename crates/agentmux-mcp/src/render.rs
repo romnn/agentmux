@@ -75,10 +75,7 @@ pub fn header(status: &RunStatus, caller: Caller, page: Option<&TranscriptPage>)
         );
     }
     if let Some(from) = &status.forked_from {
-        let _ = writeln!(
-            out,
-            "forked:     from {from}; the delegate knows everything until then"
-        );
+        let _ = writeln!(out, "forked:     from {from}");
     }
     let _ = writeln!(out, "state:      {}", outcome_line(&status.outcome));
     if !status.earlier_failures.is_empty() {

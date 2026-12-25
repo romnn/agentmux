@@ -139,10 +139,10 @@ fn a_fork_is_a_consultation_of_its_own() -> Result<()> {
 /// Only Codex over its app-server can say where that session worked and what it completed.
 #[gtest]
 fn a_consultation_begins_with_a_session_of_the_users_own() -> Result<()> {
-    let session = SessionRef::parse("01a0784a-915b-7d92-a381-b53d765296c4").or_fail()?;
+    let session = SessionRef::parse("01a1f3c2-0d5e-7a41-8c67-2b9e4f0a6d18").or_fail()?;
     let dir = tempfile::tempdir().or_fail()?;
     let launcher = Arc::new(
-        ScriptedLauncher::new([Script::completed(fixtures::CODEX_HAPPY)])
+        ScriptedLauncher::new([(); 2].map(|()| Script::completed(fixtures::CODEX_HAPPY)))
             .saving_sessions_in(dir.path()),
     );
     let env = BTreeMap::from([
@@ -191,12 +191,20 @@ fn a_consultation_begins_with_a_session_of_the_users_own() -> Result<()> {
         some(eq(&ForkOrigin::Session { session }))
     );
     assert_that!(started.spend.tokens_incomplete, eq(true));
-    assert_that!(started.resumable, eq(true));
     assert_that!(
         std::fs::read_to_string(&started.transcript_path).or_fail()?,
         contains_substring(
-            "- forked from: the session 01a0784a-915b-7d92-a381-b53d765296c4, which"
+            "- forked from: the session 01a1f3c2-0d5e-7a41-8c67-2b9e4f0a6d18, which"
         )
+    );
+
+    // A follow-up goes on with the session the fork announced, not with the user's.
+    store.follow_up(&started.run_id, "And why?").or_fail()?;
+    let launches = launcher.launches();
+    let plan = std::fs::read_to_string(launches[1].args.last().or_fail()?).or_fail()?;
+    assert_that!(
+        serde_json::from_str::<serde_json::Value>(&plan).or_fail()?["resume"],
+        eq(&serde_json::json!({ "resume": "01a0784a-915b-7d92-a381-b53d765296c4" }))
     );
     Ok(())
 }

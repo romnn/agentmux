@@ -15,7 +15,7 @@ use crate::delegate::{
 };
 use crate::launch::{LaunchInput, LaunchSpec, Liveness};
 use crate::transcript::{Outcome, ResumeAttempt};
-use crate::vendor::agy;
+use crate::vendor::{agy, codex};
 
 use super::auto_resume::AutoResumePlan;
 use super::continue_fresh::Continuation;
@@ -941,6 +941,30 @@ impl RunStore {
         Ok(directory)
     }
 
+    /// Refuse a turn that begins with a session agentmux did not start, unless it runs over the
+    /// Codex app-server, before any vendor's home or login is touched.
+    fn refuse_native_fork(
+        &self,
+        meta: &Meta,
+        next: &NextTurn<'_>,
+        admitted: &Admitted,
+    ) -> Result<(), DelegateError> {
+        let Some(FromSession::ForkNative(_)) = next.from_session else {
+            return Ok(());
+        };
+        let vendor = admitted.delegate.vendor();
+        let app_server = codex::app_server_driver(
+            self.driver.as_ref().map(super::Executable::path),
+            admitted.isolation,
+            meta.force_codex_exec || self.codex_exec,
+        );
+        if vendor == Vendor::Codex && app_server.is_some() {
+            Ok(())
+        } else {
+            Err(DelegateError::NoNativeFork(vendor))
+        }
+    }
+
     /// Check the agy session before any login is written to its home.
     fn check_agy_resume(
         &self,
@@ -1254,6 +1278,7 @@ impl RunStore {
             cwd: &meta.cwd,
         };
         let admitted = resolution.resolve(delegate, meta, &self.host_env)?;
+        self.refuse_native_fork(meta, next, &admitted)?;
         let agy_dir = self.check_agy_resume(meta, next, &admitted)?;
         let Admitted {
             delegate: admitted,

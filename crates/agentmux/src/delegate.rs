@@ -1890,9 +1890,7 @@ impl Delegate {
     /// Returns [`DelegateError::Permission`] for a `codex exec` turn that needs a permission
     /// profile from a codex not verified to honour one, and [`DelegateError::PiUndriven`] or
     /// [`DelegateError::OpencodeUndriven`] for a pi or opencode turn of a store without a driver,
-    /// [`DelegateError::NoNativeFork`] for one that begins with a session agentmux did not start
-    /// any other way than over the Codex app-server, and [`DelegateError::TextOnly`] for one asked
-    /// with images its launch cannot carry.
+    /// and [`DelegateError::TextOnly`] for one asked with images its launch cannot carry.
     pub(crate) fn prepare(
         &self,
         invocation: Invocation,
@@ -1919,11 +1917,6 @@ impl Delegate {
             Permissions::Pi { .. } => pi::prepare(self, invocation, request)?,
             Permissions::Opencode => opencode::prepare(self, invocation, request)?,
         };
-        if let Some(FromSession::ForkNative(_)) = request.from_session
-            && !matches!(prepared.driver_plan, Some(DriverPlan::Codex(_)))
-        {
-            return Err(DelegateError::NoNativeFork(self.vendor()));
-        }
         match prepared.text_only {
             Some(reason) if !request.images.is_empty() => Err(DelegateError::TextOnly {
                 vendor: self.vendor(),

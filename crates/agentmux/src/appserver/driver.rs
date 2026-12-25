@@ -135,10 +135,7 @@ pub fn drive(plan_path: &Path) -> i32 {
     }
     if let DriverOutcome::Failed(reason) = &outcome {
         eprintln!("agentmux: {reason}");
-        // `codex exec` cannot begin with a session agentmux did not start.
-        if !matches!(plan.from_session, Some(FromSession::ForkNative(_))) {
-            eprintln!("agentmux: {}.", super::EXEC_FALLBACK_HINT);
-        }
+        eprintln!("agentmux: {}.", super::EXEC_FALLBACK_HINT);
     }
     outcome.exit_code()
 }

@@ -166,7 +166,8 @@ pub(crate) use protocol::initialize_params;
 pub const EXEC_FALLBACK_HINT: &str = "if the installed codex no longer speaks the app-server \
     protocol this agentmux expects, run the Codex consultation with `codex exec` instead: \
     `codex_exec: true` on the MCP `start` or `ask` tool, `--codex-launch exec` on the command \
-    line, or AGENTMUX_CODEX_LAUNCH=exec for every consultation an MCP server starts";
+    line, or AGENTMUX_CODEX_LAUNCH=exec for every consultation an MCP server starts. One that \
+    begins with a session of your own needs the app-server";
 
 /// The subcommand of the `agentmux` executable that runs [`drive`].
 ///

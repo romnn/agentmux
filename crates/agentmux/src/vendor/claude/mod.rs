@@ -13,9 +13,8 @@ use strum::VariantArray;
 
 use crate::accounting::{ReadSpend, Scope, Tokens};
 use crate::delegate::{
-    CredentialVars, DelegateError, Effort, FromSession, Invocation, Isolation, LaunchRequest,
-    ModelId, PreparedLaunch, TurnPlan, parse_token, release_of, reroutes_within,
-    string_newtype_conversions,
+    CredentialVars, DelegateError, Effort, Invocation, Isolation, LaunchRequest, ModelId,
+    PreparedLaunch, TurnPlan, parse_token, release_of, reroutes_within, string_newtype_conversions,
 };
 use crate::run::LaunchMode;
 use crate::transcript::Usage;
@@ -413,7 +412,7 @@ pub(crate) fn claude_args(
     if let Some(from) = plan.from_session {
         args.push("--resume".to_owned());
         args.push(from.session().as_str().to_owned());
-        if let FromSession::Fork(_) = from {
+        if from.resumed().is_none() {
             args.push("--fork-session".to_owned());
         }
     }
