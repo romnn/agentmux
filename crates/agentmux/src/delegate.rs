@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
 use crate::attachment::KeptImage;
-use crate::config::{Account, ChosenBy, Config, NamedProvider, Secret};
+use crate::config::{Account, ChosenBy, Config, McpServer, NamedProvider, Secret};
 use crate::run::LaunchMode;
 use crate::run::layout::TurnDir;
 use crate::vendor::claude::{
@@ -210,6 +210,25 @@ pub enum DelegateError {
          configuration runs over, can begin with a session of your own"
     )]
     NoNativeFork(Vendor),
+
+    /// MCP servers were asked for with a delegate that is not given any.
+    #[error(
+        "{0} was not asked: only a Codex delegate can be given MCP servers. Ask without them, or \
+         ask Codex"
+    )]
+    NoMcpServers(Vendor),
+
+    /// An MCP server was asked for that the machine file does not define.
+    #[error(
+        "this machine's agentmux.toml defines no MCP server `{name}`; it defines: {}",
+        if offered.is_empty() { "none".to_owned() } else { offered.join(", ") }
+    )]
+    UnknownMcpServer {
+        /// The name that was asked for.
+        name: String,
+        /// The names it defines.
+        offered: Vec<String>,
+    },
 
     /// An image was attached to a question that is launched in a way that carries text alone.
     #[error(
@@ -1961,6 +1980,8 @@ pub(crate) struct LaunchRequest<'a> {
     /// The provider an opencode consultation's first turn pinned, when its model selects one;
     /// only opencode reads it.
     pub(crate) opencode_provider: Option<&'a NamedProvider>,
+    /// The MCP servers a Codex turn is given, by the name the machine file gives each.
+    pub(crate) mcp_servers: &'a BTreeMap<String, McpServer>,
     /// The configuration directory an inheriting opencode turn's account names, which it reads in
     /// place of the user's own.
     pub(crate) opencode_config_dir: Option<&'a Path>,

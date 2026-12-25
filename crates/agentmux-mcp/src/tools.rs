@@ -1060,6 +1060,7 @@ impl AgentMux {
             delegate: delegate.build()?,
             question: question.text()?,
             attachments: question.attachments()?,
+            mcp_servers: question.mcp_servers.clone().unwrap_or_default(),
             cwd: question.working_dir(old.map(|meta| meta.cwd))?,
             retention: question.retention(),
             env: question.environment(),
@@ -1270,6 +1271,7 @@ fn instructions(
     };
     let roster = roster(&config);
     let permissions = permissions(&machine, denied);
+    let mcp_servers = mcp_servers(&machine, denied);
 
     indoc::formatdoc! {"
         {INSTRUCTIONS}{denial}
@@ -1281,7 +1283,7 @@ fn instructions(
         find one that can answer now.
         {models}
         {permissions}
-
+        {mcp_servers}
         No API key or endpoint override from the environment reaches a delegate unless its account
         is marked above as one that may use an API key: agentmux removes them from its environment
         and refuses one passed in `env`. Pass `billing` as `api` to insist on the account's key,
@@ -1337,6 +1339,23 @@ fn permissions(machine: &agentmux::config::Config, denied: &BTreeSet<Vendor>) ->
         keeps what the newest turn ran with for any it omits; the limits are rechecked on every
         turn, and `quota` reports them as they are now."
     }
+}
+
+/// The paragraph naming the MCP servers a request may give a delegate, when there are any.
+fn mcp_servers(machine: &agentmux::config::Config, denied: &BTreeSet<Vendor>) -> String {
+    if machine.mcp_servers.is_empty() || denied.contains(&Vendor::Codex) {
+        return String::new();
+    }
+    let names: Vec<_> = machine
+        .mcp_servers
+        .keys()
+        .map(|name| format!("`{name}`"))
+        .collect();
+    indoc::formatdoc! {"
+
+        MCP servers this machine's file offered at server start, which `mcp_servers` on `start` and
+        `ask` gives a `codex` delegate: {}.
+    ", names.join(", ")}
 }
 
 /// The paragraph naming this machine's accounts, and which one an omitted `account` uses.
@@ -2009,6 +2028,7 @@ mod tests {
             },
             question: "q".to_owned(),
             attachments: Vec::new(),
+            mcp_servers: Vec::new(),
             cwd: state_directory.path().to_path_buf(),
             retention: Retention::Ttl,
             env: BTreeMap::new(),

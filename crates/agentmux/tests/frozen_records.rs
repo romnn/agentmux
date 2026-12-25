@@ -122,6 +122,7 @@ impl Machine {
                 delegate,
                 question: "q".to_owned(),
                 attachments: Vec::new(),
+                mcp_servers: Vec::new(),
                 cwd,
                 retention: Retention::Ttl,
                 env: BTreeMap::new(),

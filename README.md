@@ -810,6 +810,41 @@ one about; with `AGENTMUX_STATE_DIR` or `XDG_STATE_HOME` set to something other 
 platform default, a Codex delegate that loads an MCP configuration naming `agentmux` is
 guarded by the variable alone.
 
+### Giving a consultation an MCP server
+
+An isolated delegate has no MCP servers, and one that loads your configuration has all of yours. To
+give one consultation the server it needs, define it in your `agentmux.toml` and name it:
+
+```toml
+[mcp_servers.docs]
+command = "docs-mcp" # a name to find on PATH, or an absolute path
+args = ["--index", "/home/me/docs"]
+```
+
+```bash
+agentmux start --mcp-server docs --delegate codex --model sol 'Which option does the guide recommend?'
+```
+
+`mcp_servers: ["docs"]` does the same on the MCP tools `start` and `ask`. A request can only name a
+server: what it runs is the machine file's to say. The delegate gets it whatever configuration it
+loads, no other consultation sees it, and `status` and the transcript name it.
+
+- **Only Codex delegates** can be given one, and only one that speaks over stdio.
+- **A server acts with its own access.** It runs as you, outside the delegate's sandbox, and nobody is
+  asked before one of its tools is called. A consultation with `--sandbox read-only` can still write
+  through a server that writes, so define a server that only reads where that matters. By defining
+  one you let every caller of agentmux hand it to a delegate.
+- **`command` and `args` are recorded** with every turn and visible to other processes: keep secrets
+  out of them. Codex passes a server only a few of the environment's variables, so one that needs a
+  token has to read it from a file of its own.
+- **A server that does not start fails the turn**, rather than let the delegate answer without it.
+- **Follow-ups keep the server.** Once its definition has changed or gone, a follow-up is refused;
+  `continue-fresh` goes on with the definition as it is now.
+- Do not define agentmux itself.
+
+Why it works this way is in
+[ADR 0073](adr/0073-a-consultation-is-given-the-mcp-servers-it-names.md).
+
 ### agy, Google's Antigravity CLI
 
 `--delegate agy` reaches Gemini models, and the others Google's subscription offers, through the

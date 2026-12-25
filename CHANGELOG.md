@@ -22,6 +22,9 @@
   `ask` (`fork_session` on their MCP tools) gives the delegate everything said there up to the last
   completed turn, in a session of its own, and leaves yours as it is.
 
+- **A Codex consultation can be given an MCP server:** define it under `[mcp_servers.<name>]` in the
+  machine file and name it with `--mcp-server` (`mcp_servers` on the MCP tools `start` and `ask`).
+
 - **Breaking: a delegate that dies in the middle of a turn is `interrupted`,** not `launch_failed`, and
   agentmux resumes the turn in the same session, up to three times in a row. Restart a running
   `agentmux mcp` after the upgrade: an older one cannot read such a turn.

@@ -203,6 +203,9 @@ pub struct RunStatus {
     /// filter, and the way forward is [`super::RunStore::continue_fresh`] rather than a rephrased
     /// follow-up.
     pub content_flagged_in_a_row: u32,
+    /// The MCP servers it was given, by their names in the machine file.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<String>,
     /// The consultation this one continues in a fresh session, when it does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub continues: Option<RunId>,

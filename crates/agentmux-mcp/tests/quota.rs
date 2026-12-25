@@ -47,6 +47,7 @@ fn consult(events: &str) -> Result<(RunStore, RunStatus, tempfile::TempDir)> {
             },
             question: "Review the diff.".to_owned(),
             attachments: Vec::new(),
+            mcp_servers: Vec::new(),
             cwd: PathBuf::from("/work/project"),
             retention: Retention::Ttl,
             env: BTreeMap::new(),

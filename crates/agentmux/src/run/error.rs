@@ -321,6 +321,19 @@ pub enum NotResumable {
         provider: String,
     },
 
+    /// The machine file no longer defines an MCP server the consultation was given as it did.
+    #[error(
+        "consultation {run_id} was given the MCP server `{server}`, which the machine's \
+         agentmux.toml no longer defines as it did then. Restore it, or use `continue_fresh`, \
+         which takes the definition as it is now."
+    )]
+    McpServerChanged {
+        /// Which consultation.
+        run_id: RunId,
+        /// The server's name in the machine file.
+        server: String,
+    },
+
     /// The consultation was cancelled, so the delegate was stopped part-way through a turn.
     #[error(
         "consultation {run_id} was cancelled, so its delegate was stopped part-way through a \

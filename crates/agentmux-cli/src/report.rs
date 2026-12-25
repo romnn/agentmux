@@ -54,6 +54,12 @@ pub fn status(status: &RunStatus, json: bool) -> Result<()> {
     if let Some(label) = &status.label {
         println!("  label       {label}");
     }
+    if !status.mcp_servers.is_empty() {
+        println!(
+            "  mcp         {}, outside the sandbox",
+            status.mcp_servers.join(", ")
+        );
+    }
     if let Some(continued_by) = &status.continued_by {
         println!("  continued   in {continued_by}, a fresh session; follow that one instead");
     }

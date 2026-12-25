@@ -71,8 +71,16 @@ fn header(meta: &Meta) -> String {
         meta.cwd.display(),
         meta.created_at.to_rfc3339(),
     );
-    // Written only when there is one, so a transcript rendered before it existed renders byte for
-    // byte as it did.
+    // Each is written only when there is one, so a transcript rendered before it existed renders
+    // byte for byte as it did.
+    if !meta.mcp_servers.is_empty() {
+        let names: Vec<&str> = meta.mcp_servers.keys().map(String::as_str).collect();
+        let _ = writeln!(
+            text,
+            "- MCP servers: {}, which act with their own access, whatever the sandbox",
+            names.join(", ")
+        );
+    }
     if let Some(continues) = &meta.continues {
         let _ = writeln!(text, "- continues: {continues}");
     }

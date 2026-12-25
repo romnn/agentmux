@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::accounting::{ReadSpend, Scope, Tokens};
 use crate::appserver::ThreadSource;
-use crate::config::PermissionRefusal;
+use crate::config::{McpServer, PermissionRefusal};
 use crate::delegate::{
     CredentialVars, Delegate, DelegateError, DriverPlan, Effort, FromSession, Invocation,
     Isolation, LaunchRequest, ModelId, PreparedLaunch, SandboxMode, TurnPlan, Vendor, release_of,
@@ -67,14 +67,17 @@ pub(crate) fn prepare(
         codex_exec,
         codex_temp,
         images,
+        mcp_servers,
         ..
     } = request;
     let endpoint = provider_args(invocation.env());
+    let mcp_servers = mcp_server_args(mcp_servers);
 
     // Driven over the app-server
     if let Some(driver) = app_server_driver(driver, isolation, codex_exec) {
         let mut args = codex_app_server_args(delegate.effort.as_ref(), permissions, codex_temp);
         args.extend(endpoint);
+        args.extend(mcp_servers);
         let driver_plan = crate::appserver::DriverPlan {
             settings: AppServerSettings {
                 program: Vendor::Codex.program().to_owned(),
@@ -118,6 +121,7 @@ pub(crate) fn prepare(
     // Before the trailing `-` that makes `codex exec` read the prompt from stdin.
     invocation.insert_args_before_last(temp_exclusion_args(codex_temp));
     invocation.insert_args_before_last(endpoint);
+    invocation.insert_args_before_last(mcp_servers);
     // One argument each: `--image` takes every value that follows it, the `-` included.
     let images = images
         .iter()
@@ -519,6 +523,24 @@ fn provider_args(env: &BTreeMap<String, String>) -> Vec<String> {
         ),
         format!(r#"model_provider="{PROVIDER_ID}""#),
     ])
+}
+
+/// The overrides that register `servers` with the one codex they are passed to.
+///
+/// Each goes under a name of agentmux's, since codex merges an override into a server the user's
+/// configuration defines under the same one.
+/// It is required, so a turn that asked for a server fails rather than answer without it, and its
+/// tools are approved, since nobody is there to approve a call.
+fn mcp_server_args(servers: &BTreeMap<String, McpServer>) -> Vec<String> {
+    let register = |(name, McpServer { command, args }): (&String, &McpServer)| {
+        let mut server = toml::Table::new();
+        server.insert("command".to_owned(), command.as_str().into());
+        server.insert("args".to_owned(), args.clone().into());
+        server.insert("required".to_owned(), true.into());
+        server.insert("default_tools_approval_mode".to_owned(), "approve".into());
+        format!("mcp_servers.agentmux_{name}={}", toml::Value::Table(server))
+    };
+    config_args(servers.iter().map(register).collect())
 }
 
 /// The id of the provider [`provider_args`] defines, which Codex saves with each thread.

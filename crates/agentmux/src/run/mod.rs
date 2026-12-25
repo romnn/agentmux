@@ -646,6 +646,7 @@ impl RunStore {
                 None => None,
             },
             content_flagged_in_a_row: state.transcript.content_flagged_in_a_row(),
+            mcp_servers: meta.mcp_servers.keys().cloned().collect(),
             continues: meta.continues.clone(),
             forked_from: meta.forked_from.as_ref().map(|from| from.origin.clone()),
             continued_by: read_json::<ContinuedBy>(&self.continued_by_path(run_id))?
