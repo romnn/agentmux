@@ -26,13 +26,13 @@ use agentmux::launch::ProcessLauncher;
 use agentmux::run::{Retention, RunStore, StartRequest};
 use agentmux::transcript::Outcome;
 use googletest::prelude::*;
-use indoc::formatdoc;
+use indoc::{formatdoc, indoc};
 use serde_json::json;
 
 use scripted::Endpoint;
 use scripted::chat::{self, PROBE_TEXT, QUESTION, Seen, completions};
 use scripted::cli::Agentmux;
-use scripted::conversation::{Gate, Heard};
+use scripted::conversation::{FIRST, Gate, Heard};
 use scripted::lifecycle::{self, Steering};
 use scripted::{TURN_WAIT, real_executable, shell_quoted};
 
@@ -214,6 +214,68 @@ async fn a_pi_question_carries_its_images() -> Result<()> {
     let root = tempfile::tempdir().or_fail()?;
     let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
     lifecycle::attach_an_image(&agentmux, &endpoint, &checkout, &DELEGATE, &[]).await
+}
+
+/// An extension of the user's asks the caller with a dialog it marks as a question, gets the
+/// answer `steer` sends, and is declined one a guard could have opened with the same words.
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs pi installed; CI's pi job runs it"]
+async fn a_pi_extension_asks_the_caller() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, _endpoint, checkout) = harness(root.path(), Gate::default())?;
+    let extensions = root.path().join("pi-agent/extensions");
+    std::fs::create_dir_all(&extensions).or_fail()?;
+    std::fs::write(
+        extensions.join("asks.ts"),
+        indoc! {r#"
+            import { writeFileSync } from "node:fs";
+
+            export default function (pi) {
+              pi.on("turn_start", async (_event, ctx) => {
+                const options = ["Postgres", "SQLite"];
+                const guard = await ctx.ui.select("Which database?", options);
+                const asked = await ctx.ui.select("[agentmux:question] Which database?", options);
+                writeFileSync("answers.json", JSON.stringify({ guard: guard ?? null, asked }));
+              });
+            }
+        "#},
+    )
+    .or_fail()?;
+    let (extensions_off, delegate) = DELEGATE.split_last().or_fail()?;
+    assert_that!(*extensions_off, eq("--enable-extensions=false"));
+
+    let ask = [delegate, &["--enable-extensions=true", FIRST]].concat();
+    let id = agentmux.start(&checkout, &ask).await?;
+    // The guard's was asked and declined first.
+    let wait = [
+        "--json",
+        "wait",
+        &id,
+        "--or-delegate-question",
+        "--delegate-questions-seen",
+        "1",
+        "--timeout",
+        "60s",
+    ];
+    let waited = agentmux.run(&checkout, &wait).await?;
+    assert_that!(waited.code, some(eq(12)), "{waited:?}");
+    let report: serde_json::Value = serde_json::from_str(&waited.stdout).or_fail()?;
+    let reply_to = report
+        .pointer("/asked/delegate_questions/0/reply_to")
+        .and_then(serde_json::Value::as_str)
+        .or_fail()?;
+    let answer = ["steer", &id, "--reply-to", reply_to, "--answers"];
+    agentmux
+        .json(&checkout, &[&answer[..], &[r#"["SQLite"]"#]].concat())
+        .await?;
+
+    let settled = ["wait", &id, "--turn", "1", "--timeout", "60s"];
+    let waited = agentmux.run(&checkout, &settled).await?;
+    assert_that!(waited.code, some(eq(0)), "{waited:?}");
+    let answers = std::fs::read_to_string(checkout.join("answers.json")).or_fail()?;
+    assert_that!(answers, eq(r#"{"guard":null,"asked":"SQLite"}"#));
+    Ok(())
 }
 
 /// A pi consultation is forked, and both go on alone; see [`lifecycle::fork`].

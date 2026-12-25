@@ -1320,7 +1320,7 @@ fn permissions(machine: &agentmux::config::Config, denied: &BTreeSet<Vendor>) ->
         For pi and agy, `ignore_user_config: false` loads a named account's dedicated directory
         when it has one.
         `enable_extensions` chooses whether it loads pi's extensions, which run as this machine's
-        own code; a dialog one opens is declined. An `opencode`
+        own code; a dialog one opens is declined unless it is marked as a question. An `opencode`
         delegate takes none of them, loads this machine's opencode configuration, its plugins
         included, only with `ignore_user_config: false`, and may only read and search files. A value beyond a
         limit is refused, naming the limit, and never lowered to fit. A limit is a ceiling on what agentmux requests, not on what this machine's
@@ -1445,10 +1445,11 @@ const INSTRUCTIONS: &str = indoc::indoc! {r#"
     Delegate questions appear as `### assistant (question)` in the transcript and in `status`.
     Use `or_delegate_question: true` with `wait` to hear a question while the turn is running. Rearm
     the wait with `delegate_questions_seen` set to the last question number it returned.
-    Claude, opencode and agy questions with a `reply_to` target take an addressed `steer` reply
+    Claude, opencode, agy and pi questions with a `reply_to` target take an addressed `steer` reply
     with one answer per prompt. Omit the answers to decline. A request still waiting after two minutes
-    is declined. Codex app-server questions take a regular `steer` or `follow_up`. Pi dialogs are
-    reported and declined. Headless AGY reports its questions at settlement, for a `follow_up`.
+    is declined. Codex app-server questions take a regular `steer` or `follow_up`. A pi dialog its
+    extension did not mark as a question is reported and declined. Headless AGY reports its questions
+    at settlement, for a `follow_up`.
 
     A turn that fails because the vendor's model is overloaded is resumed by agentmux itself: after a
     short wait it sends "continue" in the same session as the next turn, waiting longer each time the

@@ -1855,6 +1855,42 @@ fn a_pi_extensions_messages_and_dialogs_are_in_the_turn() {
     assert_that!(turn.unrecognised, eq(&UnrecognisedEvents::default()));
 }
 
+/// A pi dialog the driver holds is a question that takes an answer until the driver says that it
+/// got one, and an `editor` shows the text it asks about.
+#[gtest]
+fn a_held_pi_dialog_takes_an_answer_until_it_got_one() {
+    let asked = indoc::indoc! {r#"
+        {"type":"agent_start"}
+        {"type":"agentmux.question","dialog":{"type":"extension_ui_request","id":"d1","method":"editor","title":"[agentmux:question] Revise the draft","prefill":"One.\nTwo."}}
+    "#};
+    let answered = format!(
+        "{asked}{}\n",
+        r#"{"type":"agentmux.answer","id":"d1","text":"Answer to delegate question: [\"Three.\"]"}"#
+    );
+    let reply_to = |stream: &str| {
+        let Fold { turn, .. } = stream::fold(Vendor::Pi, 0, "q", stream);
+        let questions = turn.delegate_questions.into_iter();
+        questions
+            .map(|asked| (asked.title, asked.reply_to))
+            .collect::<Vec<_>>()
+    };
+
+    let title = indoc::indoc! {"
+        Revise the draft
+
+        One.
+        Two."};
+    assert_that!(
+        reply_to(asked),
+        elements_are![(eq(title), some(eq("1:d1")))]
+    );
+    assert_that!(reply_to(&answered), elements_are![(eq(title), none())]);
+    let Fold { turn, .. } = stream::fold(Vendor::Pi, 0, "q", &answered);
+    let last = turn.messages.last().map(|message| &message.source);
+    assert_that!(last, some(eq(&MessageSource::Steer)));
+    assert_that!(turn.unrecognised, eq(&UnrecognisedEvents::default()));
+}
+
 /// What a pi turn spent is every usage pi reported, each once: a completed answer's, a
 /// compaction's and a cache refresh's, never a streaming update's running figure; a steer the
 /// driver recorded is the caller's, where pi took it.
