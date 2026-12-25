@@ -28,7 +28,8 @@ use googletest::prelude::*;
 use serde_json::{Value, json};
 
 /// A machine with the accounts the frozen records name, Claude's `work` and Codex's `personal`,
-/// and a scripted store that settles each turn when it is next read.
+/// limits that allow the calls they preapprove, and a scripted store that settles each turn when
+/// it is next read.
 struct Machine {
     store: RunStore,
     launcher: Arc<ScriptedLauncher>,
@@ -47,13 +48,16 @@ impl Machine {
         let config_path = home.path().join("agentmux.toml");
         agentmux::testing::write_config_file(
             &config_path,
-            indoc::formatdoc! {"
+            indoc::formatdoc! {r#"
                 [accounts.claude.work]
                 config_dir = {work}
 
                 [accounts.codex.personal]
                 config_dir = {personal}
-                ",
+
+                [claude.limits]
+                allowed_tools = ["WebFetch"]
+                "#,
                 work = toml_string(&work)?,
                 personal = toml_string(&personal)?,
             },

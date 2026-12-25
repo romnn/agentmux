@@ -14,6 +14,8 @@
 //! `AGENTMUX_LIVE_CODEX_ACCOUNT` and `AGENTMUX_LIVE_CLAUDE_ACCOUNT` name each vendor's account from
 //! the machine's `agentmux.toml`; without one the file's default, or the CLI's own login, is
 //! used.
+//! The Claude test preapproves `Bash(sleep *)`, which that file's `claude.limits.allowed_tools` has
+//! to list.
 //! The pi test runs [`PI_MODEL`] through pi's own configuration, which `PI_CODING_AGENT_DIR` can
 //! point at a directory whose `models.json` names it; the opencode test runs it from the local
 //! Ollama opencode finds by itself.

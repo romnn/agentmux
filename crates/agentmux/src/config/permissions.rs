@@ -26,7 +26,7 @@ use strum::VariantArray as _;
 
 use crate::delegate::SandboxMode;
 use crate::delegate::{AccountChoice, Isolation, Vendor, resolve_isolation};
-use crate::vendor::claude::{ClaudePermissionMode, ClaudePermissions, ClaudeTool};
+use crate::vendor::claude::{ClaudePermissionMode, ClaudePermissions, ClaudeTool, join_tools};
 use crate::vendor::codex::CodexPermissions;
 
 use super::{Config, ConfigError};
@@ -132,6 +132,21 @@ pub enum PermissionRefusal {
         /// Where the limit was set.
         set_by: LimitSource,
     },
+    /// A Claude call to preapprove is not among `claude.limits.allowed_tools`.
+    #[error(
+        "cannot launch claude: allowed_tools=\"{}\" is not in claude.limits.allowed_tools {set_by}. \
+         Request allowed_tools=[{}]. Only the owner can change this limit.",
+        tool.as_str(),
+        tools_named(allowed)
+    )]
+    PreapprovalNotAllowed {
+        /// The first call asked for beyond the limit.
+        tool: ClaudeTool,
+        /// The calls the limit allows.
+        allowed: Vec<ClaudeTool>,
+        /// Where the limit was set.
+        set_by: LimitSource,
+    },
     /// Read-only with network needs a permission profile, and the installed codex is not one
     /// whose support for it is verified.
     #[error(
@@ -219,6 +234,15 @@ fn modes_named(allowed: &[ClaudePermissionMode]) -> String {
     }
     let names: Vec<String> = allowed.iter().map(|mode| format!(r#""{mode}""#)).collect();
     format!("permission_mode={}", names.join(" or "))
+}
+
+/// The calls a refusal offers, quoted as a request lists them.
+fn tools_named(allowed: &[ClaudeTool]) -> String {
+    let names: Vec<String> = allowed
+        .iter()
+        .map(|tool| format!(r#""{}""#, tool.as_str()))
+        .collect();
+    names.join(", ")
 }
 
 /// `[codex]` in a machine file: what a Codex consultation gets by default, and may ask for.
@@ -460,6 +484,12 @@ pub struct ClaudeLimits {
     /// unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_permission_modes: Option<Vec<ClaudePermissionMode>>,
+    /// The calls a caller may preapprove; those the defaults preapprove when unset.
+    ///
+    /// Compared as written: `Bash(git diff *)` is not within `Bash(git *)`, because what a rule
+    /// covers is the CLI's to say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_tools: Option<Vec<ClaudeTool>>,
 }
 
 impl CodexLimits {
@@ -590,25 +620,48 @@ impl ClaudePolicy {
         }
     }
 
+    /// The calls the owner lets a caller preapprove: the ones the limits name, else the ones the
+    /// defaults do, since the owner wrote those too, or `None` when neither says.
+    fn preapprovable(&self) -> Option<&[ClaudeTool]> {
+        self.limits
+            .allowed_tools
+            .as_deref()
+            .or(self.defaults.allowed_tools.as_deref())
+    }
+
     /// Refuse `permissions` when the limits do not allow them.
     ///
     /// # Errors
     ///
-    /// Returns [`PermissionRefusal::PermissionModeNotAllowed`] for a mode the limits leave out.
+    /// Returns [`PermissionRefusal::PermissionModeNotAllowed`] for a mode the limits leave out, and
+    /// [`PermissionRefusal::PreapprovalNotAllowed`] for a preapproved call they leave out.
     pub fn hold(
         &self,
         permissions: &ClaudePermissions,
         machine_file: Option<&Path>,
     ) -> Result<(), PermissionRefusal> {
         let mode = permissions.permission_mode();
-        if self.limits.allows_mode(mode) {
-            return Ok(());
+        if !self.limits.allows_mode(mode) {
+            return Err(PermissionRefusal::PermissionModeNotAllowed {
+                mode,
+                allowed: self.limits.allowed_modes(),
+                set_by: LimitSource::of(
+                    self.limits.allowed_permission_modes.is_some(),
+                    machine_file,
+                ),
+            });
         }
-        Err(PermissionRefusal::PermissionModeNotAllowed {
-            mode,
-            allowed: self.limits.allowed_modes(),
-            set_by: LimitSource::of(self.limits.allowed_permission_modes.is_some(), machine_file),
-        })
+        let chosen_by_owner = self.preapprovable();
+        let allowed = chosen_by_owner.unwrap_or_default();
+        let preapproved = permissions.allowed_tools.as_deref().unwrap_or_default();
+        match preapproved.iter().find(|tool| !allowed.contains(tool)) {
+            None => Ok(()),
+            Some(tool) => Err(PermissionRefusal::PreapprovalNotAllowed {
+                tool: tool.clone(),
+                allowed: allowed.to_vec(),
+                set_by: LimitSource::of(chosen_by_owner.is_some(), machine_file),
+            }),
+        }
     }
 }
 
@@ -724,11 +777,15 @@ impl ClaudePolicy {
         ];
         for (name, list) in lists {
             if let Some(list) = list {
-                let names: Vec<&str> = list.iter().map(ClaudeTool::as_str).collect();
                 // Writing into a `String` cannot fail.
-                write!(line, " {name}={}", names.join(",")).ok();
+                write!(line, " {name}={}", join_tools(list)).ok();
             }
         }
+        let preapprovable = match self.preapprovable() {
+            None | Some([]) => "none".to_owned(),
+            Some(allowed) => join_tools(allowed),
+        };
+        write!(line, " limits.allowed_tools={preapprovable}").ok();
         line
     }
 }

@@ -348,7 +348,7 @@ impl ClaudePermissions {
 }
 
 /// A tool list the way the CLI's flags take it: comma-separated.
-fn join_tools(tools: &[ClaudeTool]) -> String {
+pub(crate) fn join_tools(tools: &[ClaudeTool]) -> String {
     tools
         .iter()
         .map(ClaudeTool::as_str)
