@@ -366,7 +366,7 @@ fn fold_declined(turn: &mut Turn, dialog: Dialog) {
 /// Show a dialog the driver held for the caller, which takes a reply until one of the two below.
 fn fold_held(turn: &mut Turn, dialog: Dialog) {
     let id = dialog.id.clone();
-    turn.record_questions(vec![dialog.prompt()], None, Some(&id));
+    turn.record_questions(vec![dialog.question()], None, Some(&id));
 }
 
 /// Show the caller's answer to the held dialog `id`, or its decline, by the question's number,

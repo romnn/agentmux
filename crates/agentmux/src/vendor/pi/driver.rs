@@ -556,7 +556,9 @@ impl TurnDriver<'_> {
             reason: reason.to_owned(),
         };
         let id = reply.request_id().unwrap_or_default();
-        let value = match self.waiting.iter().find(|held| held.dialog.id == id) {
+        // Its time can have passed since the expired ones were closed.
+        let open = |held: &&Waiting| held.dialog.id == id && Instant::now() < held.expires;
+        let value = match self.waiting.iter().find(open) {
             Some(Waiting { dialog, .. }) => reply
                 .answers
                 .as_deref()
@@ -860,14 +862,13 @@ impl TurnDriver<'_> {
     /// An answer is served while pi has not answered a steer, too: an extension that looks at the
     /// steer first may be waiting for it.
     fn serve_mailbox(&mut self) -> Result<(), String> {
+        let now = Instant::now();
+        self.close_dialogs(|held| now >= held.expires)?;
         let claim = if self.in_flight.is_none() {
             self.mailbox.claim_next()
         } else {
             self.mailbox.claim_answer()
         };
-        // After the claim, so an answer never goes to a dialog that is past its time.
-        let now = Instant::now();
-        self.close_dialogs(|held| now >= held.expires)?;
         let Some(claim) = claim else {
             return Ok(());
         };

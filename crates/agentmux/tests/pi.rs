@@ -406,19 +406,21 @@ fn a_marked_dialog_waits_for_the_callers_answer() -> Result<()> {
             eq(&SteerReply::Accepted),
         ]
     );
-    let responses: Vec<&Value> = driven
-        .commands
-        .iter()
-        .filter(|command| command["type"] == "extension_ui_response")
-        .collect();
+    let response = |id: &str, field: &str, value: Value| {
+        let expected = json!({"type": "extension_ui_response", "id": id, field: value});
+        driven
+            .commands
+            .iter()
+            .position(|command| *command == expected)
+    };
     expect_that!(
-        responses,
-        elements_are![
-            eq(&&json!({"type": "extension_ui_response", "id": "guard", "cancelled": true})),
-            eq(&&json!({"type": "extension_ui_response", "id": "brief", "cancelled": true})),
-            eq(&&json!({"type": "extension_ui_response", "id": "asked", "value": "Postgres"})),
-        ]
+        response("guard", "cancelled", true.into()),
+        some(anything())
     );
+    // The one pi stops waiting for is closed before the other gets its answer.
+    let closed = response("brief", "cancelled", true.into()).or_fail()?;
+    let answered = response("asked", "value", "Postgres".into()).or_fail()?;
+    expect_that!(closed, lt(answered));
 
     // Every question is in the turn, and none still takes an answer.
     let Fold { turn, .. } = stream::fold(Vendor::Pi, 0, "q", &driven.capture);
