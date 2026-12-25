@@ -1038,6 +1038,7 @@ fn a_caller_preapproves_only_the_calls_the_owner_allows() -> Result<()> {
             refused.to_string(),
             all![
                 contains_substring(r#"allowed_tools="Bash(git diff *)" is not in"#),
+                contains_substring(format!("claude.limits.allowed_tools in {MACHINE_FILE}")),
                 contains_substring(r#"Request allowed_tools=["WebFetch", "Bash(git *)"]."#),
             ]
         );

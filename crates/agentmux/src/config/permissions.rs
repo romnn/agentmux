@@ -26,7 +26,7 @@ use strum::VariantArray as _;
 
 use crate::delegate::SandboxMode;
 use crate::delegate::{AccountChoice, Isolation, Vendor, resolve_isolation};
-use crate::vendor::claude::{ClaudePermissionMode, ClaudePermissions, ClaudeTool};
+use crate::vendor::claude::{ClaudePermissionMode, ClaudePermissions, ClaudeTool, join_tools};
 use crate::vendor::codex::CodexPermissions;
 
 use super::{Config, ConfigError};
@@ -620,15 +620,13 @@ impl ClaudePolicy {
         }
     }
 
-    /// The calls a caller may preapprove: the ones the limits name, else the ones the defaults do,
-    /// since the owner wrote those too.
-    #[must_use]
-    pub fn preapprovable(&self) -> &[ClaudeTool] {
+    /// The calls the owner lets a caller preapprove: the ones the limits name, else the ones the
+    /// defaults do, since the owner wrote those too, or `None` when neither says.
+    fn preapprovable(&self) -> Option<&[ClaudeTool]> {
         self.limits
             .allowed_tools
             .as_deref()
             .or(self.defaults.allowed_tools.as_deref())
-            .unwrap_or_default()
     }
 
     /// Refuse `permissions` when the limits do not allow them.
@@ -653,14 +651,15 @@ impl ClaudePolicy {
                 ),
             });
         }
-        let allowed = self.preapprovable();
+        let chosen_by_owner = self.preapprovable();
+        let allowed = chosen_by_owner.unwrap_or_default();
         let preapproved = permissions.allowed_tools.as_deref().unwrap_or_default();
         match preapproved.iter().find(|tool| !allowed.contains(tool)) {
             None => Ok(()),
             Some(tool) => Err(PermissionRefusal::PreapprovalNotAllowed {
                 tool: tool.clone(),
                 allowed: allowed.to_vec(),
-                set_by: LimitSource::of(self.limits.allowed_tools.is_some(), machine_file),
+                set_by: LimitSource::of(chosen_by_owner.is_some(), machine_file),
             }),
         }
     }
@@ -771,10 +770,6 @@ impl ClaudePolicy {
             defaults.permission_mode(),
             modes.join(",")
         );
-        let join = |list: &[ClaudeTool]| {
-            let names: Vec<&str> = list.iter().map(ClaudeTool::as_str).collect();
-            names.join(",")
-        };
         let lists = [
             ("tools", &defaults.tools),
             ("allowed_tools", &defaults.allowed_tools),
@@ -783,12 +778,12 @@ impl ClaudePolicy {
         for (name, list) in lists {
             if let Some(list) = list {
                 // Writing into a `String` cannot fail.
-                write!(line, " {name}={}", join(list)).ok();
+                write!(line, " {name}={}", join_tools(list)).ok();
             }
         }
         let preapprovable = match self.preapprovable() {
-            [] => "none".to_owned(),
-            allowed => join(allowed),
+            None | Some([]) => "none".to_owned(),
+            Some(allowed) => join_tools(allowed),
         };
         write!(line, " limits.allowed_tools={preapprovable}").ok();
         line
