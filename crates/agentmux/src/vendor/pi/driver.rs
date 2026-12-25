@@ -589,10 +589,14 @@ impl TurnDriver<'_> {
         let closed: Vec<Waiting> = self.waiting.extract_if(.., |held| over(held)).collect();
         for Waiting { dialog, .. } in closed {
             self.respond(&dialog.id, None)?;
-            let line = json!({"type": "agentmux.question.closed", "id": dialog.id});
-            self.record(&line.to_string())?;
+            self.record_unanswered(&dialog)?;
         }
         Ok(())
+    }
+
+    fn record_unanswered(&mut self, dialog: &Dialog) -> Result<(), String> {
+        let line = json!({"type": "agentmux.question.closed", "id": dialog.id});
+        self.record(&line.to_string())
     }
 
     /// Remember how long pi's steering queue is, and the text the steer in flight was queued as
@@ -889,8 +893,8 @@ impl TurnDriver<'_> {
         Ok(())
     }
 
-    /// Name the session in the capture if pi saved it, then record the turn's end, which the fold
-    /// stops at.
+    /// Name the session in the capture if pi saved it, close the dialogs still held, then record the
+    /// turn's end, which the fold stops at.
     ///
     /// Read from the file's header once the turn is over, because pi appends to the file after it
     /// reports a message, so a turn that saved nothing advertises nothing to resume.
@@ -907,6 +911,10 @@ impl TurnDriver<'_> {
             });
         if let (true, Some(id)) = (saved, self.session_id.clone()) {
             self.record(&json!({"type": "session", "id": id}).to_string())?;
+        }
+        // Such as one its extension dismissed, of which pi says nothing.
+        for Waiting { dialog, .. } in std::mem::take(&mut self.waiting) {
+            self.record_unanswered(&dialog)?;
         }
         if let Some(Settled::Naturally(line)) = &self.settled {
             let line = line.clone();

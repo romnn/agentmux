@@ -326,8 +326,8 @@ fn an_extensions_messages_are_not_taken_for_steers() -> Result<()> {
 /// A dialog its extension marked as a question waits for the caller, here while pi has not answered
 /// a steer because an input hook asks about it first.
 /// An answer that is none of its options leaves it open, one that is goes to pi, and one nobody
-/// answers before pi stops waiting is closed first; a guard's dialog with the same words is declined
-/// at once.
+/// answers before pi stops waiting is closed first; one the turn ends without is closed with it; a
+/// guard's dialog with the same words is declined at once.
 #[gtest]
 fn a_marked_dialog_waits_for_the_callers_answer() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
@@ -358,6 +358,12 @@ fn a_marked_dialog_waits_for_the_callers_answer() -> Result<()> {
                         options.clone(),
                     ),
                     dialog("brief", "[agentmux:question] Which port?", brief),
+                    // Its extension dismisses this one, which pi does not say.
+                    dialog(
+                        "dismissed",
+                        "[agentmux:question] Which user?",
+                        json!({"method": "editor"}),
+                    ),
                     dialog("guard", "Which database?", options),
                 ]
             }
@@ -421,6 +427,11 @@ fn a_marked_dialog_waits_for_the_callers_answer() -> Result<()> {
     let closed = response("brief", "cancelled", true.into()).or_fail()?;
     let answered = response("asked", "value", "Postgres".into()).or_fail()?;
     expect_that!(closed, lt(answered));
+    let unanswered = |id: &str| json!({"type": "agentmux.question.closed", "id": id});
+    expect_that!(
+        driven.captured("agentmux.question.closed"),
+        elements_are![eq(&unanswered("brief")), eq(&unanswered("dismissed"))]
+    );
 
     // Every question is in the turn, and none still takes an answer.
     let Fold { turn, .. } = stream::fold(Vendor::Pi, 0, "q", &driven.capture);
@@ -431,6 +442,7 @@ fn a_marked_dialog_waits_for_the_callers_answer() -> Result<()> {
         elements_are![
             eq(&("Which database?", None)),
             eq(&("Which port?", None)),
+            eq(&("Which user?", None)),
             eq(&("Which database?", None))
         ]
     );

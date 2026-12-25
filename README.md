@@ -1182,9 +1182,10 @@ const database = await ctx.ui.select(`${mark}Which database?`, ["Postgres", "SQL
 The caller sees the title without the mark, and answers as above; the answer to a `select` has to be
 one of its options. An extension gets no answer when the caller declines, when nobody has answered
 after two minutes or the dialog's own `timeout`, and when the turn is cancelled. A `confirm` is
-always declined, and so is a dialog opened before the turn's model run has begun. pi does not say
-when an extension dismisses its own dialog, so an answer to one of those is sent and never read. Why
-it works this way is in [ADR 0072](adr/0072-a-pi-dialog-marked-as-a-question-waits-for-the-caller.md).
+always declined, and so is a dialog opened between pi's start and the turn's model run. pi does not
+say when an extension dismisses its own dialog, so an answer to one of those is sent and never read.
+Why it works this way is in [ADR
+0072](adr/0072-a-pi-dialog-marked-as-a-question-waits-for-the-caller.md).
 
 A wait is pinned to one turn — the newest when it starts, or `--turn N`, counted from 1 — and a
 follow-up started meanwhile is not returned in its place. `ask`, `result` with `wait_seconds`, and
