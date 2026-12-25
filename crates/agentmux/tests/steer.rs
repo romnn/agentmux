@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use agentmux::appserver::DriverPlan;
+use agentmux::appserver::{DriverPlan, ThreadSource};
 use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{
-    AccountChoice, Billing, Delegate, Effort, FromSession, Invocation, Isolation, ModelId,
-    Permissions, SessionRef,
+    AccountChoice, Billing, Delegate, Effort, Invocation, Isolation, ModelId, Permissions,
+    SessionRef,
 };
 use agentmux::driver::STOP_BUDGET;
 use agentmux::driver::mailbox::{ClaimedSteer, Mailbox, QuestionAnswer, QuestionReply, SteerReply};
@@ -205,7 +205,7 @@ fn an_inheriting_codex_turn_is_launched_through_the_driver() -> Result<()> {
         .follow_up(&started.run_id, "And the session code?")?;
     assert_that!(
         harness.plan(1)?.from_session,
-        some(eq(&FromSession::Resume(
+        some(eq(&ThreadSource::Resume(
             SessionRef::parse("th-fake").or_fail()?
         )))
     );

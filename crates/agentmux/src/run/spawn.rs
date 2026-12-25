@@ -424,10 +424,7 @@ impl RunStore {
                     continuation.brief_in(&self.continuation_dir(&run_id), &question)?
                 }
             };
-            let from_session = admission
-                .native_session()
-                .map(|session| FromSession::ForkNative(session.clone()));
-            Ok((with_turn_end_notice(&question), from_session))
+            Ok((with_turn_end_notice(&question), None))
         })?;
         self.status(&run_id)
     }
@@ -949,9 +946,9 @@ impl RunStore {
         next: &NextTurn<'_>,
         admitted: &Admitted,
     ) -> Result<(), DelegateError> {
-        let Some(FromSession::ForkNative(_)) = next.from_session else {
+        if meta.native_source(next.index).is_none() {
             return Ok(());
-        };
+        }
         let vendor = admitted.delegate.vendor();
         let app_server = codex::app_server_driver(
             self.driver.as_ref().map(super::Executable::path),
@@ -972,9 +969,8 @@ impl RunStore {
         next: &NextTurn<'_>,
         admitted: &Admitted,
     ) -> Result<Option<PathBuf>, RunError> {
-        let Some(session) = next
+        let Some(from) = next
             .from_session
-            .and_then(FromSession::of_consultation)
             .filter(|_| admitted.delegate.vendor() == Vendor::Agy)
         else {
             return Ok(None);
@@ -986,7 +982,7 @@ impl RunStore {
             admitted.isolation,
             admitted.account_config_dir.as_deref(),
         )?;
-        Self::refuse_unheld_session(meta, directory.as_deref(), session)?;
+        Self::refuse_unheld_session(meta, directory.as_deref(), from.session())?;
         Ok(directory)
     }
 
@@ -1309,10 +1305,10 @@ impl RunStore {
             agy_dir.or_else(|| child_config_dir(admitted.vendor(), invocation.env(), &meta.cwd));
         // A resume of a session the vendor no longer holds is refused before it is paid for; the
         // caller gives the claimed turn back.
-        if let Some(session) = from_session.and_then(FromSession::of_consultation)
+        if let Some(from) = from_session
             && admitted.vendor() != Vendor::Agy
         {
-            Self::refuse_unheld_session(meta, config_dir.as_deref(), session)?;
+            Self::refuse_unheld_session(meta, config_dir.as_deref(), from.session())?;
         }
         // Asked of the delegate's own CLI before its vendor can put a driver in its place.
         let cli_version = self.cli_version(admitted.vendor(), &invocation, &meta.cwd);
@@ -1335,6 +1331,7 @@ impl RunStore {
                 cwd: &meta.cwd,
                 read_dirs: &read_dirs,
                 from_session,
+                native_source: meta.native_source(index),
                 isolation,
                 cli_version: cli_version.as_deref(),
                 supervisor: self.supervisor.is_some(),

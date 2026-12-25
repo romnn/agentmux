@@ -15,11 +15,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
 use std::time::{Duration, Instant};
 
-use agentmux::appserver::{DriverOutcome, DriverPlan, DriverTimeouts, drive_with};
+use agentmux::appserver::{DriverOutcome, DriverPlan, DriverTimeouts, ThreadSource, drive_with};
 use agentmux::delegate::SandboxMode;
-use agentmux::delegate::{
-    AccountChoice, Billing, FromSession, ModelId, Permissions, SessionRef, Vendor,
-};
+use agentmux::delegate::{AccountChoice, Billing, ModelId, Permissions, SessionRef, Vendor};
 use agentmux::driver::mailbox::{Mailbox, SteerId, SteerReply};
 use agentmux::stream::{self, Fold};
 use agentmux::transcript::{MessageSource, Outcome, UnrecognisedEvents, render_turn};
@@ -102,7 +100,7 @@ fn plan(dir: &Path, billing: Billing, resume: Option<&str>) -> Result<DriverPlan
             .map(SessionRef::parse)
             .transpose()
             .or_fail()?
-            .map(FromSession::Resume),
+            .map(ThreadSource::Resume),
         billing,
         turn_dir: dir.to_path_buf(),
     })
@@ -1749,7 +1747,7 @@ fn a_completion_queued_before_the_server_exits_still_ends_the_turn() -> Result<(
 fn a_users_thread_is_forked_after_its_last_completed_turn() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
     let mut plan = plan(dir.path(), Billing::Subscription, None)?;
-    plan.from_session = Some(FromSession::ForkNative(
+    plan.from_session = Some(ThreadSource::ForkNative(
         SessionRef::parse("th-user").or_fail()?,
     ));
     let elsewhere = tempfile::tempdir().or_fail()?;

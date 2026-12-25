@@ -26,13 +26,14 @@ Its delegate knows files by what it read there, and would take another checkout'
 Codex forks a thread into any directory, so the driver compares the two before it asks for the fork.
 
 **Only Codex over its app-server can begin this way.**
-`FromSession::ForkNative` (`crates/agentmux/src/delegate.rs`) is turned down for every launch but that one before a vendor's home or login is touched (`crates/agentmux/src/run/spawn.rs`).
+The record names the session, and the first turn's launch reads it from there (`Meta::native_source`), so no other CLI's command is ever built with it.
+Every launch but that one is refused before a vendor's home or login is touched (`refuse_native_fork` in `crates/agentmux/src/run/spawn.rs`).
 The app-server answers where a thread worked and which turns it completed (`thread/read` and `thread/turns/list`), and `last_completed_turn` in `crates/agentmux/src/appserver/driver.rs` asks it.
 For the other CLIs, and for `codex exec`, both would have to be read from private session files, whose layout changes with their releases.
 
 **The record names the session and holds none of its history.**
 `forked_from` in `status` and in `meta.json` is a turn of a consultation or a session (`ForkOrigin`).
-The transcript names the session and says that it does not hold its history.
+The transcript names the session, and says that it does not hold its history and that codex's figures include its usage.
 Copying the history into the transcript was dropped: agentmux could not say which of it the user, a hook or a tool had written, and it would read as output of the consultation.
 
 **What it had spent is unknown.**

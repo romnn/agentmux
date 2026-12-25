@@ -146,6 +146,15 @@ impl std::fmt::Display for ForkOrigin {
 }
 
 impl Meta {
+    /// The session agentmux did not start that the turn `index` begins as a fork of: the first
+    /// turn's, when the consultation began with one.
+    pub(super) fn native_source(&self, index: u32) -> Option<&SessionRef> {
+        match &self.forked_from.as_ref()?.origin {
+            ForkOrigin::Session { session } if index == 0 => Some(session),
+            ForkOrigin::Session { .. } | ForkOrigin::Turn(_) => None,
+        }
+    }
+
     /// What `turns`, the consultation's, spent.
     pub(super) fn spend(&self, turns: &[Turn]) -> Accounting {
         let forked_at = self.forked_from.as_ref().map(|from| &from.session_totals);

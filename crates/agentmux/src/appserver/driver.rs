@@ -21,11 +21,11 @@ use codex_app_server_protocol::{
 };
 use serde_json::Value;
 
-use super::DriverPlan;
 use super::protocol;
 use super::protocol::{ThreadId, TurnId, TurnTarget};
 use super::translate::{self, Translator, TurnEndStatus};
-use crate::delegate::{FromSession, SessionRef};
+use super::{DriverPlan, ThreadSource};
+use crate::delegate::SessionRef;
 use crate::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply};
 use crate::driver::{
     DescendantMonitor, DriverOutcome, DriverTimeouts, LAUNCH_RECORD_WAIT, POLL_INTERVAL, Server,
@@ -670,7 +670,7 @@ impl TurnDriver<'_> {
         let sandbox = settings.sandbox;
         let turn_policy = protocol::turn_sandbox_policy(sandbox, settings.network_access);
         let (method, thread_id_response) = match &self.plan.from_session {
-            Some(FromSession::Resume(session)) => {
+            Some(ThreadSource::Resume(session)) => {
                 let params = protocol::thread_resume_params(session, &model, &cwd, sandbox);
                 let response = self.call::<methods::ThreadResume>(&params)?;
                 (
@@ -678,10 +678,10 @@ impl TurnDriver<'_> {
                     response.map(|response| response.thread.id),
                 )
             }
-            Some(from @ (FromSession::Fork(session) | FromSession::ForkNative(session))) => {
-                let last_turn = match from {
-                    FromSession::ForkNative(_) => Some(self.last_completed_turn(session)?),
-                    FromSession::Fork(_) | FromSession::Resume(_) => None,
+            Some(source @ (ThreadSource::Fork(session) | ThreadSource::ForkNative(session))) => {
+                let last_turn = match source {
+                    ThreadSource::ForkNative(_) => Some(self.last_completed_turn(session)?),
+                    ThreadSource::Fork(_) | ThreadSource::Resume(_) => None,
                 };
                 let params =
                     protocol::thread_fork_params(session, last_turn, &model, &cwd, sandbox);

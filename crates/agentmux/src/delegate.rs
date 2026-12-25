@@ -1340,9 +1340,6 @@ pub enum FromSession {
     Resume(SessionRef),
     /// Begin a session of its own with that one's history, and leave that one as it is.
     Fork(SessionRef),
-    /// The same for a session agentmux did not start: of the turn's own directory, and up to the
-    /// last turn it completed, since its own CLI may be running another.
-    ForkNative(SessionRef),
 }
 
 impl FromSession {
@@ -1350,15 +1347,7 @@ impl FromSession {
     #[must_use]
     pub const fn session(&self) -> &SessionRef {
         match self {
-            Self::Resume(session) | Self::Fork(session) | Self::ForkNative(session) => session,
-        }
-    }
-
-    /// The saved session, when it is a consultation's, so that where it was saved is known.
-    pub(crate) const fn of_consultation(&self) -> Option<&SessionRef> {
-        match self {
-            Self::Resume(session) | Self::Fork(session) => Some(session),
-            Self::ForkNative(_) => None,
+            Self::Resume(session) | Self::Fork(session) => session,
         }
     }
 
@@ -1366,7 +1355,7 @@ impl FromSession {
     pub(crate) const fn resumed(&self) -> Option<&SessionRef> {
         match self {
             Self::Resume(session) => Some(session),
-            Self::Fork(_) | Self::ForkNative(_) => None,
+            Self::Fork(_) => None,
         }
     }
 }
@@ -1954,6 +1943,9 @@ pub(crate) struct LaunchRequest<'a> {
     pub(crate) read_dirs: &'a [PathBuf],
     /// The delegate's own session the turn takes up, when it does.
     pub(crate) from_session: Option<&'a FromSession>,
+    /// The session agentmux did not start that the turn begins as a fork of, which only a Codex
+    /// turn over the app-server is asked to do.
+    pub(crate) native_source: Option<&'a SessionRef>,
     /// The isolation the turn runs under.
     pub(crate) isolation: Isolation,
     /// The CLI's version, as it printed it, or `None` when it could not say.

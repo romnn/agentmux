@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::accounting::{ReadSpend, Scope, Tokens};
+use crate::appserver::ThreadSource;
 use crate::config::PermissionRefusal;
 use crate::delegate::{
     CredentialVars, Delegate, DelegateError, DriverPlan, Effort, FromSession, Invocation,
@@ -59,6 +60,7 @@ pub(crate) fn prepare(
         turn,
         cwd,
         from_session,
+        native_source,
         isolation,
         cli_version,
         driver,
@@ -82,7 +84,10 @@ pub(crate) fn prepare(
                 network_access: permissions.network_access,
             },
             cwd: cwd.to_path_buf(),
-            from_session: from_session.cloned(),
+            from_session: native_source.map_or_else(
+                || from_session.map(ThreadSource::from),
+                |session| Some(ThreadSource::ForkNative(session.clone())),
+            ),
             billing: invocation.billing(),
             turn_dir: turn.root.clone(),
         };
@@ -371,7 +376,7 @@ pub(crate) fn codex_args(
     if let Some(from) = plan.from_session {
         let command = match from {
             FromSession::Resume(_) => "resume",
-            FromSession::Fork(_) | FromSession::ForkNative(_) => "fork",
+            FromSession::Fork(_) => "fork",
         };
         args.push(command.to_owned());
         args.push(from.session().as_str().to_owned());

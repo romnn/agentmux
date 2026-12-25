@@ -303,7 +303,7 @@ async fn setup(
                 .await?;
             (session, response.config_options)
         }
-        Some(FromSession::Fork(session) | FromSession::ForkNative(session)) => {
+        Some(FromSession::Fork(session)) => {
             let response = connection
                 .send_request(wire::ForkSessionRequest::new(
                     session.as_str().to_owned(),

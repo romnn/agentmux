@@ -85,7 +85,11 @@ fn header(meta: &Meta) -> String {
                 layout::FORKED_FROM
             ),
             ForkOrigin::Session { .. } => {
-                writeln!(text, "; this transcript does not hold its history")
+                writeln!(
+                    text,
+                    "; this transcript does not hold its history, and the usage under each turn \
+                 includes what it had used"
+                )
             }
         };
     }
