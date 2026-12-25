@@ -82,14 +82,20 @@ impl Dialog {
     }
 
     /// The dialog as the transcript shows it.
+    ///
+    /// What it holds beside its question is shown only when the caller is asked: an `editor` opens
+    /// with the text to edit, which is nobody's business otherwise.
     pub(super) fn prompt(self) -> QuestionPrompt {
+        let asked = self.asks_the_caller();
+        let placeholder = self.placeholder.filter(|_| asked);
+        let prefill = self.prefill.filter(|_| asked);
         let title = self.title.map(|title| {
             let unmarked = title.strip_prefix(MARKER).map(str::to_owned);
             unmarked.unwrap_or(title)
         });
-        let line = [title, self.message, self.placeholder];
+        let line = [title, self.message, placeholder];
         let line = line.into_iter().flatten().collect::<Vec<_>>().join(": ");
-        let title = [Some(line), self.prefill];
+        let title = [Some(line), prefill];
         let title = title.into_iter().flatten().collect::<Vec<_>>();
         let mut options = self.options;
         if self.method == "confirm" {

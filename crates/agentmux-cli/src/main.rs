@@ -106,7 +106,7 @@ async fn steer(store: &RunStore, args: &SteerArgs, json: bool) -> Result<()> {
         };
         (
             store.answer_question(args.run_id.id(), reply).await?,
-            "the delegate accepted the question reply",
+            "sent the delegate the question reply",
         )
     } else if let Some(number) = args.turn {
         let target = store.pin_turn(args.run_id.id(), Some(number))?;

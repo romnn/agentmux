@@ -60,7 +60,8 @@ enum Event {
     #[serde(rename = "agentmux.answer")]
     Answer {
         id: String,
-        text: String,
+        #[serde(default)]
+        value: Option<String>,
     },
     /// The driver's: a held dialog it declined, since nobody answered in time or the turn was
     /// cancelled.
@@ -298,9 +299,9 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                     .extend(note_of(&event).map(Message::synthetic));
             }
             Event::ExtensionUiRequest(dialog) => fold_declined(&mut turn, dialog),
-            event @ (Event::Question { .. }
-            | Event::Answer { .. }
-            | Event::QuestionClosed { .. }) => fold_question(&mut turn, event),
+            Event::Question { dialog } => fold_held(&mut turn, dialog),
+            Event::Answer { id, value } => fold_reply(&mut turn, &id, value),
+            Event::QuestionClosed { id } => fold_unanswered(&mut turn, &id),
             Event::CompactionEnd {
                 result: Some(Reported { usage: Some(spent) }),
             } => spent.add_to(&mut usage),
@@ -362,24 +363,30 @@ fn fold_declined(turn: &mut Turn, dialog: Dialog) {
     )));
 }
 
-/// Show a dialog the driver held for the caller, and what became of it.
-fn fold_question(turn: &mut Turn, event: Event) {
-    match event {
-        Event::Question { dialog } => {
-            let id = dialog.id.clone();
-            turn.record_questions(vec![dialog.prompt()], None, Some(&id));
-        }
-        Event::Answer { id, text } => {
-            turn.close_question(&id);
-            turn.record_steer(text);
-        }
-        Event::QuestionClosed { id } => {
-            turn.close_question(&id);
-            turn.messages.push(Message::synthetic(
-                "the question was closed without an answer".to_owned(),
-            ));
-        }
-        _ => {}
+/// Show a dialog the driver held for the caller, which takes a reply until one of the two below.
+fn fold_held(turn: &mut Turn, dialog: Dialog) {
+    let id = dialog.id.clone();
+    turn.record_questions(vec![dialog.prompt()], None, Some(&id));
+}
+
+/// Show the caller's answer to the held dialog `id`, or its decline, by the question's number,
+/// since several can be open at once.
+fn fold_reply(turn: &mut Turn, id: &str, value: Option<String>) {
+    if let Some(number) = turn.close_question(id) {
+        let answer = value.map_or_else(
+            || "declined".to_owned(),
+            |value| Value::from(vec![value]).to_string(),
+        );
+        turn.record_steer(format!("Answer to delegate question {number}: {answer}"));
+    }
+}
+
+/// Show that nobody answered the held dialog `id`.
+fn fold_unanswered(turn: &mut Turn, id: &str) {
+    if let Some(number) = turn.close_question(id) {
+        turn.messages.push(Message::synthetic(format!(
+            "delegate question {number} was closed without an answer"
+        )));
     }
 }
 

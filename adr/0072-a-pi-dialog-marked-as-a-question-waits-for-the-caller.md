@@ -36,7 +36,7 @@ It holds one only while the turn's model run is on.
 Before that a caller's answer is refused, while pi would answer nothing until the dialog closed.
 
 **It ends as the other delegates' questions do.**
-The caller answers or declines it with `steer --reply-to`, and it is declined after two minutes, or as soon as pi stops waiting when that is sooner.
+The caller answers or declines it with `steer --reply-to`, and it is declined after two minutes, or after the dialog's own `timeout` when that is shorter, counted from when the driver read it.
 An answer is served while pi has not answered a steer, since an extension that looks at the steer first may be the one that asks.
 A cancellation declines the held dialogs together with its `abort`.
 
@@ -46,5 +46,7 @@ The answer to a `select` must be one of its options: pi would hand the extension
 ## Consequences
 
 - An extension that wants to ask in both places marks its titles only under agentmux, which `AGENTMUX_DELEGATE` in its environment tells it.
-- An answer sent in the instant pi gave up on a dialog is reported accepted, and the extension never sees it.
+- An extension can dismiss its own dialog early, which pi does not report.
+  The question then stays open here until its time is up, and an answer to it is sent and never read.
+  So `steer` says that a reply was sent, not that the delegate took it.
 - An extension that marks a request for permission has the caller asked for it.

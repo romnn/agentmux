@@ -326,8 +326,8 @@ fn an_extensions_messages_are_not_taken_for_steers() -> Result<()> {
 /// A dialog its extension marked as a question waits for the caller, here while pi has not answered
 /// a steer because an input hook asks about it first.
 /// An answer that is none of its options leaves it open, one that is goes to pi, and one nobody
-/// answers before pi stops waiting is closed; a guard's dialog with the same words is declined at
-/// once.
+/// answers before pi stops waiting is closed first; a guard's dialog with the same words is declined
+/// at once.
 #[gtest]
 fn a_marked_dialog_waits_for_the_callers_answer() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
@@ -413,7 +413,7 @@ fn a_marked_dialog_waits_for_the_callers_answer() -> Result<()> {
         .collect();
     expect_that!(
         responses,
-        unordered_elements_are![
+        elements_are![
             eq(&&json!({"type": "extension_ui_response", "id": "guard", "cancelled": true})),
             eq(&&json!({"type": "extension_ui_response", "id": "brief", "cancelled": true})),
             eq(&&json!({"type": "extension_ui_response", "id": "asked", "value": "Postgres"})),
@@ -450,13 +450,16 @@ fn a_cancellation_declines_the_dialogs_that_wait() -> Result<()> {
             "title": "[agentmux:question] Revise the draft", "prefill": "A draft.",
         })
     };
+    let guard = json!({
+        "type": "extension_ui_request", "id": "guard", "method": "confirm", "title": "Allow it?",
+    });
     let script = set_up_then("high", move |command| {
         match (command["type"].as_str(), command["id"].as_str()) {
-            (Some("steer"), _) => {
-                if std::fs::write(&marker, "").is_err() {
-                    return Vec::new();
-                }
-                vec![editor("first")]
+            (Some("steer"), _) => vec![editor("first"), guard.clone()],
+            // The driver holds the first by the time it has declined this one.
+            (Some("extension_ui_response"), Some("guard")) => {
+                let _ = std::fs::write(&marker, "");
+                Vec::new()
             }
             (Some("extension_ui_response"), Some("first")) => vec![editor("second")],
             (Some("extension_ui_response"), Some("second")) => {
@@ -469,13 +472,19 @@ fn a_cancellation_declines_the_dialogs_that_wait() -> Result<()> {
     let driven = run(&plan, script)?;
 
     assert_that!(driven.outcome, eq(&DriverOutcome::Cancelled));
+    assert_that!(driven.command_types(), contains(eq("abort")));
+    let declined = |id: &str| json!({"type": "extension_ui_response", "id": id, "cancelled": true});
     assert_that!(
-        driven.command_types(),
-        contains_each![
-            eq("abort"),
-            eq("extension_ui_response"),
-            eq("extension_ui_response")
-        ]
+        driven.commands,
+        contains_each![eq(&declined("first")), eq(&declined("second"))]
+    );
+    // Only the first was held.
+    assert_that!(driven.captured("agentmux.question"), len(eq(1)));
+    assert_that!(
+        driven.captured("agentmux.question.closed"),
+        elements_are![eq(
+            &json!({"type": "agentmux.question.closed", "id": "first"})
+        )]
     );
     Ok(())
 }

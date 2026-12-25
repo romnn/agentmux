@@ -817,7 +817,7 @@ impl AgentMux {
                     .map_err(|error| run_error(&error))?;
                 Ok(text(indoc::formatdoc!(
                     "
-                        replied: the delegate accepted the question reply
+                        replied: sent the delegate the question reply
                         {}",
                     render::status(&status)
                 )))

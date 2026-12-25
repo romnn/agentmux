@@ -576,12 +576,7 @@ impl TurnDriver<'_> {
             self.write_steer_reply(claim, &reject(&reason));
             return Err(reason);
         }
-        let words = value.map_or_else(|| "declined".to_owned(), |value| json!([value]).to_string());
-        let answer = json!({
-            "type": "agentmux.answer",
-            "id": id,
-            "text": format!("Answer to delegate question: {words}"),
-        });
+        let answer = json!({"type": "agentmux.answer", "id": id, "value": value});
         self.record(&answer.to_string())?;
         self.write_steer_reply(claim, &SteerReply::Accepted);
         Ok(())
@@ -854,15 +849,13 @@ impl TurnDriver<'_> {
                     self.timeouts.setup_response
                 ));
             }
-            let now = Instant::now();
-            self.close_dialogs(|held| now >= held.expires)?;
             if self.run_started {
                 self.serve_mailbox()?;
             }
         }
     }
 
-    /// Serve the caller's oldest request.
+    /// Serve the caller's oldest request, once the dialogs nobody answered in time are closed.
     ///
     /// An answer is served while pi has not answered a steer, too: an extension that looks at the
     /// steer first may be waiting for it.
@@ -872,6 +865,9 @@ impl TurnDriver<'_> {
         } else {
             self.mailbox.claim_answer()
         };
+        // After the claim, so an answer never goes to a dialog that is past its time.
+        let now = Instant::now();
+        self.close_dialogs(|held| now >= held.expires)?;
         let Some(claim) = claim else {
             return Ok(());
         };

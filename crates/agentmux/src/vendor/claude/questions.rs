@@ -210,7 +210,7 @@ impl QuestionFold {
                     let Some(request_id) = self.pending.remove(id) else {
                         continue;
                     };
-                    if !turn.close_question(&request_id) {
+                    if turn.close_question(&request_id).is_none() {
                         continue;
                     }
                     if let Some(answers) = event.pointer("/tool_use_result/answers") {

@@ -117,7 +117,7 @@ pub(super) fn fold_open(turn: &mut Turn, event: &Value) {
 
 pub(super) fn fold_close(turn: &mut Turn, event: &Value) {
     if let Some(id) = event.pointer("/data/id").and_then(Value::as_str)
-        && turn.close_question(id)
+        && turn.close_question(id).is_some()
         && let Some(answer) = event.pointer("/data/answer")
     {
         turn.record_steer(format!("Answer to delegate question: {answer}"));
