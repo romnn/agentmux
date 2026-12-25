@@ -1197,13 +1197,14 @@ fn unsaved_session_store(
     Some(store)
 }
 
-/// Write the plan a turn's driver runs under where that driver reads it.
-fn write_driver_plan(turn: &TurnDir, plan: &DriverPlan) -> Result<(), RunError> {
+/// Write the plan a turn's driver runs under, if it has one, where that driver reads it.
+fn write_driver_plan(turn: &TurnDir, plan: Option<&DriverPlan>) -> Result<(), RunError> {
     match plan {
-        DriverPlan::Agy(plan) => write_json(&turn.agy_plan_path(), plan),
-        DriverPlan::Codex(plan) => write_json(&turn.app_server_plan_path(), plan),
-        DriverPlan::Pi(plan) => write_json(&turn.pi_plan_path(), plan),
-        DriverPlan::Opencode(plan) => write_json(&turn.opencode_plan_path(), plan),
+        None => Ok(()),
+        Some(DriverPlan::Agy(plan)) => write_json(&turn.agy_plan_path(), plan),
+        Some(DriverPlan::Codex(plan)) => write_json(&turn.app_server_plan_path(), plan),
+        Some(DriverPlan::Pi(plan)) => write_json(&turn.pi_plan_path(), plan),
+        Some(DriverPlan::Opencode(plan)) => write_json(&turn.opencode_plan_path(), plan),
     }
 }
 
@@ -1360,9 +1361,7 @@ impl RunStore {
                 images: &images,
             },
         )?;
-        if let Some(driver_plan) = &driver_plan {
-            write_driver_plan(turn, driver_plan)?;
-        }
+        write_driver_plan(turn, driver_plan.as_ref())?;
 
         let unsaved_session_store =
             unsaved_session_store(admitted.vendor(), config_dir.as_deref(), meta, index);
