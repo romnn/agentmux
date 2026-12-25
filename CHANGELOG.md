@@ -80,6 +80,9 @@
 - **A late answer to a Claude question is refused at once after Claude's first result, too,** where its
   caller waited 15 seconds to be told that it was not picked up.
 
+- **A slow opencode start no longer fails the turn:** one answer that took longer than three seconds
+  ended it, although the setup has two minutes.
+
 - **A question agy asks over ACP can be answered while the turn runs,** with `steer --reply-to` as for
   Claude and opencode, where it was declined at once; the transcript shows its options.
 

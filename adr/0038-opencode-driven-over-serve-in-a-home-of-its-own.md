@@ -55,6 +55,8 @@ A store without a driver refuses an opencode launch with `DelegateError::Opencod
 Its HTTP client is `ureq` without TLS, proxies or redirects, and every request is bounded by the
 deadline of the step under way: the setup, opencode taking the question, or the cancellation's
 grace.
+Once the question is sent, three seconds bound it too, so that the driver goes on seeing events,
+steers and a cancellation.
 The store never asks opencode its version, which would run it in the user's own home; the driver's
 release check below stands in for it.
 Its supervisor plan carries no automatic resume, because opencode retries a failed provider call
@@ -99,8 +101,9 @@ variants or `default`; either mistake fails naming what opencode offers.
 A first turn creates the session under an id agentmux picks, with a title, so no model call names
 it, and with read-only rules: deny everything, then allow `read`, `grep` and `glob`.
 A follow-up gets the session its plan names, and fails when opencode has none.
-All of it is done within the setup deadline, and a cancellation stops it at the next request; a
-question the setup left no time for is not sent.
+All of it is done within the setup deadline, which a slow answer only uses up, and a cancellation
+stops it at once, also while an answer is awaited; a question the setup left no time for is not
+sent.
 
 **The capture is the session's events, and the driver records what it decided from them.**
 Every event of the turn's session is kept as opencode sent it, deltas included, so an answer the

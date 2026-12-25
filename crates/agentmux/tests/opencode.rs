@@ -151,6 +151,16 @@ fn run(plan: &OpencodePlan, script: Script) -> Result<DriverRun> {
 
 /// [`run`], with the driver holding `key` as the provider's.
 fn run_keyed(plan: &OpencodePlan, script: Script, key: &str) -> Result<DriverRun> {
+    run_within(Duration::from_secs(1), plan, script, key)
+}
+
+/// [`run_keyed`], with `setup_response` as the setup's deadline.
+fn run_within(
+    setup_response: Duration,
+    plan: &OpencodePlan,
+    script: Script,
+    key: &str,
+) -> Result<DriverRun> {
     let listener = TcpListener::bind("127.0.0.1:0").or_fail()?;
     let port = listener.local_addr().or_fail()?.port();
     let (received, requests) = channel();
@@ -172,7 +182,7 @@ fn run_keyed(plan: &OpencodePlan, script: Script, key: &str) -> Result<DriverRun
                 scope.spawn(move || server.answer(connection));
             }
         });
-        let driven = drive(plan, port, key);
+        let driven = drive(setup_response, plan, port, key);
         done.store(true, Ordering::SeqCst);
         let _ = events.send(Value::Null);
         let _ = TcpStream::connect(("127.0.0.1", port));
@@ -187,7 +197,12 @@ fn run_keyed(plan: &OpencodePlan, script: Script, key: &str) -> Result<DriverRun
 
 /// Run the driver against the scripted server on `port`, returning how the turn ended and its
 /// capture.
-fn drive(plan: &OpencodePlan, port: u16, key: &str) -> Result<(DriverOutcome, String)> {
+fn drive(
+    setup_response: Duration,
+    plan: &OpencodePlan,
+    port: u16,
+    key: &str,
+) -> Result<(DriverOutcome, String)> {
     let (from_server, mut announce) = std::io::pipe().or_fail()?;
     writeln!(announce, r#"{{"url":"http://127.0.0.1:{port}"}}"#).or_fail()?;
     let mut capture = Vec::new();
@@ -200,7 +215,7 @@ fn drive(plan: &OpencodePlan, port: u16, key: &str) -> Result<(DriverOutcome, St
         Some(key),
         &mut || false,
         DriverTimeouts {
-            setup_response: Duration::from_secs(1),
+            setup_response,
             interrupt_completion: Duration::from_secs(2),
             steer_settlement: Duration::from_millis(300),
         },
@@ -401,8 +416,9 @@ fn a_steer_the_turn_ends_without_is_rejected() -> Result<()> {
     Ok(())
 }
 
-/// A cancellation seen during the setup stops it at the next request: a follow-up that reads its
-/// inbox as the caller cancels deletes nothing, sends no question, and ends cancelled.
+/// A cancellation during the setup stops it while opencode has yet to answer: a follow-up that
+/// waits for its inbox as the caller cancels deletes nothing, sends no question, and ends
+/// cancelled.
 #[gtest]
 fn a_cancel_during_the_setup_sends_nothing_more() -> Result<()> {
     let dir = tempfile::tempdir().or_fail()?;
@@ -415,6 +431,8 @@ fn a_cancel_during_the_setup_sends_nothing_more() -> Result<()> {
         move |request, _| {
             if request.is("GET", &inbox) {
                 let _ = std::fs::write(&marker, "");
+                // Longer than the test's setup deadline, which would fail the turn.
+                std::thread::sleep(Duration::from_millis(1500));
                 return (200, json!({"data": [{"id": "msg_agentmux_old"}]}));
             }
             (204, Value::Null)
@@ -696,6 +714,32 @@ fn a_plugin_event_with_a_session_of_its_own_is_dropped() -> Result<()> {
 
     expect_that!(driven.outcome, eq(&DriverOutcome::TurnEnded));
     expect_that!(driven.captured("rpc.progress"), is_empty());
+    Ok(())
+}
+
+/// A slow answer during the setup only uses up the setup's time: the request that creates the
+/// session is waited for past the few seconds a later request gets, and is sent once.
+#[gtest]
+fn a_slow_answer_during_the_setup_is_waited_for() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let mut set_up = set_up_then(|_, _| (404, Value::Null));
+    let script: Script = Box::new(move |request, events| {
+        if request.is("POST", "/api/session") {
+            std::thread::sleep(Duration::from_millis(3500));
+        }
+        let answer = set_up(request, events);
+        if request.path.ends_with("/prompt") {
+            let _ = events.send(event("session.execution.succeeded", &json!({})));
+        }
+        answer
+    });
+
+    let driven = run_within(Duration::from_secs(60), &plan, script, KEY)?;
+
+    expect_that!(driven.outcome, eq(&DriverOutcome::TurnEnded));
+    let created = |call: &&String| call.as_str() == "POST /api/session";
+    expect_that!(driven.calls().iter().filter(created).count(), eq(1));
     Ok(())
 }
 
