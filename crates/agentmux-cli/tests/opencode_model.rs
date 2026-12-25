@@ -202,6 +202,16 @@ async fn an_opencode_turn_that_dies_is_resumed() -> Result<()> {
     lifecycle::die_mid_turn(&agentmux, &endpoint, &gate, &checkout, &DELEGATE).await
 }
 
+/// opencode is shown the images attached to a question; see [`lifecycle::attach_an_image`].
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs opencode installed; CI's opencode job runs it"]
+async fn an_opencode_question_carries_its_images() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, endpoint, checkout) = harness(root.path(), Gate::default())?;
+    lifecycle::attach_an_image(&agentmux, &endpoint, &checkout, &DELEGATE, &[]).await
+}
+
 /// An opencode consultation continues in a fresh one that reads its transcript; see
 /// [`lifecycle::continue_fresh`].
 #[gtest]

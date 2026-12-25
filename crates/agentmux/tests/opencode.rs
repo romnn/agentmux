@@ -556,6 +556,48 @@ fn no_interrupt_is_sent_before_opencode_takes_the_question() -> Result<()> {
     Ok(())
 }
 
+/// Images go to opencode with the question, and a model it lists as taking none is not asked,
+/// since opencode would leave them out.
+#[gtest]
+fn images_go_only_to_a_model_that_takes_them() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let kept = dir.path().join("attachments");
+    std::fs::create_dir(&kept).or_fail()?;
+    std::fs::write(kept.join("1.png"), "PNG").or_fail()?;
+    let run_with = |input: Value| {
+        let mut set_up = set_up_then(|_, _| (404, Value::Null));
+        run(
+            &plan,
+            Box::new(move |request, events| {
+                let (status, mut answer) = set_up(request, events);
+                if request.is("GET", "/api/model") {
+                    answer["data"][0]["capabilities"] = json!({"input": input});
+                }
+                if request.path.ends_with("/prompt") {
+                    let _ = events.send(event("session.execution.succeeded", &json!({})));
+                }
+                (status, answer)
+            }),
+        )
+    };
+
+    let asked = run_with(json!(["text", "image/png"]))?;
+    expect_that!(asked.outcome, eq(&DriverOutcome::TurnEnded));
+    expect_that!(
+        asked.requests.last().map(|prompt| &prompt.body["files"]),
+        some(eq(&json!([{"uri": "data:image/png;base64,UE5H"}])))
+    );
+
+    let refused = run_with(json!(["text"]))?;
+    expect_that!(
+        refused.outcome,
+        matches_pattern!(DriverOutcome::Failed(contains_substring("takes no images")))
+    );
+    expect_that!(refused.calls(), not(contains(ends_with("/prompt"))));
+    Ok(())
+}
+
 /// A run of the session that ends before opencode took the question was not the question's, so it
 /// fails the turn rather than completing it.
 #[gtest]

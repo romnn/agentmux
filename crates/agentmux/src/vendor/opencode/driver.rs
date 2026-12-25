@@ -41,6 +41,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::attachment::{self, KeptImage};
 use crate::config::NamedProvider;
 use crate::delegate::{Billing, Effort, ModelId, SessionRef};
 use crate::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply, SteerRequest};
@@ -63,6 +64,12 @@ pub const MESSAGE_PREFIX: &str = "msg_agentmux_";
 
 /// The longest one request to opencode may take, so the driver sees a cancellation within it.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The most of an answer that is read, in bytes.
+///
+/// opencode repeats a question's images in its answer to the prompt and in the inbox, where a
+/// question that was never taken waits.
+const RESPONSE_LIMIT: u64 = 64 << 20;
 
 /// The provider package opencode 2.4.1 drives an OpenAI-compatible endpoint with.
 const OPENAI_COMPATIBLE: &str = "@opencode/ai/providers/openai-compatible";
@@ -610,6 +617,8 @@ impl TurnDriver<'_> {
         let mut response = self.agent.run(request).map_err(|err| failed(&err))?;
         let text = response
             .body_mut()
+            .with_config()
+            .limit(RESPONSE_LIMIT)
             .read_to_string()
             .map_err(|err| failed(&err))?;
         let status = response.status().as_u16();
@@ -763,6 +772,7 @@ impl TurnDriver<'_> {
                 offered.join(", ")
             )));
         };
+        self.refuse_model_without_images(&model)?;
         let mut model_ref = serde_json::Map::new();
         model_ref.insert("providerID".to_owned(), json!(text(&model, "providerID")));
         model_ref.insert("id".to_owned(), json!(text(&model, "id")));
@@ -859,13 +869,56 @@ impl TurnDriver<'_> {
         Ok(())
     }
 
+    /// The images kept with the turn's question.
+    fn images(&self) -> Result<Vec<KeptImage>, Stop> {
+        attachment::kept(&self.plan.turn()).map_err(|error| unreadable_images(&error))
+    }
+
+    /// Fail the setup of a turn asked with images when opencode lists `model` as one that takes
+    /// none.
+    ///
+    /// opencode would put a line of text in an image's place, and the model answer without having
+    /// seen it.
+    /// A listed kind can name a format too, such as `image/png`; opencode asks only how it begins.
+    fn refuse_model_without_images(&self, model: &Value) -> Result<(), Stop> {
+        let takes_images = model
+            .pointer("/capabilities/input")
+            .and_then(Value::as_array)
+            .is_some_and(|input| {
+                let mut kinds = input.iter().filter_map(Value::as_str);
+                kinds.any(|kind| kind.starts_with("image"))
+            });
+        if takes_images || self.images()?.is_empty() {
+            return Ok(());
+        }
+        Err(Stop::Failed(format!(
+            "the model `{}` takes no images, so it would not see the attached ones; ask without \
+             them, or another model",
+            self.plan.model
+        )))
+    }
+
     /// Send the question within the setup deadline, then give opencode as long again to take it.
     ///
     /// Only a refusal fails the turn: a request that broke may still have reached opencode, and
     /// the event stream says whether it took the question.
     fn prompt(&mut self, question: &str) -> Result<(), Stop> {
         let path = format!("/api/session/{}/prompt", self.plan.session.id.as_str());
-        let prompt = json!({"id": self.question_id, "text": question});
+        let mut prompt = serde_json::Map::new();
+        prompt.insert("id".to_owned(), json!(self.question_id));
+        prompt.insert("text".to_owned(), json!(question));
+        let images = self.images()?;
+        if !images.is_empty() {
+            let files = images.iter().map(|image| {
+                let media_type = image.media_type.media_type();
+                Ok(json!({"uri": format!("data:{media_type};base64,{}", image.base64()?)}))
+            });
+            let files = files
+                .collect::<std::io::Result<Vec<_>>>()
+                .map_err(|error| unreadable_images(&error))?;
+            prompt.insert("files".to_owned(), json!(files));
+        }
+        let prompt = Value::Object(prompt);
         // A question the setup left no time for is not sent, so there is nothing to wait for.
         if self.deadline_passed() && !self.notice_cancellation() {
             return Err(Stop::Failed(format!(
@@ -1358,6 +1411,11 @@ fn models(catalog: &Value) -> impl Iterator<Item = &Value> {
 /// A catalog model's name, `provider/id`.
 fn model_name(model: &Value) -> String {
     format!("{}/{}", text(model, "providerID"), text(model, "id"))
+}
+
+/// How a turn whose images cannot be read back ends.
+fn unreadable_images(error: &std::io::Error) -> Stop {
+    Stop::Failed(format!("cannot read the attachments: {error}"))
 }
 
 /// The `type` of an event's data, or nothing.

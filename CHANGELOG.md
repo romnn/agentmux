@@ -13,7 +13,7 @@
   delegate's commands need it, in the MCP parameter and in `--sandbox`'s help.
 
 - **A question can be asked with images,** PNG or JPEG: `--attach` on `start`, `ask` and `follow-up`,
-  and `attachments` on their MCP tools, for `claude`, `codex`, `agy` and `pi` delegates.
+  and `attachments` on their MCP tools.
 
 - **A finished consultation can be forked:** `agentmux fork` and the `fork` tool ask it something in a
   new consultation whose delegate remembers everything, and leave the old one as it is.
