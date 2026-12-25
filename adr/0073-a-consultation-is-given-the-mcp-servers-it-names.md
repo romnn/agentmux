@@ -46,7 +46,7 @@ Forwarding variables by name was left out: what a request's `env` may set would 
 
 - A read-only delegate can write through a server that writes.
   The transcript's header says that a server acts with its own access, and `status` that it is outside the sandbox.
-- What a tool returned is in the transcript, as every tool's result is.
+- What a tool returned is in the turn's `events.jsonl`, not in its transcript, as for Codex's other tools.
 - Codex stops its servers as it exits.
   One that a killed `codex exec` leaves behind is not looked for.
 - A machine file that defines agentmux as a server is not refused.

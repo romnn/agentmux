@@ -838,8 +838,8 @@ loads, no other consultation sees it, and `status` and the transcript name it.
   out of them. Codex passes a server only a few of the environment's variables, so one that needs a
   token has to read it from a file of its own.
 - **A server that does not start fails the turn**, rather than let the delegate answer without it.
-- **Follow-ups keep the server.** Once its definition has changed or gone, a follow-up is refused;
-  `continue-fresh` goes on with the definition as it is now.
+- **Follow-ups keep the server.** Once its definition has changed or gone, a follow-up is refused.
+  `continue-fresh` goes on with a changed definition, and `start --continues` without the server.
 - Do not define agentmux itself.
 
 Why it works this way is in

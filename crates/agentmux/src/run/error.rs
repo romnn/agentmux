@@ -324,8 +324,9 @@ pub enum NotResumable {
     /// The machine file no longer defines an MCP server the consultation was given as it did.
     #[error(
         "consultation {run_id} was given the MCP server `{server}`, which the machine's \
-         agentmux.toml no longer defines as it did then. Restore it, or use `continue_fresh`, \
-         which takes the definition as it is now."
+         agentmux.toml no longer defines as it did then. Restore it, use `continue_fresh` if it is \
+         still defined, which takes the definition as it is now, or go on without it with `start` \
+         and `continues`."
     )]
     McpServerChanged {
         /// Which consultation.
