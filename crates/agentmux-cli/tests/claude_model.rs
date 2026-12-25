@@ -464,7 +464,7 @@ fn harness(dir: &Path, gate: Gate) -> Result<(Agentmux, Endpoint<Heard>, PathBuf
 }
 
 /// The binary on a store under `dir`, whose `[accounts.claude.mock]` reaches the scripted endpoint
-/// at `address`.
+/// at `address` and whose callers may preapprove child agents.
 fn reaching(dir: &Path, address: &str) -> Result<Agentmux> {
     Agentmux::new(
         dir,
@@ -473,6 +473,9 @@ fn reaching(dir: &Path, address: &str) -> Result<Agentmux> {
             base_url = "{address}"
             api_key_env = "MOCK_ANTHROPIC_KEY"
             billing = "api"
+
+            [claude.limits]
+            allowed_tools = ["Agent"]
         "#},
         &wrapper_dir(dir)?,
         [("MOCK_ANTHROPIC_KEY".to_owned(), KEY.to_owned())],

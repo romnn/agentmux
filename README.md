@@ -259,10 +259,11 @@ is right on a machine with one login per vendor and needs no file at all.
 Choosing an account **withholds** that vendor's credential variables from the host environment —
 and from the `[launch]` layer — so an exported `ANTHROPIC_API_KEY` cannot silently outrank the
 account you asked for. That is the whole point: without it a caller believes it switched accounts
-while spending another. With no account named, a Codex delegate follows the host's `CODEX_HOME`; a
-Claude delegate deliberately does not follow the host's `CLAUDE_CONFIG_DIR`, because under Claude
-Code that variable names the launching session's own identity, and runs against the CLI's default
-directory instead.
+while spending another. A `CLAUDE_CODE_OAUTH_TOKEN` in `[launch]` is withheld from a named account
+too; one that is to run on such a token sets it in its own `env`. With no account named, a Codex
+delegate follows the host's `CODEX_HOME`; a Claude delegate deliberately does not follow the host's
+`CLAUDE_CONFIG_DIR`, because under Claude Code that variable names the launching session's own
+identity, and runs against the CLI's default directory instead.
 
 **Two files, two jobs.** A *machine* file — `$AGENTMUX_CONFIG`, `~/.config/agentmux/agentmux.toml`,
 `~/agentmux.toml`, or the platform config directory when it lies under your home — may define

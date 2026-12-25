@@ -23,9 +23,10 @@ The layers above the base each add names someone chose:
 
 - The machine's `[launch]` layer sets literal values (`env`) and forwards named host variables
   (`env_passthrough`).
-- A vendor's credential variables (`CLAUDE_CREDENTIAL_ALLOWLIST`, `CODEX_CREDENTIAL_ALLOWLIST`) are
-  forwarded only when no account is named, and only those that are not billing names; a named
-  account withholds them so it authenticates as itself.
+- The variable that points a vendor's CLI at a relocated login (`delegate::relocated_login_key`) is
+  forwarded only when no account is named.
+- A named account withholds the vendor's credential variables (`delegate::credential_keys`),
+  whichever of these layers set them, so it authenticates as itself.
 - The account's own layer applies its configuration directory, `env` and `env_passthrough`.
 - A request's `env` may set only names the operator allowlisted
   ([0008](0008-request-env-allowlist.md)).

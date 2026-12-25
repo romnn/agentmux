@@ -2213,8 +2213,7 @@ pub(crate) fn base_env(host_env: &BTreeMap<String, String>) -> BTreeMap<String, 
 
 /// The environment variables a vendor reads for its identity, in the order they are documented.
 ///
-/// Forwarded from the host only when no account alias was chosen, and then only those that are
-/// not [billing names](is_billing_env_name).
+/// Withheld when an account alias was chosen.
 /// Choosing an alias means "authenticate as this identity", and a key exported in the launching
 /// agent's own shell would otherwise win over it silently — the caller would believe it had
 /// switched accounts while spending the other one.
@@ -2227,6 +2226,18 @@ pub(crate) fn credential_keys(vendor: Vendor) -> &'static [&'static str] {
         // Every `OPENCODE_*` name is removed from an opencode launch, and agentmux knows none that
         // an ACP agent reads.
         Vendor::Opencode | Vendor::Acp => &[],
+    }
+}
+
+/// The variable that points a vendor's CLI at a login kept elsewhere, for the vendors whose
+/// delegate follows the host's own when no account is named.
+///
+/// Claude's is not followed; [`claude::CREDENTIAL_KEYS`] says why.
+fn relocated_login_key(vendor: Vendor) -> Option<&'static str> {
+    match vendor {
+        Vendor::Codex => Some("CODEX_HOME"),
+        Vendor::Pi => Some("PI_CODING_AGENT_DIR"),
+        Vendor::Claude | Vendor::Agy | Vendor::Opencode => None,
     }
 }
 
@@ -2384,13 +2395,10 @@ fn apply_account(
                 ),
             });
         }
-        for key in credential_keys(vendor) {
-            if is_billing_env_name(key) {
-                continue;
-            }
-            if let Some(value) = host_env.get(*key) {
-                env.insert((*key).to_owned(), value.clone());
-            }
+        if let Some(key) = relocated_login_key(vendor)
+            && let Some(value) = host_env.get(key)
+        {
+            env.insert(key.to_owned(), value.clone());
         }
         return Ok(Billing::Subscription);
     };
