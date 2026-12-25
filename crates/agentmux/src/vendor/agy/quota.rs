@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::delegate::Vendor;
 use crate::quota::{Observation, Origin, PROBE_TIMEOUT, ProbeRequest, spawn_probe};
 
 /// Ask agy's `/usage` command, which it answers locally without spending a turn.

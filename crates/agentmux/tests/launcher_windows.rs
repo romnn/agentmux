@@ -66,7 +66,8 @@ fn what_a_launched_process_starts_has_no_window() -> Result<()> {
     while launcher.reap(launched).is_none() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let read = |path: &std::path::Path| std::fs::read_to_string(path).or_fail();
-    assert_that!(read(&printed)?.trim(), eq("0"), "{}", read(&complained)?);
+    let printed = std::fs::read_to_string(printed).or_fail()?;
+    let complained = std::fs::read_to_string(complained).or_fail()?;
+    assert_that!(printed.trim(), eq("0"), "{complained}");
     Ok(())
 }

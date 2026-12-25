@@ -9,7 +9,6 @@ use codex_app_server_protocol::rollout::{
     EventMsg, RateLimitSnapshot, RateLimitWindow, RolloutItem,
 };
 
-use crate::delegate::Vendor;
 use crate::quota::{Observation, Origin, PROBE_TIMEOUT, ProbeRequest, ProbeTarget, spawn_probe};
 use crate::report::duration;
 use crate::transcript::UsageWindow;
