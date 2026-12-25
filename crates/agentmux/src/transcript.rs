@@ -887,17 +887,18 @@ impl Turn {
         self.messages.push(Message::steer(text));
     }
 
-    /// Close the reply target while keeping the questions it asked.
-    pub(crate) fn close_question(&mut self, request_id: &str) -> bool {
+    /// Close the reply target while keeping the questions it asked, and return the number of the
+    /// first of them, or `None` when it was not open.
+    pub(crate) fn close_question(&mut self, request_id: &str) -> Option<u32> {
         let reply_to = format!("{}:{request_id}", self.index.saturating_add(1));
-        let mut closed = false;
+        let mut first = None;
         for question in &mut self.delegate_questions {
             if question.reply_to.as_ref() == Some(&reply_to) {
                 question.reply_to = None;
-                closed = true;
+                first = first.or(Some(question.number));
             }
         }
-        closed
+        first
     }
 
     /// Whether a hook reopened this turn after the delegate had finished speaking.

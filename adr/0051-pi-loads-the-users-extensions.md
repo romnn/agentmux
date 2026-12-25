@@ -35,6 +35,7 @@ Once pi took a user message nothing matched, a steer it was not seen to take is 
 One rule covers both modes: without extensions every queued entry is a steer.
 
 **An extension's dialog is declined at once**, under its own id, and the fold notes it.
+One its extension marked as a question waits for the caller instead ([0072](0072-a-pi-dialog-marked-as-a-question-waits-for-the-caller.md)).
 **What an extension does before the question's run fails the turn**, saying why: a dialog while pi starts, and a run pi starts before it answered the question `started`, such as the one an extension command the question names starts, whose end would read as the answer's and is kept out of the capture.
 
 ## Consequences

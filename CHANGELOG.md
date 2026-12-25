@@ -61,6 +61,9 @@
 - **A question agy asks over ACP can be answered while the turn runs,** with `steer --reply-to` as for
   Claude and opencode, where it was declined at once; the transcript shows its options.
 
+- **A pi extension can ask the caller:** a dialog whose title begins with `[agentmux:question] ` waits
+  for an answer with `steer --reply-to`, where every dialog was declined at once.
+
 - **`start` and `ask` can take a settled consultation over with another delegate, model or account:**
   with `continues` (`--continues`), the new one reads the old transcript and working tree first.
 

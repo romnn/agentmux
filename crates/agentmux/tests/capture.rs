@@ -1855,6 +1855,55 @@ fn a_pi_extensions_messages_and_dialogs_are_in_the_turn() {
     assert_that!(turn.unrecognised, eq(&UnrecognisedEvents::default()));
 }
 
+/// A pi dialog the driver holds is a question that takes an answer until the driver says that it
+/// got one, and an `editor` shows the text it asks about, which one the driver declined does not,
+/// marked or not.
+#[gtest]
+fn a_held_pi_dialog_takes_an_answer_until_it_got_one() -> Result<()> {
+    let asked = indoc::indoc! {r#"
+        {"type":"agent_start"}
+        {"type":"extension_ui_request","id":"d0","method":"editor","title":"[agentmux:question] Edit the settings","prefill":"mode = 1"}
+        {"type":"agentmux.question","dialog":{"type":"extension_ui_request","id":"d1","method":"editor","title":"[agentmux:question] Revise the draft","prefill":"One.\nTwo."}}
+    "#};
+    let answered = format!(
+        "{asked}{}\n",
+        r#"{"type":"agentmux.answer","id":"d1","value":"Three."}"#
+    );
+    let reply_to = |stream: &str| {
+        let Fold { turn, .. } = stream::fold(Vendor::Pi, 0, "q", stream);
+        let questions = turn.delegate_questions.into_iter();
+        questions
+            .map(|asked| (asked.title, asked.reply_to))
+            .collect::<Vec<_>>()
+    };
+
+    let title = indoc::indoc! {"
+        Revise the draft
+
+        One.
+        Two."};
+    assert_that!(
+        reply_to(asked),
+        elements_are![
+            (eq("[agentmux:question] Edit the settings"), none()),
+            (eq(title), some(eq("1:d1")))
+        ]
+    );
+    assert_that!(
+        reply_to(&answered),
+        elements_are![(anything(), none()), (eq(title), none())]
+    );
+    let Fold { turn, .. } = stream::fold(Vendor::Pi, 0, "q", &answered);
+    let last = turn.messages.last().or_fail()?;
+    assert_that!(last.source, eq(MessageSource::Steer));
+    assert_that!(
+        last.text,
+        eq(r#"Answer to delegate question 2: ["Three."]"#)
+    );
+    assert_that!(turn.unrecognised, eq(&UnrecognisedEvents::default()));
+    Ok(())
+}
+
 /// What a pi turn spent is every usage pi reported, each once: a completed answer's, a
 /// compaction's and a cache refresh's, never a streaming update's running figure; a steer the
 /// driver recorded is the caller's, where pi took it.

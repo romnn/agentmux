@@ -3,8 +3,8 @@
 //! Changes when pi changes the events `pi --mode rpc` writes.
 //!
 //! The capture is every event pi wrote during the turn, except its answers to the driver's
-//! commands, and three records of the driver's own: `session`, once pi has saved the session a
-//! follow-up resumes, `agentmux.steer`, for each steer pi took, and `agentmux.warning`.
+//! commands, and records of the driver's own: `session`, once pi has saved the session a
+//! follow-up resumes, and those whose type begins with `agentmux.`.
 //!
 //! # What this parser knows that pi does not document
 //!
@@ -30,9 +30,10 @@ use crate::stream::{
     Fold, InputTaken, MALFORMED_LINE, TurnInput, classify_reported, complete_lines, report_spend,
 };
 use crate::transcript::{
-    Activity, FailureKind, Message, Outcome, QuestionPrompt, Retry, Role, Turn, UnrecognisedEvents,
-    Usage,
+    Activity, FailureKind, Message, Outcome, Retry, Role, Turn, UnrecognisedEvents, Usage,
 };
+
+use super::dialogs::{self, Dialog};
 
 /// One line of the capture, by its `type`.
 ///
@@ -49,6 +50,24 @@ enum Event {
     #[serde(rename = "agentmux.steer")]
     Steer {
         text: String,
+    },
+    /// The driver's: a dialog it holds for the caller's answer, as pi sent it.
+    #[serde(rename = "agentmux.question")]
+    Question {
+        dialog: Dialog,
+    },
+    /// The driver's: the caller's answer to a held dialog, or its decline.
+    #[serde(rename = "agentmux.answer")]
+    Answer {
+        id: String,
+        #[serde(default)]
+        value: Option<String>,
+    },
+    /// The driver's: a held dialog it declined, since nobody answered in time or the turn was
+    /// cancelled.
+    #[serde(rename = "agentmux.question.closed")]
+    QuestionClosed {
+        id: String,
     },
     /// The driver's: something the turn ran with that differs from what was asked.
     #[serde(rename = "agentmux.warning")]
@@ -132,18 +151,6 @@ enum Event {
     Narration {},
     #[serde(other)]
     Unknown,
-}
-
-/// What an extension asked the user, or told them.
-#[derive(Debug, Deserialize)]
-struct Dialog {
-    method: String,
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default)]
-    message: Option<String>,
-    #[serde(default)]
-    options: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -291,7 +298,10 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                 turn.messages
                     .extend(note_of(&event).map(Message::synthetic));
             }
-            Event::ExtensionUiRequest(dialog) => fold_dialog(&mut turn, dialog),
+            Event::ExtensionUiRequest(dialog) => fold_declined(&mut turn, dialog),
+            Event::Question { dialog } => fold_held(&mut turn, dialog),
+            Event::Answer { id, value } => fold_reply(&mut turn, &id, value),
+            Event::QuestionClosed { id } => fold_unanswered(&mut turn, &id),
             Event::CompactionEnd {
                 result: Some(Reported { usage: Some(spent) }),
             } => spent.add_to(&mut usage),
@@ -341,36 +351,43 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
     }
 }
 
-fn fold_dialog(turn: &mut Turn, dialog: Dialog) {
-    let Dialog {
-        method,
-        title,
-        message,
-        mut options,
-    } = dialog;
-    if !matches!(method.as_str(), "select" | "confirm" | "input" | "editor") {
+/// Show a dialog the driver declined at once.
+fn fold_declined(turn: &mut Turn, dialog: Dialog) {
+    if !dialogs::waits(&dialog.method) {
         return;
     }
-    let title = [title, message]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(": ");
-    if method == "confirm" {
-        options.extend(["Yes".to_owned(), "No".to_owned()]);
-    }
-    turn.record_questions(
-        vec![QuestionPrompt {
-            title,
-            options,
-            multiple: false,
-        }],
-        None,
-        None,
-    );
+    let method = dialog.method.clone();
+    turn.record_questions(vec![dialog.prompt()], None, None);
     turn.messages.push(Message::synthetic(format!(
         "a pi extension opened a `{method}` dialog. Pi dialogs are declined."
     )));
+}
+
+/// Show a dialog the driver held for the caller, which takes a reply until one of the two below.
+fn fold_held(turn: &mut Turn, dialog: Dialog) {
+    let id = dialog.id.clone();
+    turn.record_questions(vec![dialog.question()], None, Some(&id));
+}
+
+/// Show the caller's answer to the held dialog `id`, or its decline, by the question's number,
+/// since several can be open at once.
+fn fold_reply(turn: &mut Turn, id: &str, value: Option<String>) {
+    if let Some(number) = turn.close_question(id) {
+        let answer = value.map_or_else(
+            || "declined".to_owned(),
+            |value| Value::from(vec![value]).to_string(),
+        );
+        turn.record_steer(format!("Answer to delegate question {number}: {answer}"));
+    }
+}
+
+/// Show that nobody answered the held dialog `id`.
+fn fold_unanswered(turn: &mut Turn, id: &str) {
+    if let Some(number) = turn.close_question(id) {
+        turn.messages.push(Message::synthetic(format!(
+            "delegate question {number} was closed without an answer"
+        )));
+    }
 }
 
 /// What an extension added to the conversation, a user message no steer claimed or a custom one,

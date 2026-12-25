@@ -40,7 +40,9 @@ fallback for older CLIs. Ordinary steering still ends at the first result.
 question keeps taking an ordinary steer or follow-up. Pi's four extension dialog methods also
 carry guards, and the RPC has no way to distinguish those from a conversational question
 ([0051](0051-pi-loads-the-users-extensions.md)). The driver declines them while the fold records
-their prompts. Startup dialogs still fail the turn because Pi cannot yet read the decline.
+their prompts, except one the extension marked as a question
+([0072](0072-a-pi-dialog-marked-as-a-question-waits-for-the-caller.md)). Startup dialogs still fail
+the turn because Pi cannot yet read the decline.
 
 A loopback provider reproduces agy 1.5.22's headless `ask_question` behavior. Its step update omits
 the prompt and agy records the native answer as skipped. The conversation transcript has the

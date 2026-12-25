@@ -12,7 +12,7 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use agentmux::delegate::{Billing, Effort, ModelId, SessionRef, Vendor};
-use agentmux::driver::mailbox::{Mailbox, SteerReply};
+use agentmux::driver::mailbox::{Mailbox, QuestionAnswer, QuestionReply, SteerReply, SteerRequest};
 use agentmux::driver::{DriverOutcome, DriverTimeouts};
 use agentmux::stream::{self, Fold};
 use agentmux::transcript::{FailureKind, Outcome};
@@ -319,6 +319,186 @@ fn an_extensions_messages_are_not_taken_for_steers() -> Result<()> {
         contains(eq(
             &json!({"type": "extension_ui_response", "id": "d1", "cancelled": true})
         ))
+    );
+    Ok(())
+}
+
+/// A dialog its extension marked as a question waits for the caller, here while pi has not answered
+/// a steer because an input hook asks about it first.
+/// An answer that is none of its options leaves it open, one that is goes to pi, and one nobody
+/// answers before pi stops waiting is closed first; one the turn ends without is closed with it; a
+/// guard's dialog with the same words is declined at once.
+#[gtest]
+fn a_marked_dialog_waits_for_the_callers_answer() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let mailbox = Mailbox::new(dir.path().join("steer"));
+    let steer = mailbox.submit("steer me").or_fail()?;
+    let dialog = |id: &str, title: &str, more: Value| {
+        let mut dialog = json!({"type": "extension_ui_request", "id": id, "title": title});
+        if let (Some(dialog), Value::Object(more)) = (dialog.as_object_mut(), more) {
+            dialog.extend(more);
+        }
+        dialog
+    };
+    let (submitted, answers) = channel();
+    let mut steered = Value::Null;
+    let mut open = 2;
+    let answering = Mailbox::new(dir.path().join("steer"));
+    let script = set_up_then("high", move |command| {
+        let options = json!({"method": "select", "options": ["Postgres", "SQLite"]});
+        match (command["type"].as_str(), command["id"].as_str()) {
+            (Some("steer"), _) => {
+                steered = command.clone();
+                let brief = json!({"method": "input", "timeout": 1});
+                vec![
+                    dialog(
+                        "asked",
+                        "[agentmux:question] Which database?",
+                        options.clone(),
+                    ),
+                    dialog("brief", "[agentmux:question] Which port?", brief),
+                    // Its extension dismisses this one, which pi does not say.
+                    dialog(
+                        "dismissed",
+                        "[agentmux:question] Which user?",
+                        json!({"method": "editor"}),
+                    ),
+                    dialog("guard", "Which database?", options),
+                ]
+            }
+            // The driver holds the other two by the time it has declined this one.
+            (Some("extension_ui_response"), Some("guard")) => {
+                for answer in ["postgres", "Postgres"] {
+                    let reply = QuestionReply {
+                        reply_to: "1:asked".to_owned(),
+                        answers: Some(vec![QuestionAnswer::Text(answer.to_owned())]),
+                    };
+                    let sent = answering.submit_request(&SteerRequest::Answer { reply });
+                    let _ = submitted.send(sent);
+                }
+                Vec::new()
+            }
+            (Some("extension_ui_response"), _) => {
+                open -= 1;
+                if open > 0 {
+                    return Vec::new();
+                }
+                vec![
+                    answer(&steered, &json!({"disposition": "queued"})),
+                    json!({"type": "message_start", "message": {"role": "user", "content": "steer me"}}),
+                    json!({"type": "agent_settled", "aborted": false}),
+                ]
+            }
+            _ => Vec::new(),
+        }
+    });
+
+    let driven = run(&plan, script)?;
+
+    expect_that!(driven.outcome, eq(&DriverOutcome::TurnEnded));
+    let mut ids = answers
+        .try_iter()
+        .collect::<std::io::Result<Vec<_>>>()
+        .or_fail()?;
+    ids.push(steer);
+    expect_that!(
+        replies(&mailbox, &ids)?,
+        elements_are![
+            matches_pattern!(SteerReply::Rejected {
+                reason: contains_substring("one of the options")
+            }),
+            eq(&SteerReply::Accepted),
+            eq(&SteerReply::Accepted),
+        ]
+    );
+    let response = |id: &str, field: &str, value: Value| {
+        let expected = json!({"type": "extension_ui_response", "id": id, field: value});
+        driven
+            .commands
+            .iter()
+            .position(|command| *command == expected)
+    };
+    expect_that!(
+        response("guard", "cancelled", true.into()),
+        some(anything())
+    );
+    // The one pi stops waiting for is closed before the other gets its answer.
+    let closed = response("brief", "cancelled", true.into()).or_fail()?;
+    let answered = response("asked", "value", "Postgres".into()).or_fail()?;
+    expect_that!(closed, lt(answered));
+    let unanswered = |id: &str| json!({"type": "agentmux.question.closed", "id": id});
+    expect_that!(
+        driven.captured("agentmux.question.closed"),
+        elements_are![eq(&unanswered("brief")), eq(&unanswered("dismissed"))]
+    );
+
+    // Every question is in the turn, and none still takes an answer.
+    let Fold { turn, .. } = stream::fold(Vendor::Pi, 0, "q", &driven.capture);
+    let asked = turn.delegate_questions.iter();
+    let asked = asked.map(|asked| (asked.title.as_str(), asked.reply_to.as_deref()));
+    expect_that!(
+        asked.collect::<Vec<_>>(),
+        elements_are![
+            eq(&("Which database?", None)),
+            eq(&("Which port?", None)),
+            eq(&("Which user?", None)),
+            eq(&("Which database?", None))
+        ]
+    );
+    Ok(())
+}
+
+/// A cancellation declines the dialog that waits for the caller, since pi's own abort leaves it
+/// open and the run would wait for it, and one that opens after it.
+#[gtest]
+fn a_cancellation_declines_the_dialogs_that_wait() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let mailbox = Mailbox::new(dir.path().join("steer"));
+    mailbox.submit("steer me").or_fail()?;
+    let marker = dir.path().join("cancelling");
+    let editor = |id: &str| {
+        json!({
+            "type": "extension_ui_request", "id": id, "method": "editor",
+            "title": "[agentmux:question] Revise the draft", "prefill": "A draft.",
+        })
+    };
+    let guard = json!({
+        "type": "extension_ui_request", "id": "guard", "method": "confirm", "title": "Allow it?",
+    });
+    let script = set_up_then("high", move |command| {
+        match (command["type"].as_str(), command["id"].as_str()) {
+            (Some("steer"), _) => vec![editor("first"), guard.clone()],
+            // The driver holds the first by the time it has declined this one.
+            (Some("extension_ui_response"), Some("guard")) => {
+                let _ = std::fs::write(&marker, "");
+                Vec::new()
+            }
+            (Some("extension_ui_response"), Some("first")) => vec![editor("second")],
+            (Some("extension_ui_response"), Some("second")) => {
+                vec![json!({"type": "agent_settled", "aborted": true})]
+            }
+            _ => Vec::new(),
+        }
+    });
+
+    let driven = run(&plan, script)?;
+
+    assert_that!(driven.outcome, eq(&DriverOutcome::Cancelled));
+    assert_that!(driven.command_types(), contains(eq("abort")));
+    let declined = |id: &str| json!({"type": "extension_ui_response", "id": id, "cancelled": true});
+    assert_that!(
+        driven.commands,
+        contains_each![eq(&declined("first")), eq(&declined("second"))]
+    );
+    // Only the first was held.
+    assert_that!(driven.captured("agentmux.question"), len(eq(1)));
+    assert_that!(
+        driven.captured("agentmux.question.closed"),
+        elements_are![eq(
+            &json!({"type": "agentmux.question.closed", "id": "first"})
+        )]
     );
     Ok(())
 }

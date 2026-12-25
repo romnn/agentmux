@@ -14,7 +14,8 @@
 //!                                        <-  queue_update: the steer as pi will deliver it
 //!                                        <-  message_start (user): a steer was taken, when its text
 //!                                            is the oldest steer's
-//!                                        <-  extension_ui_request (a dialog): answered declined
+//!                                        <-  extension_ui_request (a dialog): declined, or held
+//!                                            for the caller when it is marked as a question
 //!   abort (when `cancelling`)            ->
 //!                                        <-  agent_settled: the turn is over
 //!   close stdin, wait for exit, stop what it left running
@@ -28,7 +29,10 @@
 //! names: pi expands a prompt template in it, and an extension may rewrite it.
 //! It is recorded and answered as accepted then.
 //! Any other user message is an extension's, which the fold shows as such.
-//! An extension's dialog is answered declined at once, since no one is there to answer it.
+//! An extension's dialog is declined at once, since it can be a guard's, unless the extension
+//! marked it as a question ([`super::dialogs`]).
+//! That one waits for the caller's answer through the mailbox, for as long as a question may.
+//! pi confirms no answer, so one is accepted once it is sent and recorded.
 //! A steer pi has not taken when the turn settles never will be, and is rejected; pi would only
 //! hold it for a later prompt that never comes.
 //!
@@ -45,13 +49,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::delegate::{Billing, Effort, ModelId, SessionRef};
-use crate::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply};
+use crate::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply, SteerRequest};
 use crate::driver::{
     DescendantMonitor, DriverOutcome, DriverTimeouts, LAUNCH_RECORD_WAIT, POLL_INTERVAL, Server,
     adopt_orphans, confirm_launch, contain_descendants, keep_left_running, spawn_server,
     stop_server, write_server,
 };
 use crate::run::layout::TurnDir;
+
+use super::dialogs::{self, Dialog};
 
 /// The subcommand of the `agentmux` executable that runs [`drive`].
 ///
@@ -256,6 +262,7 @@ pub fn drive_with(
         in_flight: None,
         queued: VecDeque::new(),
         steering_len: 0,
+        waiting: Vec::new(),
     };
     let ended = match driver.set_up(question) {
         Ok(prompt_id) => driver.follow(&prompt_id),
@@ -338,6 +345,12 @@ struct Queued {
     maybe_taken: bool,
 }
 
+/// A dialog held for the caller's answer.
+struct Waiting {
+    dialog: Dialog,
+    expires: Instant,
+}
+
 struct TurnDriver<'a> {
     plan: &'a PiPlan,
     capture_writer: &'a mut dyn Write,
@@ -368,6 +381,8 @@ struct TurnDriver<'a> {
     queued: VecDeque<Queued>,
     /// How long pi's steering queue was at its latest `queue_update`.
     steering_len: usize,
+    /// The dialogs that wait for the caller, several of which can be open at once.
+    waiting: Vec<Waiting>,
 }
 
 impl TurnDriver<'_> {
@@ -468,6 +483,9 @@ impl TurnDriver<'_> {
                 self.settled = Some(Settled::Naturally(line.to_owned()));
                 return Ok(());
             }
+            "extension_ui_request" if dialogs::waits(text(value, "method")) => {
+                return self.open_dialog(line, value);
+            }
             _ => {}
         }
         self.record(line)?;
@@ -479,35 +497,106 @@ impl TurnDriver<'_> {
                 self.deliver_steer(&message_text(value))?;
             }
             ("queue_update", _) => self.note_queue(value),
-            ("extension_ui_request", _)
-                if matches!(
-                    text(value, "method"),
-                    "select" | "confirm" | "input" | "editor"
-                ) =>
-            {
-                // pi reads its input only once it has started, so a dialog opened before then
-                // would wait for an answer forever.
-                if !self.answered {
-                    return Err(format!(
-                        "a pi extension opened a `{}` dialog while pi was starting, before pi \
-                         reads any answer, so the turn cannot go on: {}. Start the consultation \
-                         with enable_extensions=false, or change the extension",
-                        text(value, "method"),
-                        text(value, "title")
-                    ));
-                }
-                let answer = json!({
-                    "type": "extension_ui_response",
-                    "id": text(value, "id"),
-                    "cancelled": true,
-                });
-                self.outbox
-                    .send(answer.to_string())
-                    .map_err(|_| "pi closed its input".to_owned())?;
-            }
             _ => {}
         }
         Ok(())
+    }
+
+    /// Hold a dialog for the caller if it asks them, and decline any other.
+    ///
+    /// Held only while the turn's run is on, which is when the caller can answer: pi waits for a
+    /// dialog opened before it, and would not answer the question meanwhile.
+    fn open_dialog(&mut self, line: &str, request: &Value) -> Result<(), String> {
+        let held = Dialog::deserialize(request).ok().filter(|dialog| {
+            dialog.asks_the_caller() && self.run_started && self.cancellation_observed_at.is_none()
+        });
+        if let Some(dialog) = held {
+            self.record(&json!({"type": "agentmux.question", "dialog": request}).to_string())?;
+            self.waiting.push(Waiting {
+                expires: Instant::now() + dialog.patience(),
+                dialog,
+            });
+            return Ok(());
+        }
+        self.record(line)?;
+        // pi reads its input only once it has started, so a dialog opened before then would wait
+        // for an answer forever.
+        if !self.answered {
+            return Err(format!(
+                "a pi extension opened a `{}` dialog while pi was starting, before pi reads any \
+                 answer, so the turn cannot go on: {}. Start the consultation with \
+                 enable_extensions=false, or change the extension",
+                text(request, "method"),
+                text(request, "title")
+            ));
+        }
+        self.respond(text(request, "id"), None)
+    }
+
+    /// Answer the dialog `id` with `value`, or decline it.
+    fn respond(&self, id: &str, value: Option<&str>) -> Result<(), String> {
+        let response = match value {
+            Some(value) => json!({"type": "extension_ui_response", "id": id, "value": value}),
+            None => json!({"type": "extension_ui_response", "id": id, "cancelled": true}),
+        };
+        self.outbox
+            .send(response.to_string())
+            .map_err(|_| "pi closed its input".to_owned())
+    }
+
+    /// Send pi the caller's answer to a held dialog, or its decline, and record it, which closes
+    /// the question.
+    ///
+    /// An answer that does not fit the dialog leaves it waiting for one that does.
+    fn answer_dialog(&mut self, claim: &ClaimedSteer) -> Result<(), String> {
+        let SteerRequest::Answer { reply } = &claim.request else {
+            return Ok(());
+        };
+        let reject = |reason: &str| SteerReply::Rejected {
+            reason: reason.to_owned(),
+        };
+        let id = reply.request_id().unwrap_or_default();
+        // Its time can have passed since the expired ones were closed.
+        let open = |held: &&Waiting| held.dialog.id == id && Instant::now() < held.expires;
+        let value = match self.waiting.iter().find(open) {
+            Some(Waiting { dialog, .. }) => reply
+                .answers
+                .as_deref()
+                .map(|answers| dialog.value(answers))
+                .transpose(),
+            None => Err("that question is no longer waiting"),
+        };
+        let value = match value {
+            Ok(value) => value,
+            Err(reason) => {
+                self.write_steer_reply(claim, &reject(reason));
+                return Ok(());
+            }
+        };
+        self.waiting.retain(|held| held.dialog.id != id);
+        if let Err(reason) = self.respond(id, value) {
+            self.write_steer_reply(claim, &reject(&reason));
+            return Err(reason);
+        }
+        let answer = json!({"type": "agentmux.answer", "id": id, "value": value});
+        self.record(&answer.to_string())?;
+        self.write_steer_reply(claim, &SteerReply::Accepted);
+        Ok(())
+    }
+
+    /// Decline the held dialogs that `over` picks, and record that nobody answered them.
+    fn close_dialogs(&mut self, over: impl Fn(&Waiting) -> bool) -> Result<(), String> {
+        let closed: Vec<Waiting> = self.waiting.extract_if(.., |held| over(held)).collect();
+        for Waiting { dialog, .. } in closed {
+            self.respond(&dialog.id, None)?;
+            self.record_unanswered(&dialog)?;
+        }
+        Ok(())
+    }
+
+    fn record_unanswered(&mut self, dialog: &Dialog) -> Result<(), String> {
+        let line = json!({"type": "agentmux.question.closed", "id": dialog.id});
+        self.record(&line.to_string())
     }
 
     /// Remember how long pi's steering queue is, and the text the steer in flight was queued as
@@ -725,6 +814,7 @@ impl TurnDriver<'_> {
     /// A cancellation aborts the run once pi has said it started; pi takes its commands without
     /// waiting for the one before, so an earlier `abort` could find it idle and leave the run to
     /// start anyway.
+    /// An abort leaves a dialog open, and the run waits for it, so the held ones are declined too.
     fn follow(&mut self, prompt_id: &str) -> Result<DriverOutcome, String> {
         let prompt_deadline = Instant::now() + self.timeouts.setup_response;
         let mut abort_sent = false;
@@ -755,6 +845,7 @@ impl TurnDriver<'_> {
                 if self.question_started && !abort_sent {
                     abort_sent = true;
                     self.send(json!({"type": "abort"}))?;
+                    self.close_dialogs(|_| true)?;
                 }
                 continue;
             }
@@ -764,36 +855,46 @@ impl TurnDriver<'_> {
                     self.timeouts.setup_response
                 ));
             }
-            if self.run_started
-                && self.in_flight.is_none()
-                && let Some(claim) = self.mailbox.claim_next()
-            {
-                let Some(message) = claim.request.message() else {
-                    self.write_steer_reply(
-                        &claim,
-                        &SteerReply::Rejected {
-                            reason: "pi takes replies as ordinary steers".to_owned(),
-                        },
-                    );
-                    continue;
-                };
-                match self.send(json!({"type": "steer", "message": message})) {
-                    Ok(id) => {
-                        self.in_flight = Some(InFlight {
-                            id,
-                            claim,
-                            delivered: None,
-                            maybe_taken: false,
-                        });
-                    }
-                    Err(reason) => self.write_steer_reply(&claim, &SteerReply::Rejected { reason }),
-                }
+            if self.run_started {
+                self.serve_mailbox()?;
             }
         }
     }
 
-    /// Name the session in the capture if pi saved it, then record the turn's end, which the fold
-    /// stops at.
+    /// Serve the caller's oldest request, once the dialogs nobody answered in time are closed.
+    ///
+    /// An answer is served while pi has not answered a steer, too: an extension that looks at the
+    /// steer first may be waiting for it.
+    fn serve_mailbox(&mut self) -> Result<(), String> {
+        let now = Instant::now();
+        self.close_dialogs(|held| now >= held.expires)?;
+        let claim = if self.in_flight.is_none() {
+            self.mailbox.claim_next()
+        } else {
+            self.mailbox.claim_answer()
+        };
+        let Some(claim) = claim else {
+            return Ok(());
+        };
+        let Some(message) = claim.request.message() else {
+            return self.answer_dialog(&claim);
+        };
+        match self.send(json!({"type": "steer", "message": message})) {
+            Ok(id) => {
+                self.in_flight = Some(InFlight {
+                    id,
+                    claim,
+                    delivered: None,
+                    maybe_taken: false,
+                });
+            }
+            Err(reason) => self.write_steer_reply(&claim, &SteerReply::Rejected { reason }),
+        }
+        Ok(())
+    }
+
+    /// Name the session in the capture if pi saved it, close the dialogs still held, then record the
+    /// turn's end, which the fold stops at.
     ///
     /// Read from the file's header once the turn is over, because pi appends to the file after it
     /// reports a message, so a turn that saved nothing advertises nothing to resume.
@@ -810,6 +911,10 @@ impl TurnDriver<'_> {
             });
         if let (true, Some(id)) = (saved, self.session_id.clone()) {
             self.record(&json!({"type": "session", "id": id}).to_string())?;
+        }
+        // Such as one its extension dismissed, of which pi says nothing.
+        for Waiting { dialog, .. } in std::mem::take(&mut self.waiting) {
+            self.record_unanswered(&dialog)?;
         }
         if let Some(Settled::Naturally(line)) = &self.settled {
             let line = line.clone();

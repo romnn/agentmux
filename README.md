@@ -914,8 +914,9 @@ names: `--model` is `provider/id`, exactly as one of the models `pi --list-model
   `enable_extensions` is `false`, from the caller or `[pi.defaults]`, or `[pi.limits]
   allow_extensions = false` rules them out; without them, every launch passes `--no-extensions`.
   With them, `--no-mcp` keeps pi's MCP servers out. An extension runs as your own code and can do
-  anything you can, whatever tools the delegate is offered. A dialog it opens is declined, since no
-  one is there to answer, and noted in the transcript; a message it adds to the conversation is
+  anything you can, whatever tools the delegate is offered. A dialog it opens is declined, since it
+  can be a guard's, and noted in the transcript, unless the extension
+  [marks it as a question](#questions-from-a-pi-extension); a message it adds to the conversation is
   shown as injected text, never as a steer. One that opens a dialog while pi starts, or starts a
   model run of its own before the question, fails the turn, saying so.
 - **Its tools only read.** They are `read`, `grep`, `find` and `ls`, which an extension cannot add
@@ -1177,7 +1178,7 @@ agentmux steer <run-id> --reply-to '1:<request-id>' --answers '["Staging"]'
 agentmux wait <run-id> --or-delegate-question --delegate-questions-seen 1
 ```
 
-- **Claude, opencode and Antigravity over ACP** can wait for an addressed reply. Use the `reply_to` value from
+- **Claude, opencode, Antigravity over ACP and a pi extension** can wait for an addressed reply. Use the `reply_to` value from
   `status` or `wait` and give one answer per prompt in order. A multiple-choice prompt that
   accepts several selections takes an array of strings. In MCP, send
   `steer {"run_id":"…","reply_to":"…","answers":["…"]}`.
@@ -1185,9 +1186,29 @@ agentmux wait <run-id> --or-delegate-question --delegate-questions-seen 1
   after two minutes. OpenCode enables the question tool on newly created sessions.
 - **Codex over its app-server** can carry on after asking. Reply with an ordinary `steer` while
   it runs or a `follow-up` after settlement.
-- **Pi** declines dialogs automatically and reports them as questions.
+- **Pi** declines the dialogs of its extensions and reports them as questions, except those marked as
+  below.
 - **Headless Antigravity**, which every `workspace_write` turn is, reports questions when the turn
   settles. Use a `follow-up` to reply.
+
+#### Questions from a pi extension
+
+pi tells agentmux nothing of what a dialog is for, so one that asks about the work looks like a guard
+that asks for permission, and is declined. An extension of yours marks the first kind by beginning
+the title of a `select`, `input` or `editor` with `[agentmux:question] `:
+
+```ts
+const mark = process.env.AGENTMUX_DELEGATE ? "[agentmux:question] " : "";
+const database = await ctx.ui.select(`${mark}Which database?`, ["Postgres", "SQLite"]);
+```
+
+The caller sees the title without the mark, and answers as above; the answer to a `select` has to be
+one of its options. An extension gets no answer when the caller declines, when nobody has answered
+after two minutes or the dialog's own `timeout`, and when the turn is cancelled. A `confirm` is
+always declined, and so is a dialog opened between pi's start and the turn's model run. pi does not
+say when an extension dismisses its own dialog, so an answer to one of those is sent and never read.
+Why it works this way is in [ADR
+0072](adr/0072-a-pi-dialog-marked-as-a-question-waits-for-the-caller.md).
 
 A wait is pinned to one turn — the newest when it starts, or `--turn N`, counted from 1 — and a
 follow-up started meanwhile is not returned in its place. `ask`, `result` with `wait_seconds`, and

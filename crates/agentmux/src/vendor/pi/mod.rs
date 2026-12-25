@@ -5,6 +5,7 @@
 //! Its session is kept in the consultation's own directory, and its configuration is always the
 //! user's: ADR 0037 records why.
 
+mod dialogs;
 pub mod driver;
 pub mod fold;
 pub(crate) mod models;
