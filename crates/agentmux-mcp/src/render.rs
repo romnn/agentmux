@@ -1048,8 +1048,8 @@ pub fn quota(report: &QuotaReport) -> String {
     // saying there is none.
     let rules: Vec<ModelRules<'_>> = report
         .vendors()
-        .iter()
-        .map(|vendor| report.model_rules(*vendor))
+        .into_iter()
+        .map(|vendor| report.model_rules(vendor))
         .collect();
     let scope = match report.asked {
         Some(vendor) => format!(" for {vendor}"),
@@ -1064,7 +1064,7 @@ pub fn quota(report: &QuotaReport) -> String {
          reads it."
     );
     for vendor in report.vendors() {
-        let _ = writeln!(out, "permits:    {vendor}: {}", report.permissions(*vendor));
+        let _ = writeln!(out, "permits:    {vendor}: {}", report.permissions(vendor));
     }
     let _ = writeln!(
         out,

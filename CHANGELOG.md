@@ -12,6 +12,9 @@
 - **The transcript notes the child agents a Codex or Claude delegate starts,** with the task each was
   given, how it ended and what it reported.
 
+- **Any agent that speaks the Agent Client Protocol can be consulted:** define its command under
+  `[acp_agents.<name>]` in the machine file and ask it with `--delegate acp --model <name>`.
+
 - **`sandbox` says that agy's sandbox can block the network,** and what to ask for when a
   delegate's commands need it, in the MCP parameter and in `--sandbox`'s help.
 

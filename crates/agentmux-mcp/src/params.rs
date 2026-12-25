@@ -83,6 +83,9 @@ pub struct DelegateParams {
     /// `pi` reaches whichever providers its own configuration names, and `opencode` the ones it
     /// finds without the user's configuration, such as a local Ollama, and those the machine's
     /// agentmux.toml defines; both take their `model` as `provider/id`.
+    /// `acp` reaches an agent the machine's agentmux.toml defines under `[acp_agents]`, which the
+    /// server instructions list; its name is the `model`, or `<name>/<model>` for one of its
+    /// models.
     #[schemars(schema_with = "vendor_schema")]
     pub delegate: Vendor,
 
@@ -290,7 +293,7 @@ pub(crate) fn invalid_delegate(error: &DelegateError) -> ErrorData {
         DelegateError::NotForVendor { .. } => {
             " `sandbox` is Codex's and agy's; `network_access` is Codex's; `permission_mode` and \
              the tool lists are Claude's; `enable_extensions` is pi's; opencode takes none of \
-             them."
+             them, and acp not even `ignore_user_config`."
         }
         _ => "",
     };
@@ -360,9 +363,9 @@ pub struct QuestionParams {
     /// A copy goes with the question, so the delegate sees them whatever it may read, and the
     /// question names them.
     /// Put text, such as a log excerpt, in the question instead.
-    /// Refused where they are known not to reach the delegate: `opencode`, `agy` with
-    /// `workspace_write`, and a model that `pi`, or `codex` over its app-server, lists as taking
-    /// none.
+    /// Refused where they are known not to reach the delegate: `acp`, `agy` with
+    /// `workspace_write`, and a model that `pi`, `opencode`, or `codex` over its app-server, lists
+    /// as taking none.
     #[serde(default)]
     #[schemars(with = "Vec<String>")]
     pub attachments: Option<Vec<PathBuf>>,

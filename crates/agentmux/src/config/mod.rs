@@ -43,10 +43,10 @@ use strum::VariantArray as _;
 use crate::delegate::{AccountAlias, AccountChoice, Effort, ModelId, Vendor, resolve_isolation};
 use trust::refuse_if_untrusted;
 
-mod mcp_servers;
 mod model_rules;
 mod opencode;
 mod permissions;
+mod programs;
 cfg_select! {
     unix => {
         mod trust;
@@ -57,7 +57,6 @@ cfg_select! {
     }
 }
 
-pub use mcp_servers::McpServer;
 pub use model_rules::{BlockedModel, ModelRules, RefusedModel, ResolvedModel};
 pub use opencode::{
     NamedProvider, OpencodeConfig, OpencodeDefaults, OpencodeLimits, OpencodeModel,
@@ -69,6 +68,7 @@ pub use permissions::{
     PERMISSION_PROFILE_MIN_CODEX, PermissionPolicy, PermissionRefusal, PiDefaults, PiLimits,
     PiPolicy,
 };
+pub use programs::Program;
 
 /// Environment variable holding an explicit path to the configuration file.
 pub const CONFIG_PATH_ENV: &str = "AGENTMUX_CONFIG";
@@ -127,7 +127,7 @@ pub enum ConfigError {
     #[error(
         "{path} defines accounts, model rewrites, default efforts, blocked models, a retention, \
          [codex], [claude], [agy], [pi] or [opencode] permission defaults or limits, [opencode] \
-         providers, [mcp_servers], or a \
+         providers, [mcp_servers], [acp_agents], or a \
          [launch] environment, and a project agentmux.toml may only select an account with \
          [defaults.<vendor>]. Move the \
          definitions to your machine configuration: a file that travels with a repository must \
@@ -758,7 +758,13 @@ pub struct Config {
     /// Only a machine file may set it: each is a program that runs as the user, and defining one
     /// lets every caller hand it to a delegate.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub mcp_servers: BTreeMap<String, McpServer>,
+    pub mcp_servers: BTreeMap<String, Program>,
+    /// The agents an `acp` delegate's model may name: `[acp_agents.<name>]`, each a command that
+    /// speaks the Agent Client Protocol over stdio.
+    ///
+    /// Only a machine file may set it, for the reason only one may set [`Self::mcp_servers`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub acp_agents: BTreeMap<String, Program>,
     /// How long a consultation without `keep` survives after its delegate last wrote anything,
     /// written as a duration such as `"7d"`, `"1w"`, `"36h"` or `"2w 3d"`.
     ///
@@ -1207,6 +1213,15 @@ impl Config {
             }
         }
         self.validate_agy_accounts(path)?;
+        // An ACP agent logs in by itself, and agentmux has no account to give it.
+        if let Some(alias) = self.accounts(Vendor::Acp).keys().next() {
+            return Err(ConfigError::InvalidName {
+                path: path.to_path_buf(),
+                what: "the account",
+                value: format!("{}.{alias}", Vendor::Acp),
+                reason: "is for a delegate that has no accounts: an ACP agent uses its own login",
+            });
+        }
         // An account of these vendors only selects a profile directory.
         let directory_account_vendors = [Vendor::Agy, Vendor::Pi, Vendor::Opencode];
         for vendor in directory_account_vendors {
@@ -1242,7 +1257,7 @@ impl Config {
             self.model_rules(vendor).validate(path)?;
         }
         self.opencode.validate(path)?;
-        self.validate_mcp_servers(path)?;
+        self.validate_programs(path)?;
         self.launch.validate(path)
     }
 
@@ -1275,6 +1290,14 @@ impl Config {
             });
         }
         Ok(())
+    }
+
+    /// The vendors a consultation can name on this machine: every one but `acp` while the file
+    /// defines no agent for it.
+    #[must_use]
+    pub fn vendors(&self) -> Vec<Vendor> {
+        let offered = |vendor: &Vendor| *vendor != Vendor::Acp || !self.acp_agents.is_empty();
+        Vendor::VARIANTS.iter().copied().filter(offered).collect()
     }
 
     /// The accounts defined for one vendor, which may be none.
@@ -1338,6 +1361,8 @@ impl Config {
                 self.opencode.defaults.ignore_user_config.or(Some(true)),
                 self.opencode.limits.allow_user_config,
             ),
+            // agentmux knows no way to keep an agent from its own configuration.
+            Vendor::Acp => (None, None),
         };
         PermissionPolicy::new(
             vendor,
@@ -1372,6 +1397,11 @@ impl Config {
                 ))
             ),
             Vendor::Opencode => "tools=read,grep,glob".to_owned(),
+            Vendor::Acp => {
+                return "loads its own configuration; runs outside any sandbox of agentmux's; asked \
+                        for permission, agentmux allows it to read and search alone"
+                    .to_owned();
+            }
         };
         let isolation = policy.describe();
         format!("{isolation} {vendor_rules}")

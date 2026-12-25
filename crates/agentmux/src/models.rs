@@ -16,13 +16,14 @@ use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, Read as _, Seek as _, Write as _};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
 use crate::config::Config;
 use crate::delegate::{AccountAlias, Admitted, Vendor};
-use crate::vendor::{agy, claude, codex, opencode, pi};
+use crate::vendor::{acp, agy, claude, codex, opencode, pi};
 
 /// How long a CLI may take to list its models.
 ///
@@ -56,6 +57,10 @@ pub struct ListedModel {
     /// The CLI's own name for the model that runs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Whether a consultation naming it takes no follow-up, as with an ACP agent that cannot go on
+    /// with a session.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_follow_ups: bool,
     /// The efforts the model that runs takes; empty when the CLI does not say.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub efforts: Vec<String>,
@@ -101,6 +106,7 @@ impl ListedModel {
         Self {
             name: described.and_then(|model| model.name.clone()),
             efforts: described.map_or_else(Vec::new, |model| model.efforts.clone()),
+            no_follow_ups: described.is_some_and(|model| !model.takes_follow_ups),
             runs: launched.filter(|launched| *launched != asked),
             model: asked,
             refused,
@@ -117,6 +123,28 @@ pub(crate) struct NativeModel {
     pub(crate) resolved: Option<String>,
     pub(crate) name: Option<String>,
     pub(crate) efforts: Vec<String>,
+    /// Whether a consultation with it takes a follow-up.
+    pub(crate) takes_follow_ups: bool,
+}
+
+/// What an exchange with a program does once it has read a line.
+pub(crate) enum Next {
+    /// Reads on.
+    Read,
+    /// Sends the program this, and reads on.
+    Send(String),
+    /// Ends, with all that was asked for.
+    Stop,
+}
+
+/// How an exchange with a program ended.
+#[derive(PartialEq, Eq)]
+enum Ended {
+    Answered,
+    /// The program closed its output first.
+    Closed,
+    /// The time was up first.
+    Late,
 }
 
 /// Where a vendor's CLI is asked for its models: as a consultation in `cwd` would launch it.
@@ -137,6 +165,7 @@ impl Query<'_> {
             Vendor::Agy => agy::models::list(self),
             Vendor::Pi => pi::models::list(self),
             Vendor::Opencode => return opencode::models::known(self),
+            Vendor::Acp => return acp::models::known(&self),
         };
         match listed {
             Ok(models) => (models, None),
@@ -150,7 +179,7 @@ impl Query<'_> {
         args: &[String],
         env: &BTreeMap<String, String>,
     ) -> Result<Vec<String>, String> {
-        self.run(args, env, "", |_| false)
+        self.exchange(self.program(), args, env, "", |_| Next::Read)
     }
 
     /// The first line `answers` accepts from the CLI, which gets `input` and serves requests until
@@ -162,24 +191,34 @@ impl Query<'_> {
         input: &str,
         answers: fn(&str) -> bool,
     ) -> Result<String, String> {
-        self.run(args, env, input, answers)?
+        let program = self.program();
+        let next = |line: &str| {
+            if answers(line) {
+                Next::Stop
+            } else {
+                Next::Read
+            }
+        };
+        self.exchange(program, args, env, input, next)?
             .pop()
             .filter(|line| answers(line))
-            .ok_or_else(|| {
-                let program = self.admitted.delegate.vendor().program();
-                format!("`{program}` ended without listing its models")
-            })
+            .ok_or_else(|| format!("`{program}` ended without listing its models"))
     }
 
-    /// Run the CLI until it prints a line `answers` accepts or exits, and return what it printed.
-    fn run(
+    fn program(&self) -> &'static str {
+        self.admitted.delegate.vendor().program()
+    }
+
+    /// Start `program`, send it `input`, and do what `next` says of each line it prints, until that
+    /// ends the exchange or the program does; returns what it printed.
+    pub(crate) fn exchange(
         &self,
+        program: &str,
         args: &[String],
         env: &BTreeMap<String, String>,
         input: &str,
-        answers: fn(&str) -> bool,
+        mut next: impl FnMut(&str) -> Next,
     ) -> Result<Vec<String>, String> {
-        let program = self.admitted.delegate.vendor().program();
         let cannot_run = |error: std::io::Error| format!("cannot run `{program}`: {error}");
         let mut errors = tempfile::tempfile().map_err(cannot_run)?;
         let stderr = errors.try_clone().map_err(cannot_run)?;
@@ -202,31 +241,44 @@ impl Query<'_> {
         // On a thread of its own, so a CLI that never answers cannot hang the caller.
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut lines = Vec::new();
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let answered = answers(&line);
-                lines.push(line);
-                if answered {
-                    let _ = sender.send((lines, true));
+                // A caller that has what it asked for listens no more.
+                if sender.send(line).is_err() {
                     return;
                 }
             }
-            // A caller that stopped waiting has already reported the timeout.
-            let _ = sender.send((lines, false));
         });
+        let mut lines = Vec::new();
         // Its input stays open until it has answered: a CLI that serves requests ends with it.
-        let printed = {
+        let ended = {
             let mut stdin = stdin;
-            // One that has already gone says why on its error output, which is read below.
-            let _ = stdin
-                .write_all(input.as_bytes())
-                .and_then(|()| stdin.flush());
-            receiver.recv_timeout(LISTING_TIMEOUT)
+            let mut send = |text: &str| {
+                // One that has already gone says why on its error output, which is read below.
+                let _ = stdin
+                    .write_all(text.as_bytes())
+                    .and_then(|()| stdin.flush());
+            };
+            send(input);
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let line = match receiver.recv_timeout(left) {
+                    Ok(line) => line,
+                    Err(RecvTimeoutError::Disconnected) => break Ended::Closed,
+                    Err(RecvTimeoutError::Timeout) => break Ended::Late,
+                };
+                let step = next(&line);
+                lines.push(line);
+                match step {
+                    Next::Read => {}
+                    Next::Send(text) => send(&text),
+                    Next::Stop => break Ended::Answered,
+                }
+            }
         };
         // One that closed its output without answering is about to exit, and its status says
         // whether it failed.
         let mut exited = None;
-        if matches!(printed, Ok((_, false))) {
+        if ended == Ended::Closed {
             while exited.is_none() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
                 exited = child.try_wait().map_err(cannot_run)?;
@@ -235,8 +287,7 @@ impl Query<'_> {
         let _ = child.kill();
         let _ = child.wait();
 
-        let (lines, answered) = printed.unwrap_or_default();
-        if !answered && exited.is_none() {
+        if ended != Ended::Answered && exited.is_none() {
             return Err(format!(
                 "`{program}` did not list its models within {}s",
                 LISTING_TIMEOUT.as_secs()

@@ -2,8 +2,6 @@
 
 use std::path::PathBuf;
 
-use strum::VariantArray as _;
-
 use crate::config::{Config, ConfigError, ModelRules};
 use crate::delegate::Vendor;
 use crate::transcript::{FailureKind, Outcome};
@@ -89,13 +87,11 @@ impl RunStore {
             Ok(config) => (config, None),
             Err(error) => (machine.clone(), Some(error)),
         };
-        let vendors: &[Vendor] = vendor
-            .as_ref()
-            .map_or(Vendor::VARIANTS, std::slice::from_ref);
+        let vendors = vendor.map_or_else(|| machine.vendors(), |vendor| vec![vendor]);
         let accounts = vendors
-            .iter()
+            .into_iter()
             .flat_map(|vendor| {
-                crate::quota::probe_vendor(*vendor, &config, &self.host_env, self.probe.as_ref())
+                crate::quota::probe_vendor(vendor, &config, &self.host_env, self.probe.as_ref())
             })
             .collect();
         Ok(QuotaReport {
@@ -125,10 +121,9 @@ pub struct QuotaReport {
 impl QuotaReport {
     /// The vendors this report covers.
     #[must_use]
-    pub fn vendors(&self) -> &[Vendor] {
+    pub fn vendors(&self) -> Vec<Vendor> {
         self.asked
-            .as_ref()
-            .map_or(Vendor::VARIANTS, std::slice::from_ref)
+            .map_or_else(|| self.machine.vendors(), |vendor| vec![vendor])
     }
 
     /// What the machine file lets a delegate of one vendor do, as read for this report; see

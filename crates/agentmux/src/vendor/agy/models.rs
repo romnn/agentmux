@@ -22,6 +22,7 @@ pub(crate) fn list(mut query: Query<'_>) -> Result<Vec<NativeModel>, String> {
             resolved: None,
             name: Some(name.trim().to_owned()),
             efforts: Vec::new(),
+            takes_follow_ups: true,
         })
         .collect())
 }

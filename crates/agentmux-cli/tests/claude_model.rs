@@ -518,7 +518,7 @@ async fn a_claude_child_agent_shows_in_the_transcript() -> Result<()> {
     let endpoint = having_a_child()?;
     let agentmux = reaching(root.path(), &endpoint.address)?;
     // A delegate is offered no child agents unless the caller asks for the tool.
-    let agents = ["--tools", "Agent,Read", "--allowed-tools", "Agent"];
+    let agents = ["--tools", "Agent,Read"];
     let delegate = [&DELEGATE[..], &agents, &["--permission-mode", "dontAsk"]].concat();
     lifecycle::have_a_child_agent_work(&agentmux, &checkout, &delegate, MODE).await
 }

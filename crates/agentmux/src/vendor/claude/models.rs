@@ -70,6 +70,7 @@ fn read(line: &str) -> Result<Vec<NativeModel>, String> {
             resolved: model.resolved,
             name: model.display_name,
             efforts: model.supported_effort_levels,
+            takes_follow_ups: true,
         })
         .collect())
 }
@@ -93,10 +94,10 @@ mod tests {
             shown,
             elements_are![
                 eq(
-                    r#"NativeModel { id: "opus", resolved: Some("claude-opus-5-6"), name: Some("Opus 5.6"), efforts: ["low", "high"] }"#
+                    r#"NativeModel { id: "opus", resolved: Some("claude-opus-5-6"), name: Some("Opus 5.6"), efforts: ["low", "high"], takes_follow_ups: true }"#
                 ),
                 eq(
-                    r#"NativeModel { id: "haiku", resolved: None, name: Some("Haiku 5.5"), efforts: [] }"#
+                    r#"NativeModel { id: "haiku", resolved: None, name: Some("Haiku 5.5"), efforts: [], takes_follow_ups: true }"#
                 ),
             ]
         );

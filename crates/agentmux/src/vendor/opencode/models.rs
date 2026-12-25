@@ -31,6 +31,7 @@ fn declared(config: &OpencodeConfig) -> impl Iterator<Item = NativeModel> {
                 resolved: None,
                 name: None,
                 efforts: limits.efforts.iter().map(ToString::to_string).collect(),
+                takes_follow_ups: true,
             })
     })
 }
@@ -60,6 +61,7 @@ fn list(mut query: Query<'_>) -> Result<Vec<NativeModel>, String> {
             resolved: None,
             name: None,
             efforts: Vec::new(),
+            takes_follow_ups: true,
         })
         .collect())
 }

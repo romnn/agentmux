@@ -253,6 +253,7 @@ async fn run_command(cli: Cli, store: RunStore) -> Result<()> {
         | Command::CodexAppServer(_)
         | Command::PiRpc(_)
         | Command::OpencodeServe(_)
+        | Command::Acp(_)
         | Command::Supervise(_)
         | Command::DriveFollowUps(_) => Ok(()),
         Command::Prune(args) => {
@@ -288,6 +289,7 @@ async fn drive(command: &Command) -> Option<i32> {
         Command::CodexAppServer(args) => agentmux::appserver::drive(&args.plan_path),
         Command::PiRpc(args) => agentmux::vendor::pi::driver::drive(&args.plan_path),
         Command::OpencodeServe(args) => agentmux::vendor::opencode::driver::drive(&args.plan_path),
+        Command::Acp(args) => agentmux::vendor::acp::driver::drive(&args.plan_path).await,
         _ => return None,
     })
 }

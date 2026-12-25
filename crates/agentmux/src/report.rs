@@ -170,7 +170,7 @@ impl RunStatus {
         // everywhere else.
         match self.delegate.vendor() {
             Vendor::Claude => warnings.push(Warning::InstructionFiles { cwd: &self.cwd }),
-            Vendor::Codex | Vendor::Agy | Vendor::Pi | Vendor::Opencode => {}
+            Vendor::Codex | Vendor::Agy | Vendor::Pi | Vendor::Opencode | Vendor::Acp => {}
         }
         warnings
     }
@@ -840,19 +840,24 @@ pub fn model_catalog(catalog: &ModelCatalog) -> Vec<String> {
     let incomplete = incomplete
         .as_ref()
         .map_or_else(String::new, |reason| format!(", maybe more: {reason}"));
-    let mut lines = vec![format!(
-        "{vendor} on {account}: {} model(s){incomplete}",
-        models.len()
-    )];
+    // An ACP agent is a model here, and each has a login of its own.
+    let whose = match vendor {
+        Vendor::Acp => vendor.to_string(),
+        _ => format!("{vendor} on {account}"),
+    };
+    let mut lines = vec![format!("{whose}: {} model(s){incomplete}", models.len())];
     lines.extend(models.iter().map(|listed| {
         let runs = listed.runs.as_ref().map(|model| format!("runs {model}"));
         let efforts =
             (!listed.efforts.is_empty()).then(|| format!("effort {}", listed.efforts.join("|")));
+        let follow_ups = listed
+            .no_follow_ups
+            .then(|| "takes no follow-up".to_owned());
         let refused = listed
             .refused
             .as_ref()
             .map(|refusal| format!("refused: {refusal}"));
-        let details: Vec<String> = [runs, listed.name.clone(), efforts, refused]
+        let details: Vec<String> = [runs, listed.name.clone(), efforts, follow_ups, refused]
             .into_iter()
             .flatten()
             .collect();
@@ -897,8 +902,8 @@ pub fn quota_report(entry: &AccountQuota) -> Vec<String> {
                 Vendor::Claude => claude::quota::windows(payload),
                 Vendor::Codex => codex::quota::windows(payload, Utc::now()),
                 Vendor::Agy => agy::quota::windows(payload),
-                // Neither pi nor opencode ever reports a window.
-                Vendor::Pi | Vendor::Opencode => None,
+                // None of these ever reports a window.
+                Vendor::Pi | Vendor::Opencode | Vendor::Acp => None,
             }
             .unwrap_or_default();
             if windows.is_empty() {

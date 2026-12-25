@@ -65,6 +65,11 @@ endpoint, a keyless loopback `[opencode.providers.scripted]` of the test's machi
 a turn that offers a tool which runs a command or writes a file. CI's `opencode` job downloads a
 pinned release binary and checks its digest.
 
+The same file runs `opencode acp` as an ACP agent of the test's machine file, through the same
+commands: opencode finds the scripted provider in the configuration the test writes into its home.
+What a real agent does not show, such as one that keeps no session or wants a login, is in
+`crates/agentmux-cli/tests/acp.rs`, against a shell script, which needs nothing installed.
+
 `crates/agentmux-cli/tests/pi_model.rs` has pi read the same file through the same endpoint, from
 an `[accounts.pi.mock] config_dir` whose `models.json` names it as an `openai-completions`
 provider; the delegate inherits settings, since only then does it load the account's directory.

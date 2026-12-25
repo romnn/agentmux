@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::accounting::{ReadSpend, Scope, Tokens};
 use crate::appserver::ThreadSource;
-use crate::config::{McpServer, PermissionRefusal};
+use crate::config::{PermissionRefusal, Program};
 use crate::delegate::{
     CredentialVars, Delegate, DelegateError, DriverPlan, Effort, FromSession, Invocation,
     Isolation, LaunchRequest, ModelId, PreparedLaunch, SandboxMode, TurnPlan, Vendor, release_of,
@@ -531,8 +531,8 @@ fn provider_args(env: &BTreeMap<String, String>) -> Vec<String> {
 /// configuration defines under the same one.
 /// It is required, so a turn that asked for a server fails rather than answer without it, and its
 /// tools are approved, since nobody is there to approve a call.
-fn mcp_server_args(servers: &BTreeMap<String, McpServer>) -> Vec<String> {
-    let register = |(name, McpServer { command, args }): (&String, &McpServer)| {
+fn mcp_server_args(servers: &BTreeMap<String, Program>) -> Vec<String> {
+    let register = |(name, Program { command, args }): (&String, &Program)| {
         let mut server = toml::Table::new();
         server.insert("command".to_owned(), command.as_str().into());
         server.insert("args".to_owned(), args.clone().into());

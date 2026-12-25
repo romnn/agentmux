@@ -715,7 +715,7 @@ impl AgentMux {
                        Whatever you ask the old consultation next is no part of the fork: that \
                        turn's delegate starts once the fork has read the session, usually within \
                        seconds. An `agy` delegate that may write runs without ACP and cannot \
-                       fork."
+                       fork, and neither can an `acp` one."
     )]
     fn fork(
         &self,
@@ -1184,16 +1184,12 @@ fn run_error(error: &agentmux::run::RunError) -> ErrorData {
 /// A caller told only that a delegate is unavailable retries it with another model or another
 /// account; one told the delegation is redundant reaches for the subagent its own harness already
 /// gives it, which is the outcome the operator asked for by denying the vendor.
-fn denial(denied: &BTreeSet<Vendor>) -> String {
+fn denial(denied: &BTreeSet<Vendor>, vendors: &[Vendor]) -> String {
     if denied.is_empty() {
         return String::new();
     }
-    let allowed = named(
-        Vendor::VARIANTS
-            .iter()
-            .copied()
-            .filter(|vendor| !denied.contains(vendor)),
-    );
+    let allowed = vendors.iter().filter(|vendor| !denied.contains(vendor));
+    let allowed = named(allowed.copied());
     // The binary refuses a server that denies every vendor, but this library is not the only
     // thing that can build a store.
     let here = if allowed.is_empty() {
@@ -1228,25 +1224,25 @@ fn instructions(
     cwd: &std::path::Path,
     denied: &BTreeSet<Vendor>,
 ) -> String {
-    let denial = denial(denied);
     let machine = match agentmux::config::Config::load_machine(host_env) {
         Ok(machine) => machine,
         Err(error) => {
             // Said out loud: a server that starts fine but names no accounts looks like a machine
             // with none, and the operator has no other signal that their file was rejected.
             tracing::warn!(%error, "the machine configuration could not be read; instructions omit the roster");
-            return format!("{INSTRUCTIONS}{denial}");
+            return format!("{INSTRUCTIONS}{}", denial(denied, Vendor::VARIANTS));
         }
     };
+    let denial = denial(denied, &machine.vendors());
 
     // A paragraph of its own, after the accounts, because it answers the next question a caller
     // has: which `model` to name.
     // Read from the machine file alone, the only file that may set a rule, so a checkout's
     // broken file does not hide them; and only for the vendors this server launches, while
     // `quota` reports the machine as a whole.
-    let rules: Vec<_> = Vendor::VARIANTS
-        .iter()
-        .copied()
+    let rules: Vec<_> = machine
+        .vendors()
+        .into_iter()
         .filter(|vendor| !denied.contains(vendor))
         .map(|vendor| machine.model_rules(vendor))
         .collect();
@@ -1272,6 +1268,7 @@ fn instructions(
     let roster = roster(&config);
     let permissions = permissions(&machine, denied);
     let mcp_servers = mcp_servers(&machine, denied);
+    let acp_agents = acp_agents(&machine, denied);
 
     indoc::formatdoc! {"
         {INSTRUCTIONS}{denial}
@@ -1283,7 +1280,7 @@ fn instructions(
         find one that can answer now.
         {models}
         {permissions}
-        {mcp_servers}
+        {mcp_servers}{acp_agents}
         No API key or endpoint override from the environment reaches a delegate unless its account
         is marked above as one that may use an API key: agentmux removes them from its environment
         and refuses one passed in `env`. Pass `billing` as `api` to insist on the account's key,
@@ -1301,9 +1298,9 @@ fn instructions(
 /// The paragraph saying what a delegate loads and may do: each launched vendor's defaults and
 /// limits, read from the machine file alone, which is the only file that may set them.
 fn permissions(machine: &agentmux::config::Config, denied: &BTreeSet<Vendor>) -> String {
-    let rules: String = Vendor::VARIANTS
-        .iter()
-        .copied()
+    let rules: String = machine
+        .vendors()
+        .into_iter()
         .filter(|vendor| !denied.contains(vendor))
         .map(|vendor| {
             indoc::formatdoc! {"
@@ -1356,6 +1353,28 @@ fn mcp_servers(machine: &agentmux::config::Config, denied: &BTreeSet<Vendor>) ->
         MCP servers this machine's file offered at server start, which `mcp_servers` on `start` and
         `ask` gives a `codex` delegate: {}.
     ", names.join(", ")}
+}
+
+/// The paragraph naming the ACP agents a consultation can be held with, and what none of them
+/// takes, when there are any.
+fn acp_agents(machine: &agentmux::config::Config, denied: &BTreeSet<Vendor>) -> String {
+    if machine.acp_agents.is_empty() || denied.contains(&Vendor::Acp) {
+        return String::new();
+    }
+    let names: Vec<_> = machine
+        .acp_agents
+        .keys()
+        .map(|name| format!("`{name}`"))
+        .collect();
+    indoc::formatdoc! {r#"
+
+        ACP agents this machine's file offered at server start, each a `model` of the delegate
+        `acp`: {}. Such an agent is no reviewer agentmux can hold to reading: it runs with its own
+        tools and access, and writes if it writes without asking. It takes its question and
+        nothing more: no `steer`, attachments, `fork`, `account` or `ignore_user_config`. `models`
+        with `delegate: "acp"` says which models and efforts each offers, as
+        `<name>/<model>`, and which takes no follow-up.
+    "#, names.join(", ")}
 }
 
 /// The paragraph naming this machine's accounts, and which one an omitted `account` uses.
@@ -1495,8 +1514,8 @@ const INSTRUCTIONS: &str = indoc::indoc! {r#"
     Choose a delegate by naming `delegate` (`claude`, `codex`, `agy`, Google's Antigravity CLI, `pi`,
     whose model is `provider/id` from pi's own configuration, or `opencode`, whose model is
     `provider/id` of what it finds without configuration, such as a local Ollama, or of a provider the
-    machine's agentmux.toml defines), a `model` and an
-    `effort`. For the
+    machine's agentmux.toml defines; and `acp` where that file defines ACP agents, as listed below), a
+    `model` and an `effort`. For the
     model, prefer a family alias this machine defines — they are listed below when it defines any, and
     `quota` lists them too — and otherwise name the vendor's own identifier; `opus` and `sol` show an
     alias's shape, not a list of them. agentmux keeps no built-in model roster; this machine's rewrites
@@ -1510,7 +1529,8 @@ const INSTRUCTIONS: &str = indoc::indoc! {r#"
 
     Write the question for a stranger. The delegate shares no conversation with you. Name the paths
     it should read and the shape of the answer you want. It reads your project
-    from `cwd`, is offered no editing tools unless its permissions say otherwise, and never inherits
+    from `cwd`, is offered no editing tools unless its permissions say otherwise or it is an ACP
+    agent, and never inherits
     your session's identity. Unless this machine's agentmux.toml or your request says otherwise, it
     does load this machine's own CLI settings, hooks and MCP servers; `quota` reports what this machine
     sets."#};

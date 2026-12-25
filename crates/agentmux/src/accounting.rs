@@ -56,7 +56,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::delegate::Vendor;
 use crate::transcript::{SpendReport, Turn, Usage};
-use crate::vendor::{agy, claude, codex, opencode, pi};
+use crate::vendor::{acp, agy, claude, codex, opencode, pi};
 
 /// Token counts in one set of categories whatever the vendor.
 ///
@@ -613,6 +613,7 @@ fn read_spend(vendor: Vendor, usage: &Usage, cli_version: Option<&str>) -> ReadS
         Vendor::Agy => agy::read_spend(usage),
         Vendor::Pi => pi::read_spend(usage),
         Vendor::Opencode => opencode::read_spend(usage),
+        Vendor::Acp => acp::read_spend(usage),
     }
 }
 

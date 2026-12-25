@@ -802,7 +802,7 @@ fn usage_window_or_lookup(
             turn.usage_window = agy_exhausted_window(&files.dir, &turn.outcome);
             None
         }
-        Vendor::Claude | Vendor::Pi | Vendor::Opencode => None,
+        Vendor::Claude | Vendor::Pi | Vendor::Opencode | Vendor::Acp => None,
     }
 }
 
@@ -1170,7 +1170,8 @@ impl RunStore {
         match record {
             ExitRecord::Cancelled { .. } => Outcome::Cancelled,
             ExitRecord::NotStarted { reason } => {
-                let detail = format!("the {vendor} CLI was never started: {reason}");
+                let cli = cli_name(vendor);
+                let detail = format!("{cli} was never started: {reason}");
                 Outcome::Failed {
                     kind: classify_exit(vendor, &detail),
                     detail,
@@ -1195,12 +1196,13 @@ impl RunStore {
         stderr_tail: &str,
         vendor: Vendor,
     ) -> Outcome {
+        let cli = cli_name(vendor);
         if status.is_some_and(|status| status.is_success()) {
             // Exit 0 with no terminal event means the CLI's output format changed under us.
             return Outcome::Failed {
                 kind: FailureKind::Unclassified,
                 detail: format!(
-                    "the {vendor} CLI exited successfully but its event stream carried no \
+                    "{cli} exited successfully but its event stream carried no \
                      completion event. Its output format may have changed; the raw stream is at {}",
                     dir.events().display()
                 ),
@@ -1216,9 +1218,9 @@ impl RunStore {
         };
         let stderr = stderr_tail.trim();
         let detail = if stderr.is_empty() {
-            format!("the {vendor} CLI {how} and wrote nothing to stderr")
+            format!("{cli} {how} and wrote nothing to stderr")
         } else {
-            format!("the {vendor} CLI {how}: {stderr}")
+            format!("{cli} {how}: {stderr}")
         };
         Outcome::Failed {
             kind: classify_exit(vendor, &detail),
@@ -1248,13 +1250,23 @@ fn decided_by_stream(outcome: &Outcome, dir: &TurnDir) -> bool {
     outcome.is_terminal() && !stopped
 }
 
+/// What a failure calls the process that ran a `vendor` turn.
+fn cli_name(vendor: Vendor) -> String {
+    match vendor {
+        Vendor::Acp => "the ACP agent".to_owned(),
+        _ => format!("the {vendor} CLI"),
+    }
+}
+
 /// Classify a failure a `vendor` CLI described only outside its event stream: agy's as its own
 /// reports are, the others' by the phrases they share, and anything unfamiliar as a launch that
 /// failed.
 fn classify_exit(vendor: Vendor, detail: &str) -> FailureKind {
     let kind = match vendor {
         Vendor::Agy => crate::vendor::agy::fold::classify(detail),
-        Vendor::Claude | Vendor::Codex | Vendor::Pi | Vendor::Opencode => stream::classify(detail),
+        Vendor::Claude | Vendor::Codex | Vendor::Pi | Vendor::Opencode | Vendor::Acp => {
+            stream::classify(detail)
+        }
     };
     match kind {
         FailureKind::Unclassified => FailureKind::LaunchFailed,

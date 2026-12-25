@@ -117,6 +117,11 @@ impl TurnDir {
     pub(crate) fn opencode_plan_path(&self) -> PathBuf {
         self.root.join("opencode-serve.json")
     }
+
+    /// The plan an ACP turn's driver runs under.
+    pub(crate) fn acp_plan_path(&self) -> PathBuf {
+        self.root.join("acp.json")
+    }
     /// The plan the turn's supervisor runs under.
     pub(super) fn supervisor_plan_path(&self) -> PathBuf {
         self.root.join("supervisor-plan.json")

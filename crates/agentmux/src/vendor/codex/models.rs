@@ -78,6 +78,7 @@ fn read(models: serde_json::Value) -> Result<Vec<NativeModel>, String> {
                 .into_iter()
                 .map(|effort| effort.reasoning_effort)
                 .collect(),
+            takes_follow_ups: true,
         })
         .collect())
 }

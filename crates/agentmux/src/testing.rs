@@ -527,8 +527,8 @@ pub fn save_announced_session(
 }
 
 /// Where a scripted `vendor` CLI saves `session` in its session store `store`: the shape the real
-/// CLI gives the file, in a project or day of its own; `None` for pi and opencode, which keep no
-/// store.
+/// CLI gives the file, in a project or day of its own; `None` for pi, opencode and acp, which name
+/// no store.
 #[must_use]
 pub fn saved_session(vendor: Vendor, store: &Path, session: &str) -> Option<PathBuf> {
     match vendor {
@@ -539,7 +539,7 @@ pub fn saved_session(vendor: Vendor, store: &Path, session: &str) -> Option<Path
                 .join(format!("rollout-2026-01-01T00-00-00-{session}.jsonl")),
         ),
         Vendor::Agy => Some(store.join(format!("{session}.db"))),
-        Vendor::Pi | Vendor::Opencode => None,
+        Vendor::Pi | Vendor::Opencode | Vendor::Acp => None,
     }
 }
 
@@ -710,6 +710,9 @@ pub mod fixtures {
     /// the capture names the session the driver opened.
     pub const OPENCODE_TOOL_USE: &str = include_str!("../fixtures/opencode/tool-use.jsonl");
 
+    /// An ACP turn, of `opencode acp` against a scripted model, that read a file and answered.
+    pub const ACP_TOOL_USE: &str = include_str!("../fixtures/acp/tool-use.jsonl");
+
     /// What `agy --print /usage --output-format json` printed: the usage groups under
     /// `command.data`, one of whose windows nobody had used yet.
     pub const AGY_USAGE: &str = include_str!("../fixtures/agy/usage.json");
@@ -744,7 +747,7 @@ pub mod fixtures {
     /// Every committed fixture.
     #[must_use]
     pub fn all() -> Vec<Fixture> {
-        use crate::delegate::Vendor::{self, Agy, Claude, Codex, Opencode, Pi};
+        use crate::delegate::Vendor::{self, Acp, Agy, Claude, Codex, Opencode, Pi};
         let fixture = |vendor: Vendor, name, stream| Fixture {
             vendor,
             name,
@@ -789,6 +792,7 @@ pub mod fixtures {
             fixture(Agy, "agy/rule-denied", AGY_RULE_DENIED),
             fixture(Pi, "pi/tool-use", PI_TOOL_USE),
             fixture(Opencode, "opencode/tool-use", OPENCODE_TOOL_USE),
+            fixture(Acp, "acp/tool-use", ACP_TOOL_USE),
         ]
     }
 }
