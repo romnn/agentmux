@@ -203,6 +203,14 @@ pub enum DelegateError {
     )]
     NoFork(Vendor),
 
+    /// A consultation was to begin with a session agentmux did not start, as a delegate that
+    /// cannot say where that session worked and which turns it completed.
+    #[error(
+        "{0} was not asked: only a Codex delegate over its app-server, which one that loads your \
+         configuration runs over, can begin with a session of your own"
+    )]
+    NoNativeFork(Vendor),
+
     /// An image was attached to a question that is launched in a way that carries text alone.
     #[error(
         "{vendor} was not asked: images are attached to the question, and {reason}. Ask without \
@@ -1332,6 +1340,9 @@ pub enum FromSession {
     Resume(SessionRef),
     /// Begin a session of its own with that one's history, and leave that one as it is.
     Fork(SessionRef),
+    /// The same for a session agentmux did not start: of the turn's own directory, and up to the
+    /// last turn it completed, since its own CLI may be running another.
+    ForkNative(SessionRef),
 }
 
 impl FromSession {
@@ -1339,7 +1350,15 @@ impl FromSession {
     #[must_use]
     pub const fn session(&self) -> &SessionRef {
         match self {
-            Self::Resume(session) | Self::Fork(session) => session,
+            Self::Resume(session) | Self::Fork(session) | Self::ForkNative(session) => session,
+        }
+    }
+
+    /// The saved session, when it is a consultation's, so that where it was saved is known.
+    pub(crate) const fn of_consultation(&self) -> Option<&SessionRef> {
+        match self {
+            Self::Resume(session) | Self::Fork(session) => Some(session),
+            Self::ForkNative(_) => None,
         }
     }
 
@@ -1347,7 +1366,7 @@ impl FromSession {
     pub(crate) const fn resumed(&self) -> Option<&SessionRef> {
         match self {
             Self::Resume(session) => Some(session),
-            Self::Fork(_) => None,
+            Self::Fork(_) | Self::ForkNative(_) => None,
         }
     }
 }
@@ -1871,7 +1890,9 @@ impl Delegate {
     /// Returns [`DelegateError::Permission`] for a `codex exec` turn that needs a permission
     /// profile from a codex not verified to honour one, and [`DelegateError::PiUndriven`] or
     /// [`DelegateError::OpencodeUndriven`] for a pi or opencode turn of a store without a driver,
-    /// and [`DelegateError::TextOnly`] for one asked with images its launch cannot carry.
+    /// [`DelegateError::NoNativeFork`] for one that begins with a session agentmux did not start
+    /// any other way than over the Codex app-server, and [`DelegateError::TextOnly`] for one asked
+    /// with images its launch cannot carry.
     pub(crate) fn prepare(
         &self,
         invocation: Invocation,
@@ -1898,6 +1919,11 @@ impl Delegate {
             Permissions::Pi { .. } => pi::prepare(self, invocation, request)?,
             Permissions::Opencode => opencode::prepare(self, invocation, request)?,
         };
+        if let Some(FromSession::ForkNative(_)) = request.from_session
+            && !matches!(prepared.driver_plan, Some(DriverPlan::Codex(_)))
+        {
+            return Err(DelegateError::NoNativeFork(self.vendor()));
+        }
         match prepared.text_only {
             Some(reason) if !request.images.is_empty() => Err(DelegateError::TextOnly {
                 vendor: self.vendor(),

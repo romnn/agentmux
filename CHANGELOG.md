@@ -18,6 +18,10 @@
 - **A finished consultation can be forked:** `agentmux fork` and the `fork` tool ask it something in a
   new consultation whose delegate remembers everything, and leave the old one as it is.
 
+- **A consultation can begin with a Codex session of your own:** `--fork-session <id>` on `start` and
+  `ask` (`fork_session` on their MCP tools) gives the delegate everything said there so far, in a
+  session of its own, and leaves yours as it is.
+
 - **Breaking: a delegate that dies in the middle of a turn is `interrupted`,** not `launch_failed`, and
   agentmux resumes the turn in the same session, up to three times in a row. Restart a running
   `agentmux mcp` after the upgrade: an older one cannot read such a turn.

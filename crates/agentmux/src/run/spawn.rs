@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 
+use crate::accounting::SessionTotals;
 use crate::attachment::{self, Image, KeptImage};
 use crate::config::{NamedProvider, RefusedModel, ResolvedModel};
 use crate::delegate::{
@@ -24,8 +25,8 @@ use super::label::RunLabel;
 use super::layout::{TurnDir, create_private_dir, reserve_dir};
 use super::lock::LockedRun;
 use super::records::{
-    ExitRecord, InvocationRecord, LaunchRecord, Meta, ProducerCommand, SettledTurn,
-    SupervisorPhase, SupervisorPlan, SupervisorRecord, read_json, write_json,
+    ExitRecord, ForkOrigin, ForkedFrom, InvocationRecord, LaunchRecord, Meta, ProducerCommand,
+    SettledTurn, SupervisorPhase, SupervisorPlan, SupervisorRecord, read_json, write_json,
 };
 use super::retention::Retention;
 use super::status::RunStatus;
@@ -198,6 +199,8 @@ pub(super) enum Admission<'a> {
     /// By a caller's `start`, which takes the machine file's defaults for whatever it leaves out,
     /// and may continue a consultation.
     New(Option<&'a Continuation>),
+    /// By a caller's `start` too, with what a session agentmux did not start knows.
+    FromNative(&'a SessionRef),
     /// By [`RunStore::continue_fresh`], continuing a consultation as its newest turn ran.
     AsBefore(&'a Continuation),
 }
@@ -207,7 +210,16 @@ impl<'a> Admission<'a> {
     fn continuation(self) -> Option<&'a Continuation> {
         match self {
             Self::New(continuation) => continuation,
+            Self::FromNative(_) => None,
             Self::AsBefore(continuation) => Some(continuation),
+        }
+    }
+
+    /// The session it begins as a fork of, when agentmux did not start that one.
+    fn native_session(self) -> Option<&'a SessionRef> {
+        match self {
+            Self::FromNative(session) => Some(session),
+            Self::New(_) | Self::AsBefore(_) => None,
         }
     }
 }
@@ -312,6 +324,26 @@ impl RunStore {
         self.begin(request, Admission::New(None))
     }
 
+    /// Begin the consultation `request` describes as [`RunStore::start`] does, with a delegate that
+    /// knows what `session` does, one agentmux did not start, such as the user's own in a terminal.
+    ///
+    /// The delegate gets a session of its own that begins as a fork of `session`, up to the last
+    /// turn completed there, and `session` is only read, so it can be in use.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`RunStore::start`], and [`RunError::Delegate`] with
+    /// [`DelegateError::NoNativeFork`] for any delegate but a Codex one over its app-server.
+    /// A session that is not in the account's store, that worked in another directory, or that has
+    /// completed no turn fails the first turn.
+    pub fn start_from_session(
+        &self,
+        session: &SessionRef,
+        request: &StartRequest,
+    ) -> Result<RunStatus, RunError> {
+        self.begin(request, Admission::FromNative(session))
+    }
+
     /// Begin a consultation as `admission` says.
     ///
     /// # Errors
@@ -376,7 +408,13 @@ impl RunStore {
             continues: admission
                 .continuation()
                 .map(|continuation| continuation.from.clone()),
-            forked_from: None,
+            forked_from: admission.native_session().map(|session| ForkedFrom {
+                origin: ForkOrigin::Session {
+                    session: session.clone(),
+                },
+                // Codex does not say what the user's session has spent.
+                session_totals: SessionTotals::default(),
+            }),
         };
         let question = attachment::named(&request.question, &images);
         self.launch_first(&meta, &config, request.label.as_ref(), &images, |_| {
@@ -386,7 +424,10 @@ impl RunStore {
                     continuation.brief_in(&self.continuation_dir(&run_id), &question)?
                 }
             };
-            Ok((with_turn_end_notice(&question), None))
+            let from_session = admission
+                .native_session()
+                .map(|session| FromSession::ForkNative(session.clone()));
+            Ok((with_turn_end_notice(&question), from_session))
         })?;
         self.status(&run_id)
     }
@@ -501,7 +542,7 @@ impl RunStore {
         config: &crate::config::Config,
         admission: Admission<'_>,
     ) -> Result<Pinned, RunError> {
-        let fill_defaults = matches!(admission, Admission::New(_));
+        let fill_defaults = !matches!(admission, Admission::AsBefore(_));
         let isolation = delegate.resolved_isolation(config);
         let mut pinned = delegate.clone();
         if pinned.account == AccountChoice::Default {
@@ -907,8 +948,9 @@ impl RunStore {
         next: &NextTurn<'_>,
         admitted: &Admitted,
     ) -> Result<Option<PathBuf>, RunError> {
-        let Some(from) = next
+        let Some(session) = next
             .from_session
+            .and_then(FromSession::of_consultation)
             .filter(|_| admitted.delegate.vendor() == Vendor::Agy)
         else {
             return Ok(None);
@@ -920,7 +962,7 @@ impl RunStore {
             admitted.isolation,
             admitted.account_config_dir.as_deref(),
         )?;
-        Self::refuse_unheld_session(meta, directory.as_deref(), from.session())?;
+        Self::refuse_unheld_session(meta, directory.as_deref(), session)?;
         Ok(directory)
     }
 
@@ -1242,10 +1284,10 @@ impl RunStore {
             agy_dir.or_else(|| child_config_dir(admitted.vendor(), invocation.env(), &meta.cwd));
         // A resume of a session the vendor no longer holds is refused before it is paid for; the
         // caller gives the claimed turn back.
-        if let Some(from) = from_session
+        if let Some(session) = from_session.and_then(FromSession::of_consultation)
             && admitted.vendor() != Vendor::Agy
         {
-            Self::refuse_unheld_session(meta, config_dir.as_deref(), from.session())?;
+            Self::refuse_unheld_session(meta, config_dir.as_deref(), session)?;
         }
         // Asked of the delegate's own CLI before its vendor can put a driver in its place.
         let cli_version = self.cli_version(admitted.vendor(), &invocation, &meta.cwd);

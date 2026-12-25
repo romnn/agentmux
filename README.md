@@ -555,6 +555,27 @@ usually takes seconds.
 over with `start --continues` instead. Why it works this way is in
 [ADR 0069](adr/0069-a-fork-is-a-consultation-in-a-copy-of-the-session.md).
 
+### Beginning with a session of your own
+
+`--fork-session <id>` on `start` and `ask` (`fork_session` on their MCP tools) begins a consultation
+with everything a Codex session of yours knows, such as one you have open in a terminal:
+
+```bash
+agentmux start --fork-session <session-id> --delegate codex --model sol \
+  --ignore-user-config=false 'Which of the options we discussed is the safest?'
+```
+
+The id is the one `codex resume <id>` takes. The delegate works in a session of its own that begins
+as a copy of yours, up to the last turn completed there, so you can go on in yours meanwhile, and
+nothing you say there later reaches the consultation. Its transcript holds its own turns alone and
+names your session, as `status` does under `forked_from`.
+
+The session must have worked in the consultation's directory and belong to the account the
+consultation runs as. It works for Codex delegates that load your configuration, the ones agentmux
+runs over Codex's app-server; any other is refused. What your session had spent is not known, so the
+usage of the consultation's first turn is not counted. Why it works this way is in
+[ADR 0071](adr/0071-a-consultation-can-begin-with-a-session-of-the-users.md).
+
 ### Handing a consultation to another delegate
 
 When an account runs out of quota, or another model should take a finished consultation up, start

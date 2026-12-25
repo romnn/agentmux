@@ -29,7 +29,9 @@ use codex_app_server_mock::fixtures::{self, THREAD_ID, TURN_ID, TokenCounts};
 use codex_app_server_mock::{Peer, PeerError, ReceivedRequest};
 use codex_app_server_protocol::envelope::{METHOD_NOT_FOUND, Message, RequestId};
 use codex_app_server_protocol::methods;
-use codex_app_server_protocol::types::{TurnStatus, UserInput};
+use codex_app_server_protocol::types::{
+    ThreadReadResponse, ThreadTurnsListResponse, TurnStatus, UserInput,
+};
 use googletest::prelude::*;
 use serde_json::{Value, json};
 
@@ -1738,6 +1740,74 @@ fn a_completion_queued_before_the_server_exits_still_ends_the_turn() -> Result<(
     let capture = String::from_utf8(driven.capture_writer.into_inner()).or_fail()?;
     assert_that!(capture, contains_substring("QUEUED-ANSWER"));
     assert_that!(count(&capture, "turn.completed"), eq(1));
+    Ok(())
+}
+
+/// A consultation that begins with a session of the user's own forks it after its last completed
+/// turn, whatever runs there now, and is refused one that worked elsewhere or completed nothing.
+#[gtest]
+fn a_users_thread_is_forked_after_its_last_completed_turn() -> Result<()> {
+    let dir = tempfile::tempdir().or_fail()?;
+    let mut plan = plan(dir.path(), Billing::Subscription, None)?;
+    plan.from_session = Some(FromSession::ForkNative(
+        SessionRef::parse("th-user").or_fail()?,
+    ));
+    let elsewhere = tempfile::tempdir().or_fail()?;
+    let forked_after = |cwd: &Path, turns: &[(&str, TurnStatus)]| {
+        let mut thread = fixtures::thread("th-user");
+        thread.cwd = cwd.display().to_string();
+        let turns = turns
+            .iter()
+            .map(|(id, status)| fixtures::turn(id, status.clone(), Vec::new()))
+            .collect();
+        run(
+            &plan,
+            move |peer| {
+                let initialize = peer.expect_request::<methods::Initialize>()?;
+                peer.reply(&initialize, &fixtures::initialize_response())?;
+                peer.expect_notification::<methods::Initialized>()?;
+                let read = peer.expect_request::<methods::ThreadRead>()?;
+                peer.reply(&read, &ThreadReadResponse { thread })?;
+                // A refusal ends the driver here, or below.
+                let Ok(list) = peer.expect_request::<methods::ThreadTurnsList>() else {
+                    return Ok(None);
+                };
+                let turns = ThreadTurnsListResponse {
+                    data: turns,
+                    backwards_cursor: None,
+                    next_cursor: None,
+                };
+                peer.reply(&list, &turns)?;
+                let Ok(fork) = peer.expect_request::<methods::ThreadFork>() else {
+                    return Ok(None);
+                };
+                peer.refuse(&fork, -32000, "that is all this test needs")?;
+                Ok(fork.params.last_turn_id)
+            },
+            |_| {},
+        )
+    };
+
+    let running = [
+        ("tu-3", TurnStatus::InProgress),
+        ("tu-2", TurnStatus::Completed),
+        ("tu-1", TurnStatus::Completed),
+    ];
+    let forked = forked_after(dir.path(), &running)?;
+    assert_that!(forked.script_result, some(eq("tu-2")));
+
+    let refused = forked_after(elsewhere.path(), &running)?;
+    assert_that!(
+        refused.outcome,
+        matches_pattern!(DriverOutcome::Failed(contains_substring("worked in")))
+    );
+    let refused = forked_after(dir.path(), &running[..1])?;
+    assert_that!(
+        refused.outcome,
+        matches_pattern!(DriverOutcome::Failed(contains_substring(
+            "completed no turn"
+        )))
+    );
     Ok(())
 }
 

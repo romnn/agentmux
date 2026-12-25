@@ -364,7 +364,7 @@ pub(crate) fn codex_args(
     if let Some(from) = plan.from_session {
         let command = match from {
             FromSession::Resume(_) => "resume",
-            FromSession::Fork(_) => "fork",
+            FromSession::Fork(_) | FromSession::ForkNative(_) => "fork",
         };
         args.push(command.to_owned());
         args.push(from.session().as_str().to_owned());

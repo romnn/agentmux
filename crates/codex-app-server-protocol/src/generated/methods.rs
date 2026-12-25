@@ -1166,6 +1166,14 @@ impl Method for ThreadRead {
     const METHOD: &'static str = "thread/read";
 }
 
+impl TypedParams for ThreadRead {
+    type Params = types::ThreadReadParams;
+}
+
+impl TypedResponse for ThreadRead {
+    type Response = types::ThreadReadResponse;
+}
+
 impl Request for ThreadRead {}
 
 impl ClientRequest for ThreadRead {}
@@ -1252,6 +1260,14 @@ pub struct ThreadTurnsList;
 
 impl Method for ThreadTurnsList {
     const METHOD: &'static str = "thread/turns/list";
+}
+
+impl TypedParams for ThreadTurnsList {
+    type Params = types::ThreadTurnsListParams;
+}
+
+impl TypedResponse for ThreadTurnsList {
+    type Response = types::ThreadTurnsListResponse;
 }
 
 impl Request for ThreadTurnsList {}
@@ -2882,8 +2898,8 @@ pub enum AnyClientRequest<'a> {
     ThreadMetadataUpdate,
     /// `thread/name/set`, which agentmux does not decode.
     ThreadNameSet,
-    /// `thread/read`, which agentmux does not decode.
-    ThreadRead,
+    /// `thread/read`.
+    ThreadRead(RawParams<'a, ThreadRead>),
     /// `thread/resume`.
     ThreadResume(RawParams<'a, ThreadResume>),
     /// `thread/revert`, which agentmux does not decode.
@@ -2894,8 +2910,8 @@ pub enum AnyClientRequest<'a> {
     ThreadShellCommand,
     /// `thread/start`.
     ThreadStart(RawParams<'a, ThreadStart>),
-    /// `thread/turns/list`, which agentmux does not decode.
-    ThreadTurnsList,
+    /// `thread/turns/list`.
+    ThreadTurnsList(RawParams<'a, ThreadTurnsList>),
     /// `thread/unarchive`, which agentmux does not decode.
     ThreadUnarchive,
     /// `thread/unsubscribe`, which agentmux does not decode.
@@ -3018,13 +3034,13 @@ impl<'a> AnyClientRequest<'a> {
             ThreadLoadedList::METHOD => Self::ThreadLoadedList,
             ThreadMetadataUpdate::METHOD => Self::ThreadMetadataUpdate,
             ThreadNameSet::METHOD => Self::ThreadNameSet,
-            ThreadRead::METHOD => Self::ThreadRead,
+            ThreadRead::METHOD => Self::ThreadRead(RawParams::new(params)),
             ThreadResume::METHOD => Self::ThreadResume(RawParams::new(params)),
             ThreadRevert::METHOD => Self::ThreadRevert,
             ThreadSectionMove::METHOD => Self::ThreadSectionMove,
             ThreadShellCommand::METHOD => Self::ThreadShellCommand,
             ThreadStart::METHOD => Self::ThreadStart(RawParams::new(params)),
-            ThreadTurnsList::METHOD => Self::ThreadTurnsList,
+            ThreadTurnsList::METHOD => Self::ThreadTurnsList(RawParams::new(params)),
             ThreadUnarchive::METHOD => Self::ThreadUnarchive,
             ThreadUnsubscribe::METHOD => Self::ThreadUnsubscribe,
             ThreadSectionCreate::METHOD => Self::ThreadSectionCreate,
@@ -3136,13 +3152,13 @@ impl<'a> AnyClientRequest<'a> {
             Self::ThreadLoadedList => ThreadLoadedList::METHOD,
             Self::ThreadMetadataUpdate => ThreadMetadataUpdate::METHOD,
             Self::ThreadNameSet => ThreadNameSet::METHOD,
-            Self::ThreadRead => ThreadRead::METHOD,
+            Self::ThreadRead(_) => ThreadRead::METHOD,
             Self::ThreadResume(_) => ThreadResume::METHOD,
             Self::ThreadRevert => ThreadRevert::METHOD,
             Self::ThreadSectionMove => ThreadSectionMove::METHOD,
             Self::ThreadShellCommand => ThreadShellCommand::METHOD,
             Self::ThreadStart(_) => ThreadStart::METHOD,
-            Self::ThreadTurnsList => ThreadTurnsList::METHOD,
+            Self::ThreadTurnsList(_) => ThreadTurnsList::METHOD,
             Self::ThreadUnarchive => ThreadUnarchive::METHOD,
             Self::ThreadUnsubscribe => ThreadUnsubscribe::METHOD,
             Self::ThreadSectionCreate => ThreadSectionCreate::METHOD,

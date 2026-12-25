@@ -8,7 +8,7 @@
 //! marker and its own deadlines whatever the pipes do.
 
 use std::io::{BufRead, BufReader, Read as _, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -25,7 +25,7 @@ use super::DriverPlan;
 use super::protocol;
 use super::protocol::{ThreadId, TurnId, TurnTarget};
 use super::translate::{self, Translator, TurnEndStatus};
-use crate::delegate::FromSession;
+use crate::delegate::{FromSession, SessionRef};
 use crate::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply};
 use crate::driver::{
     DescendantMonitor, DriverOutcome, DriverTimeouts, LAUNCH_RECORD_WAIT, POLL_INTERVAL, Server,
@@ -135,7 +135,10 @@ pub fn drive(plan_path: &Path) -> i32 {
     }
     if let DriverOutcome::Failed(reason) = &outcome {
         eprintln!("agentmux: {reason}");
-        eprintln!("agentmux: {}.", super::EXEC_FALLBACK_HINT);
+        // `codex exec` cannot begin with a session agentmux did not start.
+        if !matches!(plan.from_session, Some(FromSession::ForkNative(_))) {
+            eprintln!("agentmux: {}.", super::EXEC_FALLBACK_HINT);
+        }
     }
     outcome.exit_code()
 }
@@ -607,6 +610,52 @@ impl TurnDriver<'_> {
         Ok(())
     }
 
+    /// The id of the last turn completed in `session`, a thread agentmux did not start, which is
+    /// where a fork of it ends.
+    ///
+    /// The user may still be working in it, so its newest turn can be running or half recorded.
+    /// A thread of another directory is refused, since codex would fork it all the same and the
+    /// delegate would take this directory's files for the ones it knows.
+    fn last_completed_turn(&mut self, session: &SessionRef) -> Result<String, SetupExit> {
+        let unread = || SetupExit::Failed(format!("cannot read what codex says of `{session}`"));
+        let read = self.call::<methods::ThreadRead>(&wire::ThreadReadParams {
+            thread_id: session.as_str().to_owned(),
+            include_turns: None,
+        })?;
+        let ResponsePayload::Decoded(read) = read else {
+            return Err(unread());
+        };
+        let directory = |path: &Path| std::fs::canonicalize(path).ok();
+        let worked_in = PathBuf::from(read.thread.cwd);
+        if directory(&worked_in).is_none_or(|dir| Some(dir) != directory(&self.plan.cwd)) {
+            return Err(SetupExit::Failed(format!(
+                "the session `{session}` worked in {}, not in {}: start the consultation there",
+                worked_in.display(),
+                self.plan.cwd.display()
+            )));
+        }
+        let turns = self.call::<methods::ThreadTurnsList>(&wire::ThreadTurnsListParams {
+            thread_id: session.as_str().to_owned(),
+            cursor: None,
+            items_view: Some(wire::TurnItemsView::NotLoaded),
+            limit: None,
+            sort_direction: Some(wire::SortDirection::Desc),
+        })?;
+        let ResponsePayload::Decoded(turns) = turns else {
+            return Err(unread());
+        };
+        turns
+            .data
+            .into_iter()
+            .find(|turn| turn.status == wire::TurnStatus::Completed)
+            .map(|turn| turn.id)
+            .ok_or_else(|| {
+                SetupExit::Failed(format!(
+                    "the session `{session}` has completed no turn a consultation could begin after"
+                ))
+            })
+    }
+
     /// Handshake, open or resume the thread, and start the turn.
     ///
     /// Returns the thread id.
@@ -632,8 +681,13 @@ impl TurnDriver<'_> {
                     response.map(|response| response.thread.id),
                 )
             }
-            Some(FromSession::Fork(session)) => {
-                let params = protocol::thread_fork_params(session, &model, &cwd, sandbox);
+            Some(from @ (FromSession::Fork(session) | FromSession::ForkNative(session))) => {
+                let last_turn = match from {
+                    FromSession::ForkNative(_) => Some(self.last_completed_turn(session)?),
+                    FromSession::Fork(_) | FromSession::Resume(_) => None,
+                };
+                let params =
+                    protocol::thread_fork_params(session, last_turn, &model, &cwd, sandbox);
                 let response = self.call::<methods::ThreadFork>(&params)?;
                 (
                     methods::ThreadFork::METHOD,
