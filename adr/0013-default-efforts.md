@@ -16,6 +16,9 @@ rewrite ([0012](0012-model-rewrites.md)) and only when the caller named none. Wh
 nor machine configuration supplies an effort, agentmux passes no effort override — no `--effort` and
 no `model_reasoning_effort` — so the CLI's own default runs rather than a value agentmux invented.
 
+A default also applies to a launched name the CLI runs the model for
+([0078](0078-a-model-rule-holds-for-every-name-the-cli-has-for-the-model.md)).
+
 The resolved override is pinned at `start` with the model. Leaving it absent does not freeze a
 vendor-controlled default: each turn runs whatever default the CLI has then.
 

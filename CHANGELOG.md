@@ -54,6 +54,9 @@
   sandbox on Linux, where it failed at once; `status` and `list` no longer end a running turn there,
   nor does `prune` remove it.
 
+- **A blocked Claude model is refused under every name Claude has for it,** such as `opus` or one
+  ending in `[1m]`, and its default effort in `[efforts.claude]` applies to them too.
+
 - **A steer refused just as its turn ends is reported refused, with the reason,** where the
   delegate's exit could hide the refusal and leave the steer unconfirmed.
 

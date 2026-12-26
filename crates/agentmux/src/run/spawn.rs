@@ -380,7 +380,24 @@ impl RunStore {
             opencode_provider,
             acp_agent,
             billing,
-        } = self.pin_defaults(&request.delegate, request.billing, &config, admission)?;
+        } = self.pin_defaults(
+            &request.delegate,
+            request.billing,
+            &config,
+            admission,
+            |name| {
+                // What keeps the delegate from being asked keeps it from launching, and is
+                // reported by the steps that follow.
+                let StartRequest {
+                    delegate,
+                    env,
+                    billing,
+                    ..
+                } = request;
+                let query = self.query(delegate, env, *billing, &config, &cwd);
+                query.ok()?.runs(&[name]).remove(name)
+            },
+        )?;
         self.refuse_writable_policy(&delegate, &cwd)?;
         let mcp_servers = config.requested_mcp_servers(delegate.vendor(), &request.mcp_servers)?;
         // Refused before anything is written: a key the request carries would be recorded.
@@ -521,6 +538,8 @@ impl RunStore {
     /// The model is resolved through the machine's model rules: a rewrite is exchanged once, an
     /// effort the caller left unnamed is filled from the file's default for the model that runs,
     /// and stays unnamed — the CLI's own default — when the file has none.
+    /// `runs` says which model the CLI runs for a name it is launched with, as
+    /// [`ModelRules::resolve`](crate::config::ModelRules::resolve) asks it.
     ///
     /// The permissions are filled from the machine file's defaults and held to its limits, and
     /// what the limits let run is what is recorded.
@@ -547,6 +566,7 @@ impl RunStore {
         billing: Option<Billing>,
         config: &crate::config::Config,
         admission: Admission<'_>,
+        runs: impl FnOnce(&ModelId) -> Option<ModelId>,
     ) -> Result<Pinned, RunError> {
         let fill_defaults = !matches!(admission, Admission::AsBefore(_));
         let isolation = delegate.resolved_isolation(config);
@@ -564,13 +584,21 @@ impl RunStore {
             launched,
             rewritten_from,
             default_effort,
-        } = config.model_rules(vendor).resolve(&pinned.model).map_err(
-            |RefusedModel { model, blocked }| RunError::ModelBlocked {
-                vendor,
-                model,
-                blocked,
-            },
-        )?;
+        } = config
+            .model_rules(vendor)
+            .resolve(&pinned.model, runs)
+            .map_err(
+                |RefusedModel {
+                     model,
+                     asked,
+                     blocked,
+                 }| RunError::ModelBlocked {
+                    vendor,
+                    model,
+                    asked,
+                    blocked,
+                },
+            )?;
         pinned.model = launched;
         if fill_defaults && pinned.effort.is_none() {
             pinned.effort = default_effort;

@@ -60,6 +60,8 @@ A new decision gets a record with the next number.
   allowlist.
 - [0024](0024-blocked-models.md): A blocked model is refused at `start`, naming what to ask for
   instead.
+- [0078](0078-a-model-rule-holds-for-every-name-the-cli-has-for-the-model.md): A rule for a model
+  holds for every name the CLI has for it, which the CLI is asked.
 - [0052](0052-three-configuration-modes-and-model-cost-control.md): A delegate runs in one of three
   configuration modes, and what it may cost is decided by its model.
 - [0057](0057-pi-and-agy-configuration-modes.md): pi and agy use the shared configuration modes.

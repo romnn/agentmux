@@ -15,6 +15,7 @@ A pi or opencode delegate runs by default without the user's configuration, whos
 **The CLI is asked in the environment a consultation would launch it in.**
 `RunStore::models` (`crates/agentmux/src/run/models.rs`) admits a delegate as a launch does, from the same configuration, account, isolation and limits, and each vendor's `models` module asks its CLI there.
 Nothing is cached, and `start` does not check a model against the list: the CLI stays the authority.
+What `start` does ask the CLI is which model a name runs ([0078](0078-a-model-rule-holds-for-every-name-the-cli-has-for-the-model.md)).
 
 **Every listed name is put to the checks `start` makes of a model.**
 The names are the machine file's aliases, the models it declares for the opencode providers it defines, and what the CLI listed.

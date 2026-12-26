@@ -57,17 +57,17 @@ pub enum RunError {
     /// Refused rather than exchanged for the recommendation: which model answers decides what the
     /// caller pays and what it is told, so the caller makes that choice knowingly and asks again.
     #[error(
-        "{vendor} model \"{model}\" is blocked by this machine's agentmux configuration; \
-         {blocked}. No delegate was launched."
+        "{vendor} model {} blocked by this machine's agentmux configuration; {blocked}. No \
+         delegate was launched.",
+        describe_blocked(model, asked)
     )]
     ModelBlocked {
         /// Whose model it is.
         vendor: Vendor,
-        /// The model that would have been launched, after the machine's rewrite.
-        ///
-        /// It is the one the caller asked for, because a file that rewrites another name onto a
-        /// blocked model is refused when it is read.
+        /// The model that would have run, as the configuration blocks it.
         model: ModelId,
+        /// The name the caller asked for it by, which is another when the CLI runs `model` for it.
+        asked: ModelId,
         /// What the configuration says instead: the recommendation, and why.
         blocked: BlockedModel,
     },
@@ -222,6 +222,16 @@ pub enum RunError {
     /// The state directory could not be located.
     #[error("cannot locate a state directory; set AGENTMUX_STATE_DIR")]
     NoStateDir,
+}
+
+/// How a refusal names the model it refuses: `"claude-opus-5-6" is`, or for a caller that asked
+/// for it by another name, `"opus" runs "claude-opus-5-6", which is`.
+fn describe_blocked(model: &ModelId, asked: &ModelId) -> String {
+    if model == asked {
+        format!(r#""{model}" is"#)
+    } else {
+        format!(r#""{asked}" runs "{model}", which is"#)
+    }
 }
 
 impl RunError {

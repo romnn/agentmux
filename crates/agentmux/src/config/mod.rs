@@ -707,8 +707,9 @@ pub struct Config {
     /// Reasoning efforts to use when a caller names none, by vendor, then by the model that runs.
     ///
     /// Read through [`Config::model_rules`].
-    /// Keyed by the identifier that is launched, after any rewrite in [`Self::model_rewrites`]: it
-    /// is the one identifier every consultation of that model shares, whatever name it asked by.
+    /// Keyed by the identifier of the model that runs, after any rewrite in
+    /// [`Self::model_rewrites`]: it is the one identifier every consultation of that model shares,
+    /// whatever name it asked by.
     /// Both sides are opaque identifiers, as the rewrites are, so a vendor's new effort
     /// vocabulary is a line in this file and never an agentmux release.
     #[serde(
@@ -720,8 +721,9 @@ pub struct Config {
     /// Models a new consultation may not launch, by vendor, then by the model that would run.
     ///
     /// Read through [`Config::model_rules`].
-    /// Keyed by the identifier that is launched, after any rewrite in [`Self::model_rewrites`], so
-    /// an old spelling the file rewrites to an allowed model still works.
+    /// Keyed by the identifier of the model that would run, after any rewrite in
+    /// [`Self::model_rewrites`], so an old spelling the file rewrites to an allowed model still
+    /// works.
     /// A block refuses and names its recommendation; it never launches the recommendation in the
     /// caller's place, because which model answers is the caller's choice to make knowingly.
     #[serde(default, deserialize_with = "by_vendor::deserialize")]
