@@ -83,7 +83,7 @@ A new decision gets a record with the next number.
   turn.
 - [0026](0026-delegate-permissions.md): A delegate's permissions are the CLI's own controls,
   bounded by machine-file limits.
-- [0071](0071-the-machine-file-says-which-claude-calls-a-caller-may-preapprove.md): The machine file
+- [0079](0079-the-machine-file-says-which-claude-calls-a-caller-may-preapprove.md): The machine file
   says which Claude calls a caller may preapprove.
 - [0042](0042-a-writer-never-holds-agentmuxs-policy.md): A delegate that may write is refused a
   directory that holds agentmux's policy or state.
@@ -132,7 +132,7 @@ A new decision gets a record with the next number.
   has exited.
 - [0025](0025-eager-settlement-and-terminal-waiting.md): A supervisor settles each turn as its
   delegate leaves, and waits return only then.
-- [0075](0075-a-supervisor-is-known-to-run-by-the-lock-it-holds.md): A supervisor is known to run
+- [0077](0077-a-supervisor-is-known-to-run-by-the-lock-it-holds.md): A supervisor is known to run
   by the lock it holds.
 - [0027](0027-automatic-resume-after-overload.md): A turn that fails because the model is
   overloaded is resumed by its own supervisor.

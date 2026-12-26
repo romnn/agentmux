@@ -29,7 +29,7 @@ A supervised turn records two processes, each with its own start time: the super
 either may outlive the other; the supervisor holds the delegate's handle, so it alone collects the
 delegate's exit status, and other observers leave a departure to it while it lives. A supervisor
 also says that it lives with a lock
-([0075](0075-a-supervisor-is-known-to-run-by-the-lock-it-holds.md)), for readers that cannot find
+([0077](0077-a-supervisor-is-known-to-run-by-the-lock-it-holds.md)), for readers that cannot find
 its pid.
 
 Fresh process observations never revise a settled transcript outcome

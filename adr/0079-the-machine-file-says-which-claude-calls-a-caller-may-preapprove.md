@@ -1,4 +1,4 @@
-# 71. The machine file says which Claude calls a caller may preapprove
+# 79. The machine file says which Claude calls a caller may preapprove
 
 **Status:** accepted · **Date:** 2026-12-24
 
