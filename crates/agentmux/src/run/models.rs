@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::Config;
-use crate::delegate::{AccountAlias, Delegate, ModelId, PermissionOptions, Vendor};
+use crate::delegate::{AccountAlias, Billing, Delegate, ModelId, PermissionOptions, Vendor};
 use crate::models::{ListedModel, ModelCatalog, Query};
 
 use super::RunStore;
@@ -45,7 +45,8 @@ impl RunStore {
             account.map(AccountAlias::as_str),
             PermissionOptions::default(),
         )?;
-        let (known, incomplete) = self.query(&asking, &BTreeMap::new(), &config, cwd)?.known();
+        let query = || self.query(&asking, &BTreeMap::new(), None, &config, cwd);
+        let (known, incomplete) = query()?.known();
         let aliases = config.model_rules(vendor).aliases();
         let mut names: Vec<String> = Vec::new();
         for name in aliases
@@ -70,8 +71,7 @@ impl RunStore {
                 .filter_map(|name| ModelId::parse(name).ok())
                 .collect();
             let launched: Vec<&ModelId> = asked.iter().map(|asked| rules.launched(asked)).collect();
-            self.query(&asking, &BTreeMap::new(), &config, cwd)?
-                .runs(&launched)
+            query()?.runs(&launched)
         } else {
             BTreeMap::new()
         };
@@ -95,7 +95,7 @@ impl RunStore {
     }
 
     /// The CLI of `delegate`'s vendor, to be asked in the environment a consultation in `cwd` with
-    /// `env` of its own would launch it in.
+    /// `env` of its own and the pricing `billing` asks for would launch it in.
     ///
     /// # Errors
     ///
@@ -104,12 +104,13 @@ impl RunStore {
         &'a self,
         delegate: &Delegate,
         env: &BTreeMap<String, String>,
+        billing: Option<Billing>,
         config: &'a Config,
         cwd: &'a Path,
     ) -> Result<Query<'a>, RunError> {
         let admitted = delegate.clone().with_default_permissions(config).admitted(
             env,
-            None,
+            billing,
             None,
             &self.host_env,
             config,

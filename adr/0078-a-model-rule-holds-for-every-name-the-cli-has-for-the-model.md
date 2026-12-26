@@ -16,8 +16,9 @@ Only the CLI can say.
 
 **Claude is asked which model a name runs, before the launch.**
 `ModelRules::resolve` (`crates/agentmux/src/config/model_rules.rs`) looks a rule up by the launched name, and then by the model the CLI runs for it.
-It asks only when the machine file has a block or a default effort for the vendor and the launched name is not blocked itself.
-The question is asked in the environment the consultation would launch in, as for the list of models ([0067](0067-models-are-listed-by-asking-the-delegates-cli.md)), but with the user's hooks switched off and none of their MCP servers.
+It asks only when a block or a default effort in the machine file could depend on the answer.
+The question is asked in the environment the consultation would launch in, as for the list of models ([0067](0067-models-are-listed-by-asking-the-delegates-cli.md)).
+A Claude that is asked either runs none of the user's hooks and starts none of their MCP servers.
 
 **The launched name stays as it was asked for.**
 It is what the CLI gets and what the record names, so a name that carries more than a model, as `[1m]` does, keeps its meaning.

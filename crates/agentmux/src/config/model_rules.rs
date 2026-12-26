@@ -213,16 +213,18 @@ impl<'a> ModelRules<'a> {
     ) -> Result<ResolvedModel, RefusedModel> {
         let launched = self.launched(asked);
         self.refuse_blocked(launched, asked)?;
-        let concerned = self.efforts().next().is_some() || self.blocked().next().is_some();
+        let default_effort = |model: &ModelId| self.efforts?.get(model).cloned();
+        let effort = default_effort(launched);
+        let concerned = self.blocked().next().is_some()
+            || (effort.is_none() && self.efforts().next().is_some());
         let runs = if concerned { runs(launched) } else { None };
         if let Some(runs) = &runs {
             self.refuse_blocked(runs, asked)?;
         }
-        let default_effort = |model: &ModelId| self.efforts?.get(model).cloned();
         Ok(ResolvedModel {
             launched: launched.clone(),
             rewritten_from: (launched != asked).then(|| asked.clone()),
-            default_effort: default_effort(launched).or_else(|| default_effort(runs.as_ref()?)),
+            default_effort: effort.or_else(|| default_effort(runs.as_ref()?)),
         })
     }
 

@@ -546,7 +546,11 @@ async fn a_blocked_claude_model_is_refused_by_claudes_own_name_for_it() -> Resul
     let root = tempfile::tempdir().or_fail()?;
     let checkout = root.path().join("checkout");
     std::fs::create_dir_all(&checkout).or_fail()?;
-    let endpoint = conversing(Gate::default())?;
+    // Every request counts, a side question of Claude's included.
+    let endpoint = Endpoint::serve(
+        |Request { method, path, .. }| (Some(format!("{method} {path}")), Reply::Refused),
+        "a request that is not JSON over HTTP".to_owned(),
+    )?;
     // What `opus` stands for changes with the release, so the test decides it.
     let agentmux = Agentmux::new(
         root.path(),

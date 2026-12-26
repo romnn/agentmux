@@ -388,7 +388,13 @@ impl RunStore {
             |name| {
                 // What keeps the delegate from being asked keeps it from launching, and is
                 // reported by the steps that follow.
-                let query = self.query(&request.delegate, &request.env, &config, &cwd);
+                let StartRequest {
+                    delegate,
+                    env,
+                    billing,
+                    ..
+                } = request;
+                let query = self.query(delegate, env, *billing, &config, &cwd);
                 query.ok()?.runs(&[name]).remove(name)
             },
         )?;

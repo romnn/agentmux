@@ -353,8 +353,10 @@ fn claude_lists_an_alias_as_the_model_it_runs() -> Result<()> {
 /// in the answer to one of them.
 const CLAUDE: &str = indoc::indoc! {r#"
     echo "$*" >> "$HOME/claude-args"
-    answer() { printf '{"type":"control_response","response":{"subtype":"success","response":%s}}\n' "$1"; }
+    answer() { printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$id" "$1"; }
     while IFS= read -r line; do
+      id=${line#*'"request_id":"'}
+      id=${id%%'"'*}
       case "$line" in
         *'"initialize"'*) answer '{"models":[{"value":"deep","resolvedModel":"claude-deep-9"},{"value":"tiny","resolvedModel":"claude-tiny-2"}]}';;
         *'"apply_flag_settings"'*)
@@ -427,10 +429,16 @@ fn claudes_own_names_get_the_rules_of_the_model_they_run() -> Result<()> {
     std::fs::remove_file(machine.path("home/claude-args")).or_fail()?;
     let catalog = machine.models(Vendor::Claude, None)?;
     let args = std::fs::read_to_string(machine.path("home/claude-args")).or_fail()?;
-    expect_that!(args.lines().count(), eq(2));
+    let args: Vec<&str> = args.lines().collect();
+    expect_that!(args, len(eq(2)));
     // None of the user's hooks or MCP servers runs for a question about models.
-    expect_that!(args, contains_substring(r#"{"disableAllHooks":true}"#));
-    expect_that!(args, contains_substring("--strict-mcp-config"));
+    expect_that!(
+        args,
+        each(all![
+            contains_substring(r#"{"disableAllHooks":true}"#),
+            contains_substring("--strict-mcp-config")
+        ])
+    );
 
     let names: Vec<&str> = catalog
         .models
@@ -475,17 +483,24 @@ fn a_launch_does_not_depend_on_what_claude_says_of_a_name() -> Result<()> {
     expect_that!(machine.path("home/claude-args").exists(), eq(false));
 
     let machine = Machine::new(CLAUDE_RULES)?;
-    // A release may not take the request, or not say which model it applied.
     for cli in [
-        "exit 3\n",
+        "exit 0\n",
+        // It does not take the name, and its settings hold the model it starts with.
         indoc::indoc! {r#"
             while IFS= read -r line; do
-              printf '%s\n' '{"type":"control_response","response":{"subtype":"error","error":"unsupported"}}'
+              case "$line" in
+                *apply_flag_settings*) printf '%s\n' '{"type":"control_response","response":{"subtype":"error","request_id":"apply","error":"unsupported"}}';;
+                *) printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"read","response":{"applied":{"model":"claude-deep-9"}}}}';;
+              esac
             done
         "#},
+        // It takes the name and does not say which model it runs.
         indoc::indoc! {r#"
             while IFS= read -r line; do
-              printf '%s\n' '{"type":"control_response","response":{"subtype":"success","response":{}}}'
+              case "$line" in
+                *apply_flag_settings*) printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"apply"}}';;
+                *) printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"read","response":{}}}';;
+              esac
             done
         "#},
     ] {

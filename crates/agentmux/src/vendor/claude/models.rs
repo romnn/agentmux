@@ -53,7 +53,7 @@ pub(crate) fn list(query: &Query<'_>) -> Result<Vec<NativeModel>, String> {
         return Err(OWN_ENDPOINT.to_owned());
     }
     let args = asking_args(query.admitted.isolation);
-    let initialize = request(&json!({"subtype": "initialize"}));
+    let initialize = request("models", &json!({"subtype": "initialize"}));
     read(&query.answer(&args, env, &initialize, |line| {
         line.contains(r#""control_response""#)
     })?)
@@ -83,53 +83,56 @@ fn asking_args(isolation: Isolation) -> Vec<String> {
     args.into_iter().map(str::to_owned).collect()
 }
 
-/// The full identifier of the model Claude runs for each of `names` that is not one itself.
+/// The full identifier of the model Claude runs for each of `names`.
 ///
 /// Each name is applied as a setting of the process and the setting Claude applies for it is read
 /// back, which Claude answers by itself.
 /// Its request to switch models would say the same, but asks Anthropic about each name first.
+///
+/// # Errors
+///
+/// Returns why Claude did not answer for all of them.
 pub(crate) fn runs(
     query: &Query<'_>,
     names: &[&ModelId],
 ) -> Result<BTreeMap<ModelId, ModelId>, String> {
     let apply = |name: &ModelId| {
-        request(&json!({"subtype": "apply_flag_settings", "settings": {"model": name}}))
+        let settings = json!({"model": name});
+        request(
+            APPLY,
+            &json!({"subtype": "apply_flag_settings", "settings": settings}),
+        )
     };
     let mut waiting = names.iter().copied();
     let Some(mut name) = waiting.next() else {
         return Ok(BTreeMap::new());
     };
-    let mut applied = false;
-    let mut refused = false;
     let mut runs = BTreeMap::new();
     let args = asking_args(query.admitted.isolation);
     let env = &query.admitted.env;
     let first = apply(name);
+    // One request at a time, since Claude does not say that it takes them in order.
     let next = |line: &str| {
         let answer: Value = serde_json::from_str(line).unwrap_or_default();
-        match answer.pointer("/response/subtype").and_then(Value::as_str) {
-            None => return Next::Read,
-            Some("success") => {}
-            // A release that does not take the request answers the next one no better.
-            Some(_) => {
-                refused = true;
-                return Next::Stop;
+        let text = |pointer| answer.pointer(pointer).and_then(Value::as_str);
+        match text("/response/request_id") {
+            Some(APPLY) if text("/response/subtype") == Some("success") => {
+                return Next::Send(request(READ, &json!({"subtype": "get_settings"})));
             }
+            // Its settings would say what another name runs.
+            Some(APPLY) => return Next::Stop,
+            Some(READ) => {}
+            _ => return Next::Read,
         }
-        applied = !applied;
-        if applied {
-            return Next::Send(request(&json!({"subtype": "get_settings"})));
-        }
-        let model = answer
-            .pointer("/response/response/applied/model")
-            .and_then(Value::as_str)
+        let model = text("/response/response/applied/model")
             // Claude keeps the ending for a model that can also run without it, which is no other
             // model.
             .map(|model| model.strip_suffix(WIDE_CONTEXT).unwrap_or(model))
             .and_then(|model| ModelId::parse(model).ok());
-        if let Some(model) = model.filter(|model| model != name) {
-            runs.insert(name.clone(), model);
-        }
+        let Some(model) = model else {
+            return Next::Stop;
+        };
+        runs.insert(name.clone(), model);
         match waiting.next() {
             Some(next) => {
                 name = next;
@@ -139,15 +142,18 @@ pub(crate) fn runs(
         }
     };
     query.exchange("claude", &args, env, &first, NAMES_TIMEOUT, next)?;
-    if refused {
-        return Err("this release of `claude` does not say".to_owned());
+    match names.iter().find(|name| !runs.contains_key(**name)) {
+        None => Ok(runs),
+        Some(name) => Err(format!("`claude` does not say which model `{name}` runs")),
     }
-    Ok(runs)
 }
 
+/// The ids of the two requests a name takes, one after the other.
+const APPLY: &str = "apply";
+const READ: &str = "read";
+
 /// One request on Claude's control channel, as the line it reads.
-fn request(request: &Value) -> String {
-    let id = "models";
+fn request(id: &str, request: &Value) -> String {
     let line = json!({"type": "control_request", "request_id": id, "request": request});
     format!("{line}\n")
 }

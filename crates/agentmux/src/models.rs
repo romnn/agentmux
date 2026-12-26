@@ -173,11 +173,10 @@ impl Query<'_> {
         }
     }
 
-    /// The full identifier of the model the CLI runs for each of `names`, where that is another
-    /// than the name.
+    /// The full identifier of the model the CLI runs for each of `names`, of those it can say.
     ///
-    /// Only Claude takes names besides a model's identifier, such as `opus`.
-    /// A name it does not know is left out, and so is every name when it cannot be asked.
+    /// Only Claude is asked, which exchanges names such as `opus` itself; a map without any name
+    /// also stands for a Claude that did not answer.
     pub(crate) fn runs(&self, names: &[&ModelId]) -> BTreeMap<ModelId, ModelId> {
         match self.admitted.delegate.vendor() {
             Vendor::Claude => claude::models::runs(self, names).unwrap_or_else(|reason| {
