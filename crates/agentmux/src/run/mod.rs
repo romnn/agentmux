@@ -711,50 +711,58 @@ impl RunStore {
                 .then_with(|| b.run_id.cmp(&a.run_id))
         });
 
-        // Summarised lazily, newest first, so a listing folds only as many runs as it needs to
-        // fill `limit` with ones the filter admits, and none created before `since`.
+        // Summarised lazily, newest first, so a listing summarises only as many runs as it needs
+        // to fill `limit` with ones the filter admits.
         Ok(metas
             .into_iter()
-            .filter(|meta| filter.since.is_none_or(|since| meta.created_at >= since))
-            .filter_map(|meta| {
-                let summary = self.summary(meta)?;
-                let labelled = filter.label.as_deref().is_none_or(|needle| {
-                    summary
-                        .label
-                        .as_ref()
-                        .is_some_and(|label| label.matches(needle))
-                });
-                let in_state = filter
-                    .state
-                    .is_none_or(|state| summary.outcome.state() == state);
-                (labelled && in_state).then_some(summary)
-            })
+            .filter_map(|meta| self.summary(meta, filter))
             .take(limit)
             .collect())
     }
 
-    /// One consultation's line in `list`, or `None` for one whose records cannot be read.
-    fn summary(&self, meta: Meta) -> Option<RunSummary> {
+    /// One consultation's line in `list`, or `None` for one `filter` leaves out or whose records
+    /// cannot be read.
+    fn summary(&self, meta: Meta, filter: &ListFilter) -> Option<RunSummary> {
+        // What the records alone decide is asked first, because the fold below reads the whole
+        // capture of every turn.
+        if filter.since.is_some_and(|since| meta.created_at < since) {
+            return None;
+        }
+        let run = self.lock(&meta.run_id).ok()?;
+        let newest = self.turn_files(&meta.run_id).ok()?.pop();
+        let label = match &newest {
+            Some(newest) => self.label_of_turn(&meta.run_id, newest.index).ok()?,
+            None => None,
+        };
+        if let Some(needle) = &filter.label
+            && !label.as_ref().is_some_and(|label| label.matches(needle))
+        {
+            return None;
+        }
+        let in_state =
+            |outcome: &Outcome| filter.state.is_none_or(|state| outcome.state() == state);
+        if let Some(settled) = newest.and_then(|newest| newest.settled)
+            && !in_state(&settled.outcome)
+        {
+            return None;
+        }
+
         // The whole consultation is folded, because what it spent is derived from every turn's
         // report: a Codex turn's figures are its session's running total, which only the turns
         // before it can take apart.
         // The outcome and the pricing are the newest turn's, as `status` reports them, and the
         // question is the first turn's own file.
-        let state = self
-            .lock(&meta.run_id)
-            .and_then(|run| run.fold_run(&meta))
-            .ok()?;
+        let state = run.fold_run(&meta).ok()?;
         let newest = state.transcript.turns.last();
         let newest_index = newest.map(|turn| turn.index);
         let outcome = newest.map_or(Outcome::Running, |turn| turn.outcome.clone());
+        if !in_state(&outcome) {
+            return None;
+        }
         let billing = newest.and_then(|turn| turn.billing);
         let spend = meta.spend(&state.transcript.turns);
         // As the newest turn ran, as `status` describes it.
         let current = self.current_delegate(&meta, newest_index).ok()?;
-        let label = match newest_index {
-            Some(index) => self.label_of_turn(&meta.run_id, index).ok()?,
-            None => None,
-        };
         let question = std::fs::read_to_string(self.turn_dir(&meta.run_id, 0).question())
             .map(|question| first_line(&question, 120))
             .unwrap_or_default();

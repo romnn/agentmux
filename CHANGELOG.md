@@ -112,6 +112,9 @@
 - **`status` says when a Claude, Codex, opencode or pi delegate is retrying its model or compacting its
   context,** with the attempt and the time of the next one where the CLI reports it (`activity`).
 
+- **`list` with a label or state no longer reads every consultation in the store,** which took seconds
+  on one with a week of long ones.
+
 - **A Claude turn that retried an overloaded model or compacted its context no longer warns of
   unrecognised events.**
 
