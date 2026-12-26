@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::{continues_sessions, driver::describe, effort_selector, model_selector};
 use crate::config::Program;
-use crate::models::{NativeModel, Next, Query};
+use crate::models::{LISTING_TIMEOUT, NativeModel, Next, Query};
 
 /// The ids of the two requests an agent is asked, one after the other.
 const INITIALIZE: u64 = 1;
@@ -55,6 +55,7 @@ fn list(query: &Query<'_>, name: &str, agent: &Program) -> Result<Vec<NativeMode
         &agent.args,
         &query.admitted.env,
         &request(INITIALIZE, "initialize", &initialize),
+        LISTING_TIMEOUT,
         |line| {
             if let Some(answer) = answer(line, INITIALIZE) {
                 initialized = answer.and_then(speaks_version_1);

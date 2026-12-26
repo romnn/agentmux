@@ -68,6 +68,12 @@ impl Machine {
 
     /// The model `start` launches for a consultation naming `model`, or its refusal.
     fn started(&self, vendor: Vendor, model: &str) -> Result<std::result::Result<String, String>> {
+        let started = self.start(vendor, model)?;
+        Ok(started.map(|delegate| delegate.model.to_string()))
+    }
+
+    /// What `start` launches for a consultation naming `model` and no effort, or its refusal.
+    fn start(&self, vendor: Vendor, model: &str) -> Result<std::result::Result<Delegate, String>> {
         let delegate =
             Delegate::from_parts(vendor, model, None, None, PermissionOptions::default())
                 .or_fail()?;
@@ -84,7 +90,7 @@ impl Machine {
             label: None,
         });
         Ok(started
-            .map(|status| status.delegate.model.to_string())
+            .map(|status| status.delegate)
             .map_err(|refusal| refusal.to_string()))
     }
 }
@@ -339,6 +345,157 @@ fn claude_lists_an_alias_as_the_model_it_runs() -> Result<()> {
             ],
         }))
     );
+    Ok(())
+}
+
+/// A `claude` that lists two names and says which model it runs for a name as Claude Code does:
+/// `deep`, `deep[1m]` and `claude-deep-9[1m]` all run `claude-deep-9`, whose wider context it keeps
+/// in the answer to one of them.
+const CLAUDE: &str = indoc::indoc! {r#"
+    echo "$*" >> "$HOME/claude-args"
+    answer() { printf '{"type":"control_response","response":{"subtype":"success","response":%s}}\n' "$1"; }
+    while IFS= read -r line; do
+      case "$line" in
+        *'"initialize"'*) answer '{"models":[{"value":"deep","resolvedModel":"claude-deep-9"},{"value":"tiny","resolvedModel":"claude-tiny-2"}]}';;
+        *'"apply_flag_settings"'*)
+          name=${line#*'"model":"'}
+          name=${name%%'"'*}
+          printf '{"type":"system","subtype":"status"}\n'
+          answer '{}';;
+        *'"get_settings"'*)
+          case "$name" in
+            "deep[1m]") answer '{"applied":{"model":"claude-deep-9[1m]"}}';;
+            *deep*) answer '{"applied":{"model":"claude-deep-9"}}';;
+            tiny) answer '{"applied":{"model":"claude-tiny-2"}}';;
+            *) answer "{\"applied\":{\"model\":\"$name\"}}";;
+          esac;;
+      esac
+    done
+"#};
+
+/// Rules keyed by the models Claude runs, and aliases onto names of Claude's own.
+const CLAUDE_RULES: &str = indoc::indoc! {r#"
+    [models.claude]
+    review = "deep"
+    wide = "claude-deep-9[1m]"
+    lost = "gone"
+
+    [efforts.claude]
+    claude-tiny-2 = "low"
+
+    [blocked.claude]
+    claude-deep-9 = "tiny"
+"#};
+
+/// A block and a default effort hold for the model Claude runs, by whatever name it is asked for,
+/// and the list says of each name what `start` does.
+#[gtest]
+fn claudes_own_names_get_the_rules_of_the_model_they_run() -> Result<()> {
+    let machine = Machine::new(CLAUDE_RULES)?;
+    machine.cli("claude", CLAUDE)?;
+    let runs = |name: &str| {
+        Err(format!(
+            r#"claude model "{name}" runs "claude-deep-9", which is blocked by this machine's agentmux configuration; use model "tiny" instead. No delegate was launched."#
+        ))
+    };
+
+    // Refused by a name of Claude's, by one the machine file gives it, and by one only Claude
+    // knows, which it does not list.
+    expect_that!(machine.started(Vendor::Claude, "deep")?, eq(&runs("deep")));
+    expect_that!(
+        machine.started(Vendor::Claude, "review")?,
+        eq(&runs("review"))
+    );
+    expect_that!(
+        machine.started(Vendor::Claude, "deep[1m]")?,
+        eq(&runs("deep[1m]"))
+    );
+    expect_that!(
+        machine.started(Vendor::Claude, "claude-deep-9")?,
+        err(contains_substring(r#"model "claude-deep-9" is blocked"#))
+    );
+
+    // Launched by the name that was asked for, at the effort of the model it runs.
+    let tiny = machine.start(Vendor::Claude, "tiny")?.ok().or_fail()?;
+    expect_that!(tiny.model.as_str(), eq("tiny"));
+    expect_that!(
+        tiny.effort.map(|effort| effort.to_string()),
+        some(eq("low"))
+    );
+
+    // One process answers for all the names of the list.
+    std::fs::remove_file(machine.path("home/claude-args")).or_fail()?;
+    let catalog = machine.models(Vendor::Claude, None)?;
+    let args = std::fs::read_to_string(machine.path("home/claude-args")).or_fail()?;
+    expect_that!(args.lines().count(), eq(2));
+    // None of the user's hooks or MCP servers runs for a question about models.
+    expect_that!(args, contains_substring(r#"{"disableAllHooks":true}"#));
+    expect_that!(args, contains_substring("--strict-mcp-config"));
+
+    let names: Vec<&str> = catalog
+        .models
+        .iter()
+        .map(|listed| listed.model.as_str())
+        .collect();
+    expect_that!(
+        names,
+        elements_are![
+            eq(&"lost"),
+            eq(&"review"),
+            eq(&"wide"),
+            eq(&"deep"),
+            eq(&"claude-deep-9"),
+            eq(&"tiny"),
+            eq(&"claude-tiny-2"),
+        ]
+    );
+    for listed in &catalog.models {
+        let launched = listed.runs.as_ref().unwrap_or(&listed.model);
+        let expected = listed.refused.clone().map_or(Ok(launched.clone()), Err);
+        expect_that!(
+            machine.started(Vendor::Claude, &listed.model)?,
+            eq(&expected),
+            "for {}",
+            listed.model
+        );
+    }
+    Ok(())
+}
+
+/// Claude is asked nothing for a machine file without a rule for the model that runs, and one that
+/// cannot answer launches a consultation by the name it was asked for, which is still checked.
+#[gtest]
+fn a_launch_does_not_depend_on_what_claude_says_of_a_name() -> Result<()> {
+    let machine = Machine::new(indoc::indoc! {r#"
+        [models.claude]
+        review = "deep"
+    "#})?;
+    machine.cli("claude", CLAUDE)?;
+    expect_that!(machine.started(Vendor::Claude, "review")?, ok(eq("deep")));
+    expect_that!(machine.path("home/claude-args").exists(), eq(false));
+
+    let machine = Machine::new(CLAUDE_RULES)?;
+    // A release may not take the request, or not say which model it applied.
+    for cli in [
+        "exit 3\n",
+        indoc::indoc! {r#"
+            while IFS= read -r line; do
+              printf '%s\n' '{"type":"control_response","response":{"subtype":"error","error":"unsupported"}}'
+            done
+        "#},
+        indoc::indoc! {r#"
+            while IFS= read -r line; do
+              printf '%s\n' '{"type":"control_response","response":{"subtype":"success","response":{}}}'
+            done
+        "#},
+    ] {
+        machine.cli("claude", cli)?;
+        expect_that!(machine.started(Vendor::Claude, "deep")?, ok(eq("deep")));
+        expect_that!(
+            machine.started(Vendor::Claude, "claude-deep-9")?,
+            err(contains_substring("is blocked"))
+        );
+    }
     Ok(())
 }
 

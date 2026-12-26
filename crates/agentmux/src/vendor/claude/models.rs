@@ -1,12 +1,23 @@
-//! The models Claude offers an account, which its control channel answers `initialize` with.
+//! What Claude's control channel says of models, without a model turn: those it offers an account,
+//! which it answers `initialize` with, and the one it runs for a name, which is among the settings
+//! it applies.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
 
 use serde::Deserialize;
+use serde_json::{Value, json};
 
-use crate::models::{NativeModel, OWN_ENDPOINT, Query};
+use crate::delegate::{Isolation, ModelId};
+use crate::models::{NativeModel, Next, OWN_ENDPOINT, Query};
 
-const INITIALIZE: &str = indoc::indoc! {r#"
-    {"type":"control_request","request_id":"models","request":{"subtype":"initialize"}}
-"#};
+/// How long Claude may take to say what its names stand for, which it does in well under a second.
+///
+/// A launch waits for it, and goes on without an answer.
+const NAMES_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What a name ends in to ask for the model with the wider context.
+const WIDE_CONTEXT: &str = "[1m]";
 
 #[derive(Deserialize)]
 struct ControlResponse {
@@ -41,20 +52,104 @@ pub(crate) fn list(query: &Query<'_>) -> Result<Vec<NativeModel>, String> {
     if env.contains_key(super::CREDENTIAL_VARS.base_url) {
         return Err(OWN_ENDPOINT.to_owned());
     }
-    let mut args: Vec<String> = [
+    let args = asking_args(query.admitted.isolation);
+    let initialize = request(&json!({"subtype": "initialize"}));
+    read(&query.answer(&args, env, &initialize, |line| {
+        line.contains(r#""control_response""#)
+    })?)
+}
+
+/// The arguments of a Claude that is only asked something.
+///
+/// It reads the settings a delegate would, which decide what a name stands for, but runs no hook
+/// and starts no MCP server of the user's.
+fn asking_args(isolation: Isolation) -> Vec<String> {
+    let mut args = vec![
         "--print",
         "--input-format",
         "stream-json",
         "--output-format",
         "stream-json",
         "--verbose",
-    ]
-    .map(str::to_owned)
-    .into();
-    args.extend(super::isolation_args(query.admitted.isolation));
-    read(&query.answer(&args, env, INITIALIZE, |line| {
-        line.contains(r#""control_response""#)
-    })?)
+        "--settings",
+        r#"{"disableAllHooks":true}"#,
+        "--strict-mcp-config",
+        "--mcp-config",
+        super::EMPTY_MCP_CONFIG,
+    ];
+    if !isolation.inherits() {
+        args.extend(["--setting-sources", ""]);
+    }
+    args.into_iter().map(str::to_owned).collect()
+}
+
+/// The full identifier of the model Claude runs for each of `names` that is not one itself.
+///
+/// Each name is applied as a setting of the process and the setting Claude applies for it is read
+/// back, which Claude answers by itself.
+/// Its request to switch models would say the same, but asks Anthropic about each name first.
+pub(crate) fn runs(
+    query: &Query<'_>,
+    names: &[&ModelId],
+) -> Result<BTreeMap<ModelId, ModelId>, String> {
+    let apply = |name: &ModelId| {
+        request(&json!({"subtype": "apply_flag_settings", "settings": {"model": name}}))
+    };
+    let mut waiting = names.iter().copied();
+    let Some(mut name) = waiting.next() else {
+        return Ok(BTreeMap::new());
+    };
+    let mut applied = false;
+    let mut refused = false;
+    let mut runs = BTreeMap::new();
+    let args = asking_args(query.admitted.isolation);
+    let env = &query.admitted.env;
+    let first = apply(name);
+    let next = |line: &str| {
+        let answer: Value = serde_json::from_str(line).unwrap_or_default();
+        match answer.pointer("/response/subtype").and_then(Value::as_str) {
+            None => return Next::Read,
+            Some("success") => {}
+            // A release that does not take the request answers the next one no better.
+            Some(_) => {
+                refused = true;
+                return Next::Stop;
+            }
+        }
+        applied = !applied;
+        if applied {
+            return Next::Send(request(&json!({"subtype": "get_settings"})));
+        }
+        let model = answer
+            .pointer("/response/response/applied/model")
+            .and_then(Value::as_str)
+            // Claude keeps the ending for a model that can also run without it, which is no other
+            // model.
+            .map(|model| model.strip_suffix(WIDE_CONTEXT).unwrap_or(model))
+            .and_then(|model| ModelId::parse(model).ok());
+        if let Some(model) = model.filter(|model| model != name) {
+            runs.insert(name.clone(), model);
+        }
+        match waiting.next() {
+            Some(next) => {
+                name = next;
+                Next::Send(apply(name))
+            }
+            None => Next::Stop,
+        }
+    };
+    query.exchange("claude", &args, env, &first, NAMES_TIMEOUT, next)?;
+    if refused {
+        return Err("this release of `claude` does not say".to_owned());
+    }
+    Ok(runs)
+}
+
+/// One request on Claude's control channel, as the line it reads.
+fn request(request: &Value) -> String {
+    let id = "models";
+    let line = json!({"type": "control_request", "request_id": id, "request": request});
+    format!("{line}\n")
 }
 
 fn read(line: &str) -> Result<Vec<NativeModel>, String> {

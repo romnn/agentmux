@@ -145,8 +145,10 @@ pub struct ResolvedModel {
 /// A model this machine refuses to launch, as a launch met it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefusedModel {
-    /// The model that would have been launched.
+    /// The model that would have run, as the machine file blocks it.
     pub model: ModelId,
+    /// The name the caller asked for it by.
+    pub asked: ModelId,
     /// What the machine file says about it.
     pub blocked: BlockedModel,
 }
@@ -169,6 +171,11 @@ impl<'a> ModelRules<'a> {
             .filter(|(from, to)| from != to)
     }
 
+    /// The name the CLI gets from a consultation asking for `asked`, after the file's rewrite.
+    pub(crate) fn launched(self, asked: &'a ModelId) -> &'a ModelId {
+        self.rewritten(asked).unwrap_or(asked)
+    }
+
     /// The default efforts, by the model that runs.
     pub fn efforts(self) -> impl Iterator<Item = (&'a ModelId, &'a Effort)> {
         self.efforts.into_iter().flatten()
@@ -184,9 +191,12 @@ impl<'a> ModelRules<'a> {
     /// A model the file rewrites is exchanged once: an identifier the file says nothing about is
     /// untouched, so a model released this morning reaches the delegate CLI unchanged, and the
     /// rewritten one is never looked up again.
-    /// The match is exact, because the delegate CLI's own match is.
     /// The default effort and the block are then looked up by the model that runs, the one
     /// identifier every consultation of it shares whatever name it asked by.
+    ///
+    /// That is the launched name, or the model the CLI runs for it, as Claude does for `opus`:
+    /// `runs` says which, where it can, and is asked only when the answer can matter.
+    /// A rule for the launched name comes first.
     ///
     /// Only a new consultation resolves its model.
     /// A follow-up keeps the model its consultation pinned at `start`, so a block added afterwards
@@ -196,23 +206,36 @@ impl<'a> ModelRules<'a> {
     ///
     /// Returns the [`RefusedModel`] when the model that would run is blocked; the recommendation
     /// is never launched in its place.
-    pub fn resolve(self, asked: &ModelId) -> Result<ResolvedModel, RefusedModel> {
-        let rewritten = self.rewritten(asked);
-        let launched = rewritten.unwrap_or(asked);
-        if let Some(blocked) = self.blocked_model(launched) {
-            return Err(RefusedModel {
-                model: launched.clone(),
-                blocked: blocked.clone(),
-            });
+    pub fn resolve(
+        self,
+        asked: &ModelId,
+        runs: impl FnOnce(&ModelId) -> Option<ModelId>,
+    ) -> Result<ResolvedModel, RefusedModel> {
+        let launched = self.launched(asked);
+        self.refuse_blocked(launched, asked)?;
+        let concerned = self.efforts().next().is_some() || self.blocked().next().is_some();
+        let runs = if concerned { runs(launched) } else { None };
+        if let Some(runs) = &runs {
+            self.refuse_blocked(runs, asked)?;
         }
+        let default_effort = |model: &ModelId| self.efforts?.get(model).cloned();
         Ok(ResolvedModel {
             launched: launched.clone(),
-            rewritten_from: rewritten.map(|_| asked.clone()),
-            default_effort: self
-                .efforts
-                .and_then(|efforts| efforts.get(launched))
-                .cloned(),
+            rewritten_from: (launched != asked).then(|| asked.clone()),
+            default_effort: default_effort(launched).or_else(|| default_effort(runs.as_ref()?)),
         })
+    }
+
+    /// Refuse a consultation that asked for `asked` and would run `model`, when that is blocked.
+    fn refuse_blocked(self, model: &ModelId, asked: &ModelId) -> Result<(), RefusedModel> {
+        match self.blocked_model(model) {
+            None => Ok(()),
+            Some(blocked) => Err(RefusedModel {
+                model: model.clone(),
+                asked: asked.clone(),
+                blocked: blocked.clone(),
+            }),
+        }
     }
 
     /// What `model` is rewritten to, when a rule changes it.

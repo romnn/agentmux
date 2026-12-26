@@ -32,8 +32,11 @@ a block cannot be dodged by asking under another name the file rewrites onto it.
 `resolve` does): a rewrite whose target is blocked (`ConfigError::RewriteToBlockedModel`), a block
 keyed by a model the same file rewrites away, which could never apply
 (`ConfigError::BlockForRewrittenModel`), and a recommendation that is itself blocked
-(`ConfigError::BlockedRecommendation`). Since a rewrite onto a blocked model is refused, the model a
-refusal names is always the one the caller asked for.
+(`ConfigError::BlockedRecommendation`).
+
+That the launched id is what is checked is superseded by
+[0078](0078-a-model-rule-holds-for-every-name-the-cli-has-for-the-model.md): the CLI can run another
+model for it, and a block holds for that one too.
 
 **Only a new consultation is checked.** A follow-up keeps the model pinned at `start` and is not
 refused when that model has been blocked since, so an expensive review already under way can still

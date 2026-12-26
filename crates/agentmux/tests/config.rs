@@ -24,7 +24,7 @@ fn env(home: &Path) -> BTreeMap<String, String> {
 fn rewritten(config: &Config, vendor: Vendor, model: &str) -> Result<Option<String>> {
     let resolved = config
         .model_rules(vendor)
-        .resolve(&ModelId::parse(model).or_fail()?)
+        .resolve(&ModelId::parse(model).or_fail()?, |_| None)
         .ok()
         .or_fail()?;
     Ok(resolved
@@ -36,7 +36,7 @@ fn rewritten(config: &Config, vendor: Vendor, model: &str) -> Result<Option<Stri
 fn default_effort(config: &Config, vendor: Vendor, model: &str) -> Result<Option<String>> {
     let resolved = config
         .model_rules(vendor)
-        .resolve(&ModelId::parse(model).or_fail()?)
+        .resolve(&ModelId::parse(model).or_fail()?, |_| None)
         .ok()
         .or_fail()?;
     Ok(resolved
@@ -49,7 +49,7 @@ fn default_effort(config: &Config, vendor: Vendor, model: &str) -> Result<Option
 fn blocked(config: &Config, vendor: Vendor, model: &str) -> Result<Option<BlockedModel>> {
     Ok(config
         .model_rules(vendor)
-        .resolve(&ModelId::parse(model).or_fail()?)
+        .resolve(&ModelId::parse(model).or_fail()?, |_| None)
         .err()
         .map(|refused| refused.blocked))
 }

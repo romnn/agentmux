@@ -22,13 +22,13 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::config::Config;
-use crate::delegate::{AccountAlias, Admitted, Vendor};
+use crate::delegate::{AccountAlias, Admitted, ModelId, Vendor};
 use crate::vendor::{acp, agy, claude, codex, opencode, pi};
 
 /// How long a CLI may take to list its models.
 ///
 /// opencode starts a server of its own to answer, which takes many seconds on a loaded machine.
-const LISTING_TIMEOUT: Duration = Duration::from_secs(45);
+pub(crate) const LISTING_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// What a consultation with one delegate on one account can name as its `model`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -173,13 +173,35 @@ impl Query<'_> {
         }
     }
 
+    /// The full identifier of the model the CLI runs for each of `names`, where that is another
+    /// than the name.
+    ///
+    /// Only Claude takes names besides a model's identifier, such as `opus`.
+    /// A name it does not know is left out, and so is every name when it cannot be asked.
+    pub(crate) fn runs(&self, names: &[&ModelId]) -> BTreeMap<ModelId, ModelId> {
+        match self.admitted.delegate.vendor() {
+            Vendor::Claude => claude::models::runs(self, names).unwrap_or_else(|reason| {
+                tracing::warn!(
+                    reason,
+                    "cannot tell which models Claude's own names stand for"
+                );
+                BTreeMap::new()
+            }),
+            Vendor::Codex | Vendor::Agy | Vendor::Pi | Vendor::Opencode | Vendor::Acp => {
+                BTreeMap::new()
+            }
+        }
+    }
+
     /// The lines the CLI prints for `args` in `env`, once it has exited without a failure.
     pub(crate) fn output(
         &self,
         args: &[String],
         env: &BTreeMap<String, String>,
     ) -> Result<Vec<String>, String> {
-        self.exchange(self.program(), args, env, "", |_| Next::Read)
+        self.exchange(self.program(), args, env, "", LISTING_TIMEOUT, |_| {
+            Next::Read
+        })
     }
 
     /// The first line `answers` accepts from the CLI, which gets `input` and serves requests until
@@ -199,7 +221,7 @@ impl Query<'_> {
                 Next::Read
             }
         };
-        self.exchange(program, args, env, input, next)?
+        self.exchange(program, args, env, input, LISTING_TIMEOUT, next)?
             .pop()
             .filter(|line| answers(line))
             .ok_or_else(|| format!("`{program}` ended without listing its models"))
@@ -210,19 +232,20 @@ impl Query<'_> {
     }
 
     /// Start `program`, send it `input`, and do what `next` says of each line it prints, until that
-    /// ends the exchange or the program does; returns what it printed.
+    /// ends the exchange or the program does, for `limit` at most; returns what it printed.
     pub(crate) fn exchange(
         &self,
         program: &str,
         args: &[String],
         env: &BTreeMap<String, String>,
         input: &str,
+        limit: Duration,
         mut next: impl FnMut(&str) -> Next,
     ) -> Result<Vec<String>, String> {
         let cannot_run = |error: std::io::Error| format!("cannot run `{program}`: {error}");
         let mut errors = tempfile::tempfile().map_err(cannot_run)?;
         let stderr = errors.try_clone().map_err(cannot_run)?;
-        let deadline = Instant::now() + LISTING_TIMEOUT;
+        let deadline = Instant::now() + limit;
         let mut child = crate::launch::spawn_cli(program, |program| {
             Command::new(program)
                 .args(args)
@@ -289,8 +312,8 @@ impl Query<'_> {
 
         if ended != Ended::Answered && exited.is_none() {
             return Err(format!(
-                "`{program}` did not list its models within {}s",
-                LISTING_TIMEOUT.as_secs()
+                "`{program}` did not answer within {}s",
+                limit.as_secs()
             ));
         }
         if exited.is_some_and(|status| !status.success()) {

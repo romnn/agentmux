@@ -45,20 +45,7 @@ impl RunStore {
             account.map(AccountAlias::as_str),
             PermissionOptions::default(),
         )?;
-        let admitted = asking.clone().with_default_permissions(&config).admitted(
-            &BTreeMap::new(),
-            None,
-            None,
-            &self.host_env,
-            &config,
-        )?;
-        let query = Query {
-            admitted,
-            config: &config,
-            cwd,
-            store_root: &self.root,
-        };
-        let (known, incomplete) = query.known();
+        let (known, incomplete) = self.query(&asking, &BTreeMap::new(), &config, cwd)?.known();
         let aliases = config.model_rules(vendor).aliases();
         let mut names: Vec<String> = Vec::new();
         for name in aliases
@@ -75,10 +62,23 @@ impl RunStore {
                 names.push(name);
             }
         }
+        // Asked for all at once, since each launch below would ask for its own.
+        let rules = config.model_rules(vendor);
+        let runs = if rules.blocked().next().is_some() {
+            let asked: Vec<ModelId> = names
+                .iter()
+                .filter_map(|name| ModelId::parse(name).ok())
+                .collect();
+            let launched: Vec<&ModelId> = asked.iter().map(|asked| rules.launched(asked)).collect();
+            self.query(&asking, &BTreeMap::new(), &config, cwd)?
+                .runs(&launched)
+        } else {
+            BTreeMap::new()
+        };
         let models = names
             .into_iter()
             .map(|name| {
-                let launched = self.launched(&asking, &name, &config);
+                let launched = self.launched(&asking, &name, &config, &runs);
                 ListedModel::new(
                     name,
                     launched.map_err(|refusal| refusal.to_string()),
@@ -94,6 +94,34 @@ impl RunStore {
         })
     }
 
+    /// The CLI of `delegate`'s vendor, to be asked in the environment a consultation in `cwd` with
+    /// `env` of its own would launch it in.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RunError`] when such a consultation could not be launched whatever its model.
+    pub(super) fn query<'a>(
+        &'a self,
+        delegate: &Delegate,
+        env: &BTreeMap<String, String>,
+        config: &'a Config,
+        cwd: &'a Path,
+    ) -> Result<Query<'a>, RunError> {
+        let admitted = delegate.clone().with_default_permissions(config).admitted(
+            env,
+            None,
+            None,
+            &self.host_env,
+            config,
+        )?;
+        Ok(Query {
+            admitted,
+            config,
+            cwd,
+            store_root: &self.root,
+        })
+    }
+
     /// The model a consultation that asks `asking` for `model` would launch, by the steps
     /// [`RunStore::start`] takes before it launches one.
     fn launched(
@@ -101,6 +129,7 @@ impl RunStore {
         asking: &Delegate,
         model: &str,
         config: &Config,
+        runs: &BTreeMap<ModelId, ModelId>,
     ) -> Result<String, RunError> {
         let asked = Delegate {
             model: ModelId::parse(model)?,
@@ -111,7 +140,9 @@ impl RunStore {
             opencode_provider,
             billing,
             ..
-        } = self.pin_defaults(&asked, None, config, Admission::New(None))?;
+        } = self.pin_defaults(&asked, None, config, Admission::New(None), |name| {
+            runs.get(name).cloned()
+        })?;
         // The step every launch goes through, which reads the key of an opencode provider.
         let admitted = delegate.admitted(
             &BTreeMap::new(),

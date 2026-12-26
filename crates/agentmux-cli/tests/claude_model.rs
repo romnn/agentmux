@@ -537,6 +537,59 @@ async fn a_claude_consultation_runs_through_the_commands() -> Result<()> {
     lifecycle::run_through_the_commands(&agentmux, &endpoint, &checkout, &DELEGATE, MODE).await
 }
 
+/// Claude says which model a name of its own runs, so a block on that model refuses the name
+/// before anything is launched, and without a word to Anthropic.
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Claude Code installed; CI's claude job runs it"]
+async fn a_blocked_claude_model_is_refused_by_claudes_own_name_for_it() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let checkout = root.path().join("checkout");
+    std::fs::create_dir_all(&checkout).or_fail()?;
+    let endpoint = conversing(Gate::default())?;
+    // What `opus` stands for changes with the release, so the test decides it.
+    let agentmux = Agentmux::new(
+        root.path(),
+        &formatdoc! {r#"
+            [accounts.claude.mock]
+            base_url = "{address}"
+            api_key_env = "MOCK_ANTHROPIC_KEY"
+            billing = "api"
+
+            [launch.env]
+            ANTHROPIC_DEFAULT_OPUS_MODEL = "claude-scripted-9"
+
+            [blocked.claude]
+            "claude-scripted-9" = "haiku"
+        "#, address = endpoint.address},
+        &wrapper_dir(root.path())?,
+        [("MOCK_ANTHROPIC_KEY".to_owned(), KEY.to_owned())],
+    )?;
+
+    for name in ["opus", "opus[1m]"] {
+        let start = [
+            "start",
+            "--delegate",
+            "claude",
+            "--model",
+            name,
+            "--account",
+            "mock",
+            "question",
+        ];
+        let refused = agentmux.run(&checkout, &start).await?;
+        expect_that!(refused.code, some(not(eq(0))));
+        expect_that!(
+            refused.stderr,
+            contains_substring(format!(
+                r#""{name}" runs "claude-scripted-9", which is blocked"#
+            ))
+        );
+    }
+    assert_that!(endpoint.seen(), is_empty());
+    Ok(())
+}
+
 /// Claude is shown the images attached to a question; see [`lifecycle::attach_an_image`].
 #[gtest]
 #[tokio::test(flavor = "multi_thread")]
