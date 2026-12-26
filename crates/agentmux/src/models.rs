@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::config::Config;
+use crate::config::{Config, RunningModel};
 use crate::delegate::{AccountAlias, Admitted, ModelId, Vendor};
 use crate::vendor::{acp, agy, claude, codex, opencode, pi};
 
@@ -173,11 +173,11 @@ impl Query<'_> {
         }
     }
 
-    /// The full identifier of the model the CLI runs for each of `names`, of those it can say.
+    /// What the CLI runs for each of `names` that may be more than a model's identifier.
     ///
-    /// Only Claude is asked, which exchanges names such as `opus` itself; a map without any name
-    /// also stands for a Claude that did not answer.
-    pub(crate) fn runs(&self, names: &[&ModelId]) -> BTreeMap<ModelId, ModelId> {
+    /// Only Claude is asked, which exchanges names such as `opus` itself.
+    /// The map is empty when it does not answer.
+    pub(crate) fn runs(&self, names: &[&ModelId]) -> BTreeMap<ModelId, RunningModel> {
         match self.admitted.delegate.vendor() {
             Vendor::Claude => claude::models::runs(self, names).unwrap_or_else(|reason| {
                 tracing::warn!(
@@ -186,9 +186,8 @@ impl Query<'_> {
                 );
                 BTreeMap::new()
             }),
-            Vendor::Codex | Vendor::Agy | Vendor::Pi | Vendor::Opencode | Vendor::Acp => {
-                BTreeMap::new()
-            }
+            Vendor::Agy => agy::models::runs(names),
+            Vendor::Codex | Vendor::Pi | Vendor::Opencode | Vendor::Acp => BTreeMap::new(),
         }
     }
 

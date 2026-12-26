@@ -1,5 +1,9 @@
-//! The models agy offers its login, which `agy models` prints.
+//! The models agy offers its login, which `agy models` prints, and the effort in their names.
 
+use std::collections::BTreeMap;
+
+use crate::config::RunningModel;
+use crate::delegate::ModelId;
 use crate::models::{NativeModel, Query};
 
 pub(crate) fn list(mut query: Query<'_>) -> Result<Vec<NativeModel>, String> {
@@ -25,4 +29,32 @@ pub(crate) fn list(mut query: Query<'_>) -> Result<Vec<NativeModel>, String> {
             takes_follow_ups: true,
         })
         .collect())
+}
+
+/// The model and the effort in a name that agy lists, such as `gemini-4-carbon-high`.
+///
+/// agy lists every model once for each effort, and also takes the model alone.
+pub(super) fn split_effort(name: &str) -> (&str, Option<&str>) {
+    match name.rsplit_once('-') {
+        Some((model, effort @ ("low" | "medium" | "high" | "xhigh" | "max"))) => {
+            (model, Some(effort))
+        }
+        _ => (name, None),
+    }
+}
+
+/// What agy runs for each of `names` that carries an effort.
+pub(crate) fn runs(names: &[&ModelId]) -> BTreeMap<ModelId, RunningModel> {
+    names
+        .iter()
+        .filter_map(|name| {
+            let (model, effort) = split_effort(name.as_str());
+            effort?;
+            let running = RunningModel {
+                model: ModelId::parse(model).ok()?,
+                names_effort: true,
+            };
+            Some(((*name).clone(), running))
+        })
+        .collect()
 }
