@@ -142,6 +142,15 @@ pub struct ResolvedModel {
     pub default_effort: Option<Effort>,
 }
 
+/// What a CLI runs for a name it is launched with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningModel {
+    /// The full identifier of the model.
+    pub model: ModelId,
+    /// Whether the name asks for an effort as well, which a default for the model does not replace.
+    pub names_effort: bool,
+}
+
 /// A model this machine refuses to launch, as a launch met it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefusedModel {
@@ -194,7 +203,8 @@ impl<'a> ModelRules<'a> {
     /// The default effort and the block are then looked up by the model that runs, the one
     /// identifier every consultation of it shares whatever name it asked by.
     ///
-    /// That is the launched name, or the model the CLI runs for it, as Claude does for `opus`:
+    /// That is the launched name, or the model the CLI runs for it, as Claude does for `opus` and
+    /// agy for a name that ends in an effort:
     /// `runs` says which, where it can, and is asked only when the answer can matter.
     /// A rule for the launched name comes first.
     ///
@@ -209,7 +219,7 @@ impl<'a> ModelRules<'a> {
     pub fn resolve(
         self,
         asked: &ModelId,
-        runs: impl FnOnce(&ModelId) -> Option<ModelId>,
+        runs: impl FnOnce(&ModelId) -> Option<RunningModel>,
     ) -> Result<ResolvedModel, RefusedModel> {
         let launched = self.launched(asked);
         self.refuse_blocked(launched, asked)?;
@@ -219,12 +229,13 @@ impl<'a> ModelRules<'a> {
             || (effort.is_none() && self.efforts().next().is_some());
         let runs = if concerned { runs(launched) } else { None };
         if let Some(runs) = &runs {
-            self.refuse_blocked(runs, asked)?;
+            self.refuse_blocked(&runs.model, asked)?;
         }
+        let of_the_model = runs.filter(|runs| !runs.names_effort);
         Ok(ResolvedModel {
             launched: launched.clone(),
             rewritten_from: (launched != asked).then(|| asked.clone()),
-            default_effort: effort.or_else(|| default_effort(runs.as_ref()?)),
+            default_effort: effort.or_else(|| default_effort(&of_the_model?.model)),
         })
     }
 
