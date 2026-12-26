@@ -1030,7 +1030,7 @@ the one a consultation's model names, as
 
 ```toml
 # Keyless on loopback: bills nothing.
-[opencode.providers.airtype-local]
+[opencode.providers.local-llm]
 base_url = "http://127.0.0.1:28282/v1"
 models."qwen-3.8-64K" = { context = 65536 }
 
@@ -1042,7 +1042,7 @@ billing = "api"
 models.kimi-k3 = { context = 262144, output = 32768, efforts = ["low", "high"] }
 ```
 
-`--model airtype-local/qwen-3.8-64K` then reaches the first. A model's `efforts` are what the
+`--model local-llm/qwen-3.8-64K` then reaches the first. A model's `efforts` are what the
 endpoint's `reasoning_effort` accepts, which `--effort` may then name; opencode offers `low`,
 `medium` and `high` when none are listed. `http://` is accepted only on
 `127.0.0.1` or `[::1]`, a remote or keyed provider must say `billing = "api"` and refuses a

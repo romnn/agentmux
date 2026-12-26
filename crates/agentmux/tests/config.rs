@@ -1804,7 +1804,7 @@ fn an_opencode_provider_must_say_whether_it_bills() -> Result<()> {
         (
             indoc::indoc! {r#"
                 base_url = "http://127.0.0.1:28282/v1"
-                api_key_env = "AIRTYPE_KEY"
+                api_key_env = "LOCAL_LLM_KEY"
             "#},
             Some("must set `billing"),
         ),
