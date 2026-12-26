@@ -77,6 +77,8 @@ A new decision gets a record with the next number.
 - [0006](0006-server-denies-own-vendor.md): An MCP server denies its own harness's vendor; the store
   enforces it.
 - [0007](0007-recursion-guard.md): agentmux refuses to run inside its own delegate.
+- [0076](0076-a-damaged-record-stops-only-its-own-consultation.md): A damaged record stops only its
+  own consultation, which can still be removed.
 - [0016](0016-unsaved-session-store.md): Session-store write restrictions are probed before every
   turn.
 - [0026](0026-delegate-permissions.md): A delegate's permissions are the CLI's own controls,
@@ -130,7 +132,7 @@ A new decision gets a record with the next number.
   has exited.
 - [0025](0025-eager-settlement-and-terminal-waiting.md): A supervisor settles each turn as its
   delegate leaves, and waits return only then.
-- [0072](0072-a-supervisor-is-known-to-run-by-the-lock-it-holds.md): A supervisor is known to run
+- [0075](0075-a-supervisor-is-known-to-run-by-the-lock-it-holds.md): A supervisor is known to run
   by the lock it holds.
 - [0027](0027-automatic-resume-after-overload.md): A turn that fails because the model is
   overloaded is resumed by its own supervisor.

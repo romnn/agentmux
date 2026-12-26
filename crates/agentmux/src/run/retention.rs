@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::RunStore;
 use super::error::RunError;
 use super::id::RunId;
-use super::records::{ExitRecord, Meta, TurnFiles};
+use super::records::{ExitRecord, Meta, TurnFiles, read_undamaged};
 use super::settle;
 
 /// How long a finished consultation is kept.
@@ -47,16 +47,29 @@ impl RunStore {
     /// A turn's supervisor is asked about too, because a settled marker does not mean it has
     /// finished publishing; and a supervisor that left while spawning its delegate, recording
     /// none, may have left one running that nothing can name.
-    pub(super) fn a_child_is_alive(&self, run_id: &RunId) -> Result<bool, RunError> {
-        Ok(self
-            .turn_files(run_id)?
-            .iter()
-            .any(|turn| self.turn_may_be_alive(turn)))
+    ///
+    /// Only the records of processes are read, and a damaged one names none, so a consultation
+    /// whose records are damaged can still be removed.
+    fn a_child_is_alive(&self, run_id: &RunId) -> Result<bool, RunError> {
+        for (index, dir) in self.turn_dirs(run_id) {
+            let turn = TurnFiles {
+                index,
+                launch: read_undamaged(&dir.launch())?,
+                exit: read_undamaged(&dir.exit())?,
+                supervisor: read_undamaged(&dir.supervisor())?,
+                settled: None,
+                dir,
+            };
+            if self.turn_may_be_alive(&turn) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether one turn's delegate or supervisor may still be running, by the rule
     /// [`RunStore::a_child_is_alive`] states.
-    pub(super) fn turn_may_be_alive(&self, turn: &TurnFiles) -> bool {
+    fn turn_may_be_alive(&self, turn: &TurnFiles) -> bool {
         let delegate_may_run = match &turn.exit {
             None | Some(ExitRecord::Cancelled { .. }) => turn
                 .launch
@@ -64,11 +77,14 @@ impl RunStore {
                 .is_some_and(|record| !self.child_has_gone(record.launched)),
             Some(ExitRecord::Exited { .. } | ExitRecord::NotStarted { .. }) => false,
         };
-        let unrecorded_start = turn.start_is_uncertain();
-        let supervisor_runs = turn
-            .supervisor
-            .as_ref()
-            .is_some_and(|supervisor| self.supervisor_runs(&turn.dir, supervisor));
+        // A damaged launch record names no process, but says that the start was recorded.
+        let unrecorded_start = turn.start_is_uncertain() && !turn.dir.launch().exists();
+        // The lock says so whatever became of the record that names the supervisor.
+        let supervisor_runs = turn.dir.supervisor_lock_is_held()
+            || turn
+                .supervisor
+                .as_ref()
+                .is_some_and(|supervisor| !self.child_has_gone(supervisor.launched));
         delegate_may_run || unrecorded_start || supervisor_runs
     }
 
@@ -114,7 +130,7 @@ impl RunStore {
             if !self.meta(&run_id).is_ok_and(|meta| expired(&run_id, &meta)) {
                 continue;
             }
-            let Ok(run) = self.lock(&run_id) else {
+            let Ok(_run) = self.lock(&run_id) else {
                 continue;
             };
             // Asked again under the lock: a follow-up or a `keep` that landed between the first
@@ -122,14 +138,7 @@ impl RunStore {
             let Ok(meta) = self.meta(&run_id) else {
                 continue;
             };
-            if !expired(&run_id, &meta) {
-                continue;
-            }
-            let finished = match run.fold_newest_turn(&meta) {
-                Ok(folded) => folded.is_none_or(|folded| folded.turn.outcome.is_terminal()),
-                Err(_) => continue,
-            };
-            if !finished || self.a_child_is_alive(&run_id).unwrap_or(true) {
+            if !expired(&run_id, &meta) || self.a_child_is_alive(&run_id).unwrap_or(true) {
                 continue;
             }
             if std::fs::remove_dir_all(self.run_dir(&run_id)).is_ok() {
@@ -151,13 +160,8 @@ impl RunStore {
         if !dir.is_dir() {
             return Err(RunError::NotFound(run_id.clone()));
         }
-        let run = self.lock(run_id)?;
-        let meta = self.meta(run_id)?;
-        if run
-            .fold_newest_turn(&meta)?
-            .is_some_and(|folded| !folded.turn.outcome.is_terminal())
-            || self.a_child_is_alive(run_id)?
-        {
+        let _run = self.lock(run_id)?;
+        if self.a_child_is_alive(run_id)? {
             return Err(RunError::StillRunning {
                 run_id: run_id.clone(),
             });

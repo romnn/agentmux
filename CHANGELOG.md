@@ -38,6 +38,9 @@
 - **agy still finds the files it kept in earlier turns of a consultation,** such as its artifacts,
   where it recorded them under a path that was gone by the next turn.
 
+- **A consultation with a damaged record no longer stops every other one,** as a crash of the machine
+  could leave it; `start`, `follow-up` and `mcp` run, and `prune <run-id>` removes it.
+
 - **A Codex steer is reported accepted once it has joined the conversation,** not when codex queues
   it, so one the turn ended without is unconfirmed, and two identical steers are told apart.
 

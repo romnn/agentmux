@@ -26,7 +26,8 @@ use super::layout::{TurnDir, create_private_dir, reserve_dir};
 use super::lock::LockedRun;
 use super::records::{
     ExitRecord, ForkOrigin, ForkedFrom, InvocationRecord, LaunchRecord, Meta, ProducerCommand,
-    SettledTurn, SupervisorPhase, SupervisorPlan, SupervisorRecord, read_json, write_json,
+    SettledTurn, SupervisorPhase, SupervisorPlan, SupervisorRecord, read_json, read_undamaged,
+    write_json,
 };
 use super::retention::Retention;
 use super::status::RunStatus;
@@ -255,9 +256,8 @@ impl RunStore {
     /// Measured, that environment holds only `HOME`, `LANG`, `LC_ALL`, `LOGNAME`, `PATH`, `PWD`,
     /// `SHELL`, `TERM`, `TMPDIR` and `USER`, in a fresh process group.
     /// The process tree is the other witness: if any ancestor of this process, within the bounded
-    /// walk [`crate::launch::ancestors`] makes, is a delegate this store launched whose turn has
-    /// no exit record and that is still running, this process is inside it, however many shells
-    /// or shims sit in between.
+    /// walk [`crate::launch::ancestors`] makes, is a delegate this store launched, this process is
+    /// inside it, however many shells or shims sit in between.
     ///
     /// Decided once per store.
     /// The marker comes from the captured environment, and an ancestor cannot become a delegate
@@ -265,9 +265,8 @@ impl RunStore {
     ///
     /// # Errors
     ///
-    /// Returns [`RunError::Io`] or [`RunError::CorruptRecord`] when the store cannot be read,
-    /// because a guard that read an unreadable record as "no delegate here" would be blind in
-    /// exactly the case it exists for.
+    /// Returns [`RunError::Io`] when the store cannot be read, because a guard that read an
+    /// unreadable record as "no delegate here" would be blind in exactly the case it exists for.
     pub fn running_inside_a_delegate(&self) -> Result<bool, RunError> {
         if let Some(known) = self.inside_delegate.get() {
             return Ok(*known);
@@ -291,19 +290,19 @@ impl RunStore {
             return Ok(false);
         }
         for run_id in self.run_ids()? {
-            let live = self
-                .turn_files(&run_id)?
-                .into_iter()
-                // A pid alone is not a witness, because pids are recycled.
-                // The record has to name the process's start time, be of a turn nobody has
-                // settled, and describe a process that is still the one recorded.
-                .filter(|turn| turn.exit.is_none())
-                .filter_map(|turn| turn.launch)
-                .filter(|record| record.launched.started.is_some())
-                .filter(|record| ancestors.contains(&record.launched.pid))
-                .any(|record| self.launcher.liveness(record.launched) == Liveness::Alive);
-            if live {
-                return Ok(true);
+            for (_, dir) in self.turn_dirs(&run_id) {
+                // Every consultation of the store is asked, so nothing but the launch is read:
+                // damage to one of them must not stop every other.
+                let Some(record) = read_undamaged::<LaunchRecord>(&dir.launch())? else {
+                    continue;
+                };
+                // A pid alone is not a witness, because pids are recycled: the process has to be
+                // the one recorded, started when it was.
+                if ancestors.contains(&record.launched.pid)
+                    && self.launcher.liveness(record.launched) == Liveness::Alive
+                {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)

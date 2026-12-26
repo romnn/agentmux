@@ -162,7 +162,8 @@ impl LockedRun<'_> {
     /// consultation would change.
     ///
     /// The note of a fork that has read, which nothing takes back, is dropped, and so is one
-    /// whose fork is not there, as after a launch that failed.
+    /// whose fork is not there, as after a launch that failed, or has a damaged record, which only
+    /// a crash of the machine leaves and no CLI outlives.
     ///
     /// # Errors
     ///
@@ -179,12 +180,20 @@ impl LockedRun<'_> {
             let fork = note
                 .file_name()
                 .and_then(|name| RunId::parse(name.to_str()?).ok());
-            match fork {
-                Some(fork) if self.store.is_reading(&fork)? => return Ok(Some(fork)),
-                Some(_) | None => {
-                    read_if_present(&note, std::fs::remove_file)?;
+            if let Some(fork) = fork {
+                let reading = match self.store.is_reading(&fork) {
+                    Err(
+                        RunError::Corrupt { .. }
+                        | RunError::CorruptRecord { .. }
+                        | RunError::InvalidSettlement { .. },
+                    ) => false,
+                    asked => asked?,
+                };
+                if reading {
+                    return Ok(Some(fork));
                 }
             }
+            read_if_present(&note, std::fs::remove_file)?;
         }
         Ok(None)
     }
@@ -338,6 +347,24 @@ mod tests {
             .launcher
             .mark_process_gone(forked.launcher.launch_handle(1));
         assert_that!(forked.reading()?, none());
+        Ok(())
+    }
+
+    /// A fork with a damaged record, as a crash of the machine leaves it, holds up nothing.
+    #[gtest]
+    fn a_fork_with_a_damaged_record_reads_nothing() -> Result<()> {
+        for damage_meta in [false, true] {
+            let dir = tempfile::tempdir().or_fail()?;
+            let forked = Forked::new(dir.path())?;
+            let fork = forked.fork()?;
+            let record = if damage_meta {
+                forked.store.run_dir(&fork).join("meta.json")
+            } else {
+                forked.store.turn_dir(&fork, 0).launch()
+            };
+            std::fs::write(record, "").or_fail()?;
+            assert_that!(forked.reading()?, none(), "meta.json: {damage_meta}");
+        }
         Ok(())
     }
 

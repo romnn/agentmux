@@ -1,4 +1,4 @@
-# 72. A supervisor is known to run by the lock it holds
+# 75. A supervisor is known to run by the lock it holds
 
 **Status:** accepted · **Date:** 2026-12-24
 
