@@ -2237,7 +2237,7 @@ fn relocated_login_key(vendor: Vendor) -> Option<&'static str> {
     match vendor {
         Vendor::Codex => Some("CODEX_HOME"),
         Vendor::Pi => Some("PI_CODING_AGENT_DIR"),
-        Vendor::Claude | Vendor::Agy | Vendor::Opencode => None,
+        Vendor::Claude | Vendor::Agy | Vendor::Opencode | Vendor::Acp => None,
     }
 }
 
