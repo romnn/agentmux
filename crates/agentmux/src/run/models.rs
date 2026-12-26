@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::config::Config;
+use crate::config::{Config, RunningModel};
 use crate::delegate::{AccountAlias, Billing, Delegate, ModelId, PermissionOptions, Vendor};
 use crate::models::{ListedModel, ModelCatalog, Query};
 
@@ -130,7 +130,7 @@ impl RunStore {
         asking: &Delegate,
         model: &str,
         config: &Config,
-        runs: &BTreeMap<ModelId, ModelId>,
+        runs: &BTreeMap<ModelId, RunningModel>,
     ) -> Result<String, RunError> {
         let asked = Delegate {
             model: ModelId::parse(model)?,

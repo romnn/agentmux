@@ -57,7 +57,7 @@ cfg_select! {
     }
 }
 
-pub use model_rules::{BlockedModel, ModelRules, RefusedModel, ResolvedModel};
+pub use model_rules::{BlockedModel, ModelRules, RefusedModel, ResolvedModel, RunningModel};
 pub use opencode::{
     NamedProvider, OpencodeConfig, OpencodeDefaults, OpencodeLimits, OpencodeModel,
     OpencodeProvider,

@@ -514,6 +514,47 @@ fn a_launch_does_not_depend_on_what_claude_says_of_a_name() -> Result<()> {
     Ok(())
 }
 
+/// agy lists each model once per effort, so a block on the model holds for all of those names,
+/// and a default effort leaves the one a name carries alone.
+#[gtest]
+fn agys_names_with_an_effort_get_the_rules_of_the_model() -> Result<()> {
+    let machine = Machine::new(indoc::indoc! {r#"
+        [blocked.agy]
+        gemini-9-carbon = "gemini-9-neon"
+
+        [efforts.agy]
+        gemini-9-neon = "high"
+    "#})?;
+    machine.cli(
+        "agy",
+        indoc::indoc! {r"
+            printf 'Fetching available models...\n'
+            printf 'gemini-9-carbon-low\tCarbon (Low)\ngemini-9-neon-low\tNeon (Low)\n'
+        "},
+    )?;
+
+    let refusal = r#"agy model "gemini-9-carbon-low" runs "gemini-9-carbon", which is blocked by this machine's agentmux configuration; use model "gemini-9-neon" instead. No delegate was launched."#;
+    assert_that!(
+        listed(&machine.models(Vendor::Agy, None)?)?,
+        eq(&serde_json::json!([
+            {"model": "gemini-9-carbon-low", "refused": refusal},
+            {"model": "gemini-9-neon-low", "name": "Neon (Low)"},
+        ]))
+    );
+    expect_that!(
+        machine.started(Vendor::Agy, "gemini-9-carbon-low")?,
+        err(eq(refusal))
+    );
+
+    let effort = |model: &str| -> Result<Option<String>> {
+        let delegate = machine.start(Vendor::Agy, model)?.or_fail()?;
+        Ok(delegate.effort.map(|effort| effort.to_string()))
+    };
+    expect_that!(effort("gemini-9-neon")?, some(eq("high")));
+    expect_that!(effort("gemini-9-neon-low")?, none());
+    Ok(())
+}
+
 /// A CLI that is missing, fails or ends without an answer is reported as one that could not be
 /// asked, with what it said, and never as one without models.
 #[gtest]

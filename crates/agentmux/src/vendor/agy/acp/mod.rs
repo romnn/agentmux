@@ -322,10 +322,7 @@ async fn setup(
         }
     };
     let requested = plan.model.as_str();
-    let (model, bundled_effort) = requested
-        .rsplit_once('-')
-        .filter(|(_, suffix)| matches!(*suffix, "low" | "medium" | "high" | "xhigh" | "max"))
-        .map_or((requested, None), |(model, suffix)| (model, Some(suffix)));
+    let (model, bundled_effort) = super::models::split_effort(requested);
     let effort = plan.effort.as_ref().map(Effort::as_str).or(bundled_effort);
     let options = options.unwrap_or_default();
     if options.iter().any(|option| option.id.0.as_ref() == "model") {

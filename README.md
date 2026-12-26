@@ -371,7 +371,8 @@ model shares it whatever name it asked by:
 ```
 
 The effort also reaches a consultation that asks for the model by a name of Claude's own, as a
-block does; see [below](#blocked-models).
+block does; see [below](#blocked-models). It does not replace the effort in an agy name such as
+`gemini-4-carbon-high`.
 
 A fallback only: an effort the caller names is never overridden, and a model the file says nothing
 about runs with no effort passed at all, at the CLI's own default. Both columns are plain strings
@@ -415,6 +416,9 @@ Block the full identifier, as above, and the block holds for each name that runs
 stands for when the machine file blocks a Claude model or names a default effort for one, which
 takes a fraction of a second and no model turn. If the CLI does not say, agentmux warns on stderr
 and checks the name alone. A rule for a name that ends in `[1m]` covers that name only.
+
+agy lists each model once per effort, such as `gemini-4-carbon-high`. Block `gemini-4-carbon`, and the
+block holds for all of them. A rule for a name with an effort covers that name only.
 
 A file whose rules contradict each other is refused when it is read: a rewrite onto a blocked model,
 a block keyed by a model the same file rewrites away, and a recommendation that is itself blocked.

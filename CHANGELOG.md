@@ -57,6 +57,9 @@
 - **A blocked Claude model is refused under every name Claude has for it,** such as `opus` or one
   ending in `[1m]`, and its default effort in `[efforts.claude]` applies to them too.
 
+- **A blocked agy model is refused under its names with an effort,** such as `gemini-4-carbon-high`,
+  which are the ones agy lists.
+
 - **A steer refused just as its turn ends is reported refused, with the reason,** where the
   delegate's exit could hide the refusal and leave the steer unconfirmed.
 

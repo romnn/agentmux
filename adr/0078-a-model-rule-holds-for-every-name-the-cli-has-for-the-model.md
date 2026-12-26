@@ -28,6 +28,11 @@ Claude answers that by itself, in a fraction of a second.
 Its `set_model` request gives the same answer, but asks Anthropic about each name it does not list, which took up to a second a name.
 The list it answers `initialize` with leaves out `best` and every name ending in `[1m]`.
 
+**agy is not asked.**
+It lists every model once per effort, such as `gemini-4-carbon-high`, and agentmux's own driver splits such a name into the model and the effort.
+The rules use the same split (`split_effort` in `crates/agentmux/src/vendor/agy/models.rs`).
+A default effort for the model does not apply to such a name, which asks for one itself.
+
 **A CLI that does not answer does not stop the launch.**
 The requests belong to an interface Claude does not document, and refusing would let a release that drops them stop every Claude consultation on a machine that blocks one model.
 agentmux warns, and the name alone is checked.
@@ -39,8 +44,10 @@ agentmux warns, and the name alone is checked.
 - With a rule for a Claude model in the machine file, a Claude consultation starts a fraction of a second later.
 - A rule for a model also holds for its names ending in `[1m]`, and one for such a name covers that name alone.
   Claude's answer keeps the ending for a model that can run without it, and agentmux drops it, because it says how much context the model gets and not which model runs.
+- An agy model whose own name ends in `-low`, `-medium`, `-high`, `-xhigh` or `-max` is taken for the model before that ending, as the driver takes it.
+- Rules that contradict each other are refused when the file is read only by the names as written.
+  A recommendation that runs the blocked model under another name shows when it is asked for.
 - `opusplan` is taken for the model it runs outside plan mode.
 - pi, opencode and Codex take exact identifiers, so there is nothing to ask them.
 - An ACP agent named without a model runs the one it chooses, and a block on that model does not hold for the agent's bare name.
   Asking would begin a session with the agent on every launch ([0075](0075-acp-agents-from-the-machine-file.md)).
-- agy's names carry an effort, which its own driver splits off; a block does not yet hold across them.

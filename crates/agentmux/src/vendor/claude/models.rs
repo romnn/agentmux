@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::config::RunningModel;
 use crate::delegate::{Isolation, ModelId};
 use crate::models::{NativeModel, Next, OWN_ENDPOINT, Query};
 
@@ -95,7 +96,7 @@ fn asking_args(isolation: Isolation) -> Vec<String> {
 pub(crate) fn runs(
     query: &Query<'_>,
     names: &[&ModelId],
-) -> Result<BTreeMap<ModelId, ModelId>, String> {
+) -> Result<BTreeMap<ModelId, RunningModel>, String> {
     let apply = |name: &ModelId| {
         let settings = json!({"model": name});
         request(
@@ -132,7 +133,11 @@ pub(crate) fn runs(
         let Some(model) = model else {
             return Next::Stop;
         };
-        runs.insert(name.clone(), model);
+        let running = RunningModel {
+            model,
+            names_effort: false,
+        };
+        runs.insert(name.clone(), running);
         match waiting.next() {
             Some(next) => {
                 name = next;
