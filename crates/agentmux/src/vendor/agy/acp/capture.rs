@@ -178,7 +178,7 @@ impl AskedForms {
             options: Vec::new(),
             multiple: false,
         };
-        turn.record_questions(vec![asked], None, None);
+        turn.record_declined_question(asked);
     }
 
     /// Close the questions of a tool call `update` says has ended, answered or not.

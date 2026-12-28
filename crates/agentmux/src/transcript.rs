@@ -135,6 +135,10 @@ pub struct AskedQuestion {
     /// The target of a live reply, shared by every prompt in the same request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
+    /// Whether agentmux declined it as it came, so that no caller could answer it, as it does a
+    /// dialog of a pi extension that may be a guard's.
+    #[serde(skip)]
+    pub declined_on_arrival: bool,
 }
 
 /// One message in a consultation.
@@ -599,12 +603,9 @@ pub struct Turn {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) settlement_questions: Vec<Message>,
     /// How many of [`Self::delegate_questions`] the delegate had asked when the capture recorded
-    /// the turn's last steer, or `None` when it recorded none.
-    ///
-    /// The questions before it count as followed by a caller message; see
-    /// [`crate::run::RunStatus::unreplied_delegate_questions`].
+    /// the turn's last steer, or `None` when it recorded none; see [`Self::is_unreplied`].
     #[serde(skip)]
-    pub(crate) questions_before_last_steer: Option<usize>,
+    pub(crate) questions_before_last_steer: Option<u32>,
     /// How the turn ended.
     pub outcome: Outcome,
     /// Event types the parser met but does not model.
@@ -876,15 +877,35 @@ impl Turn {
                 multiple,
                 asked_at,
                 reply_to: reply_to.clone(),
+                declined_on_arrival: false,
             });
         }
         (!shown.is_empty()).then(|| Message::question(shown.join("\n\n")))
     }
 
+    /// Record a question agentmux declined as it came.
+    pub(crate) fn record_declined_question(&mut self, prompt: QuestionPrompt) {
+        self.record_questions(vec![prompt], None, None);
+        if let Some(question) = self.delegate_questions.last_mut() {
+            question.declined_on_arrival = true;
+        }
+    }
+
     /// Record the caller's message and where it fell among the delegate's questions.
     pub(crate) fn record_steer(&mut self, text: String) {
-        self.questions_before_last_steer = Some(self.delegate_questions.len());
+        let asked = self.delegate_questions.last().map_or(0, |last| last.number);
+        self.questions_before_last_steer = Some(asked);
         self.messages.push(Message::steer(text));
+    }
+
+    /// Whether `question`, one of this turn's, was the caller's to answer and got no reply within
+    /// the turn.
+    ///
+    /// A steer replies to every question asked before it, since it names none, but not to one that
+    /// still waits for its own reply.
+    pub(crate) fn is_unreplied(&self, question: &AskedQuestion) -> bool {
+        let followed = question.number <= self.questions_before_last_steer.unwrap_or_default();
+        !question.declined_on_arrival && (question.reply_to.is_some() || !followed)
     }
 
     /// Close the reply target while keeping the questions it asked, and return the number of the

@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 
 use agentmux::delegate::{AccountChoice, Delegate, ModelId, Permissions};
 use agentmux::launch::ProcessLauncher;
-use agentmux::run::{AutoResumePolicy, Retention, RunId, RunStore, StartRequest};
+use agentmux::run::{
+    AutoResumePolicy, Retention, RunId, RunStore, StartRequest, WaitEnd, WaitFor, WaitTarget,
+    WakeOn,
+};
 use agentmux::transcript::Outcome;
 use agentmux::vendor::claude::ClaudePermissions;
 use googletest::prelude::*;
@@ -145,19 +148,19 @@ impl Machine {
     /// Wait for the consultation's running turn to ask its first question, and return the target
     /// a reply to it names.
     async fn until_asked(&self, id: &RunId) -> Result<String> {
-        let target = self.store.pin_turn(id, None)?;
+        let target = WaitTarget {
+            turn: self.store.pin_turn(id, None)?,
+            wake_on: WakeOn::UnrepliedQuestions,
+        };
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         let asked = self
             .store
-            .wait_for_settlement_or_delegate_question(&target, 0, Some(deadline))
-            .await?
-            .or_fail()?;
-        // A turn that settled instead asked nothing.
-        let questions = match asked {
-            agentmux::run::SettledOrAsked::Asked(asked) => asked.delegate_questions,
-            agentmux::run::SettledOrAsked::Settled(_) => Vec::new(),
+            .wait_for(&[target], WaitFor::All, Some(deadline))
+            .await?;
+        let WaitEnd::Asked(asked) = asked.ended_by else {
+            return fail!("the turn asked nothing: {asked:?}").map(|()| String::new());
         };
-        let first = questions.into_iter().next().or_fail()?;
+        let first = asked.delegate_questions.into_iter().next().or_fail()?;
         first.question.reply_to.or_fail()
     }
 
@@ -374,7 +377,6 @@ async fn an_automatic_resume_of_a_claude_turn_reads_its_input_as_stream_json() -
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claude_question_takes_an_addressed_reply() -> Result<()> {
     use agentmux::driver::mailbox::{QuestionAnswer, QuestionReply};
-    use agentmux::run::SettledOrAsked;
 
     let machine = Machine::new(
         &indoc::formatdoc! {r#"
@@ -400,17 +402,19 @@ async fn a_claude_question_takes_an_addressed_reply() -> Result<()> {
         None,
     )?;
     let id = machine.start("Choose a direction.")?;
-    let target = machine.store.pin_turn(&id, None)?;
+    let target = WaitTarget {
+        turn: machine.store.pin_turn(&id, None)?,
+        wake_on: WakeOn::UnrepliedQuestions,
+    };
     let result = machine
         .store
-        .wait_for_settlement_or_delegate_question(
-            &target,
-            0,
+        .wait_for(
+            &[target],
+            WaitFor::All,
             Some(tokio::time::Instant::now() + Duration::from_secs(20)),
         )
-        .await?
-        .or_fail()?;
-    let SettledOrAsked::Asked(asked) = result else {
+        .await?;
+    let WaitEnd::Asked(asked) = result.ended_by else {
         return fail!("Claude should ask before settling");
     };
     let question = &asked.delegate_questions.first().or_fail()?.question;

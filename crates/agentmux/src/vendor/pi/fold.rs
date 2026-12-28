@@ -357,7 +357,7 @@ fn fold_declined(turn: &mut Turn, dialog: Dialog) {
         return;
     }
     let method = dialog.method.clone();
-    turn.record_questions(vec![dialog.prompt()], None, None);
+    turn.record_declined_question(dialog.prompt());
     turn.messages.push(Message::synthetic(format!(
         "a pi extension opened a `{method}` dialog. Pi dialogs are declined."
     )));

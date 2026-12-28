@@ -526,6 +526,79 @@ async fn a_claude_child_agent_shows_in_the_transcript() -> Result<()> {
     lifecycle::have_a_child_agent_work(&agentmux, &checkout, &delegate, MODE).await
 }
 
+/// A plain `wait` returns on Claude's question, and not again once the caller has declined it.
+///
+/// agentmux knows the caller's decline by the words Claude ends its question tool with, so this
+/// holds only while Claude passes on the ones it was given.
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Claude Code installed; CI's claude job runs it"]
+async fn a_claude_question_the_caller_declines_does_not_return_a_wait_again() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let checkout = root.path().join("checkout");
+    std::fs::create_dir_all(&checkout).or_fail()?;
+    let gate = Gate::default();
+    let held = gate.clone();
+    // Asks the caller, and holds its answer to the reply so that the turn still runs meanwhile.
+    let endpoint = Endpoint::serve(
+        move |request: &Request| {
+            let replied = messages(&request.body)
+                .iter()
+                .any(|(role, _)| *role == Role::Tool);
+            let content = if !request.body.to_string().contains("AskUserQuestion") {
+                json!({"type": "text", "text": "Probe"})
+            } else if replied {
+                held.hold();
+                json!({"type": "text", "text": "ASKED_AND_DONE"})
+            } else {
+                json!({"type": "tool_use", "id": "toolu_ask", "name": "AskUserQuestion",
+                "input": {"questions": [{
+                    "question": "Which direction?", "header": "Direction", "multiSelect": false,
+                    "options": [
+                        {"label": "Left", "description": "Go left"},
+                        {"label": "Right", "description": "Go right"},
+                    ],
+                }]}})
+            };
+            let stop_reason = match content.get("type").and_then(Value::as_str) {
+                Some("tool_use") => "tool_use",
+                _ => "end_turn",
+            };
+            (None, Reply::Events(message_events(&content, stop_reason)))
+        },
+        (),
+    )?;
+    let agentmux = reaching(root.path(), &endpoint.address)?;
+    let question = [&DELEGATE[..], &["Ask me which direction to take."]].concat();
+    let id = agentmux.start(&checkout, &question).await?;
+
+    let asked = ["--json", "wait", &id, "--timeout", "60s"];
+    let asked = agentmux.run(&checkout, &asked).await?;
+    assert_that!(asked.code, some(eq(12)), "{asked:?}");
+    let report: Value = serde_json::from_str(&asked.stdout).or_fail()?;
+    let reply_to = report
+        .pointer("/asked/delegate_questions/0/reply_to")
+        .and_then(Value::as_str)
+        .or_fail()?;
+    let decline = ["steer", &id, "--reply-to", reply_to, "--decline"];
+    agentmux.json(&checkout, &decline).await?;
+
+    let running = agentmux
+        .run(&checkout, &["wait", &id, "--timeout", "3s"])
+        .await?;
+    assert_that!(running.code, some(eq(124)), "{running:?}");
+    gate.release();
+    let settled = agentmux
+        .run(&checkout, &["wait", &id, "--timeout", "60s"])
+        .await?;
+    assert_that!(settled.code, some(eq(0)), "{settled:?}");
+    assert_that!(
+        settled.stdout,
+        contains_substring("Answer to delegate question: declined")
+    );
+    Ok(())
+}
+
 /// A Claude consultation on an API-key account runs through the commands of its life through the
 /// `agentmux` binary; see [`lifecycle::run_through_the_commands`].
 #[gtest]

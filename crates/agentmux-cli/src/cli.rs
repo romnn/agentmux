@@ -125,15 +125,17 @@ pub enum Command {
     /// Status shows which turns take instructions and which questions have a reply target.
     Steer(SteerArgs),
 
-    /// Block until consultations' turns have settled, then print them.
+    /// Block until consultations' turns have settled or a delegate asks something, then print it.
     ///
-    /// Returns only once each turn's transcript is published and final, never on a transcript
-    /// that merely looks finished, and as long as that takes unless `--timeout` says otherwise.
-    /// The exit status says how it ended: 0 completed, 10 failed, 11 cancelled, 12 when the
-    /// delegate asked a question first under `--or-delegate-question`, 13 when it completed but
-    /// left work running, 124 when the timeout passed first, 1 when agentmux itself failed and 2
-    /// for arguments it cannot act on.
-    /// Run it in a background shell and its exit is the completion notice.
+    /// A settled turn's transcript is published and final, never one that merely looks finished,
+    /// and the wait takes as long as that takes unless `--timeout` says otherwise.
+    /// It returns before that when a delegate asks its caller a question, and prints how to reply
+    /// and the command that goes on waiting; `--until-settled` waits for settlement alone.
+    /// The exit status says how it ended: 0 completed, 10 failed, 11 cancelled, 12 when a
+    /// delegate that still runs asked a question first, 13 when the turn completed but left work
+    /// running, 124 when the timeout passed first, 1 when agentmux itself failed and 2 for
+    /// arguments it cannot act on.
+    /// Run it in a background shell and its exit is the notice.
     Wait(WaitArgs),
 
     /// Stop a running consultation, keeping everything collected so far.
@@ -935,24 +937,96 @@ pub struct WaitArgs {
     #[arg(long, value_name = "DURATION", value_parser = humantime::parse_duration)]
     pub timeout: Option<std::time::Duration>,
 
-    /// Also return, and exit 12, while the turn is still running, as soon as the delegate has
-    /// asked more than `--delegate-questions-seen` questions.
-    ///
-    /// A Codex delegate can ask the caller something and carry on without waiting; this is how a
-    /// caller hears of it while a reply can still reach the turn through `steer`.
-    /// Takes one consultation.
-    #[arg(long, conflicts_with_all = ["any", "all"])]
-    pub or_delegate_question: bool,
+    /// Return only on settlement, and never on a question a delegate asks.
+    #[arg(long, conflicts_with = "delegate_questions_seen")]
+    pub until_settled: bool,
 
-    /// With `--or-delegate-question`, how many of the turn's questions the caller has already
-    /// seen, so a wait that returned on question 2 is rearmed with `2`.
-    #[arg(
-        long,
-        value_name = "N",
-        default_value_t = 0,
-        requires = "or_delegate_question"
-    )]
-    pub delegate_questions_seen: u32,
+    /// How many of a turn's questions the caller has already seen, so to go on waiting after
+    /// question 2, replied to or not, pass `2`.
+    ///
+    /// Questions are numbered within a turn, so a bare count goes with one RUN and its `--turn`.
+    /// `RUN:TURN=N` counts for one of several, waits for that turn of it, and can be repeated.
+    /// Without a count, the wait passes over the questions a steer has followed.
+    #[arg(long, value_name = "[RUN:TURN=]N")]
+    pub delegate_questions_seen: Vec<QuestionsSeen>,
+
+    /// Accepted from callers that asked for what every wait now does, and changes nothing.
+    #[arg(long, hide = true)]
+    pub or_delegate_question: bool,
+}
+
+impl WaitArgs {
+    /// How many questions of `run_id` the caller says it has seen.
+    #[must_use]
+    pub fn questions_seen_in(&self, run_id: &RunId) -> Option<&QuestionsSeen> {
+        let counts = |seen: &&QuestionsSeen| seen.of.as_ref().is_none_or(|of| of.run_id == *run_id);
+        self.delegate_questions_seen.iter().rfind(counts)
+    }
+
+    /// Why a count in `--delegate-questions-seen` does not say whose questions it counts, if one
+    /// does not.
+    #[must_use]
+    pub fn misplaced_count(&self) -> Option<String> {
+        self.delegate_questions_seen.iter().find_map(|seen| {
+            let Some(CountedTurn { run_id, .. }) = &seen.of else {
+                let of_one_turn = self.run_ids.len() == 1 && self.turn.is_some();
+                return (!of_one_turn).then(|| {
+                    "--delegate-questions-seen counts the questions of one turn: name it with \
+                     --turn, or pass RUN:TURN=N for one of several consultations"
+                        .to_owned()
+                });
+            };
+            let waited_for = self.run_ids.iter().any(|waited| waited.id() == run_id);
+            (!waited_for).then(|| {
+                format!("--delegate-questions-seen names {run_id}, which is not waited for")
+            })
+        })
+    }
+}
+
+/// How many of a turn's questions the caller has seen, as `--delegate-questions-seen` takes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestionsSeen {
+    /// The turn in `RUN:TURN=N`, or `None` for a bare `N`, which counts for the one waited for.
+    pub of: Option<CountedTurn>,
+    /// How many of its questions.
+    pub count: u32,
+}
+
+/// The turn a count of questions names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CountedTurn {
+    /// The consultation.
+    pub run_id: RunId,
+    /// The turn, counted from 1.
+    pub turn: u32,
+}
+
+impl std::str::FromStr for QuestionsSeen {
+    type Err = String;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        let number = |text: &str| {
+            text.parse::<u32>()
+                .map_err(|_| format!("`{text}` is not a number"))
+        };
+        let Some((of, count)) = value.split_once('=') else {
+            return Ok(Self {
+                of: None,
+                count: number(value)?,
+            });
+        };
+        let Some((run_id, turn)) = of.rsplit_once(':') else {
+            return Err("expected `N` or `RUN:TURN=N`".to_owned());
+        };
+        Ok(Self {
+            of: Some(CountedTurn {
+                run_id: RunId::parse(run_id).map_err(|err| err.to_string())?,
+                turn: number(turn)?,
+            }),
+            count: number(count)?,
+        })
+    }
 }
 
 /// Arguments for `agentmux list`: how many consultations to show, and which.

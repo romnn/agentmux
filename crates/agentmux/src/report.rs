@@ -66,8 +66,6 @@ pub enum Warning<'a> {
     Asked {
         /// Every question, oldest first.
         questions: &'a [TurnQuestion],
-        /// How many of the oldest a caller message has followed.
-        replied: usize,
         /// Whether a reply can still reach the running turn, through `steer`.
         steerable: bool,
         /// Whether a reply can reach the delegate in a new turn, through a follow-up.
@@ -133,10 +131,6 @@ impl RunStatus {
         if !self.delegate_questions.is_empty() {
             warnings.push(Warning::Asked {
                 questions: &self.delegate_questions,
-                replied: self
-                    .delegate_questions
-                    .len()
-                    .saturating_sub(self.unreplied_delegate_questions),
                 steerable: self.steerable,
                 resumable: self.resumable,
             });
@@ -239,7 +233,7 @@ fn asked_heading(
 pub fn asked_lines(questions: &[TurnQuestion]) -> Vec<String> {
     let now = Utc::now();
     let mut lines = Vec::new();
-    for TurnQuestion { turn, question } in questions {
+    for TurnQuestion { turn, question, .. } in questions {
         let heading = asked_heading(*turn, question, now);
         lines.push(format!("{heading}:"));
         lines.extend(question.title.lines().map(|line| format!("  {line}")));
@@ -265,9 +259,10 @@ pub fn asked_lines(questions: &[TurnQuestion]) -> Vec<String> {
 ///
 /// For the header of every `status` and `tail`, which a caller may poll; the transcript has every
 /// question whole.
-/// Each of the oldest `replied` that is shown says that a caller message followed it.
+/// One that takes no reply any more says why: agentmux declined it, or a message of the caller's
+/// followed it.
 #[must_use]
-pub fn asked_summary_lines(questions: &[TurnQuestion], replied: usize) -> Vec<String> {
+pub fn asked_summary_lines(questions: &[TurnQuestion]) -> Vec<String> {
     let recent = questions.len().saturating_sub(MAX_SUMMARISED_QUESTIONS);
     let earlier = questions
         .iter()
@@ -282,8 +277,8 @@ pub fn asked_summary_lines(questions: &[TurnQuestion], replied: usize) -> Vec<St
         ));
     }
     let now = Utc::now();
-    let shown = questions.iter().enumerate().skip(earlier);
-    for (position, TurnQuestion { turn, question }) in shown {
+    for asked in questions.iter().skip(earlier) {
+        let TurnQuestion { turn, question, .. } = asked;
         let heading = asked_heading(*turn, question, now);
         lines.push(format!("{heading}: {}", summarise(&question.title, 600)));
         if !question.options.is_empty() {
@@ -300,7 +295,9 @@ pub fn asked_summary_lines(questions: &[TurnQuestion], replied: usize) -> Vec<St
                 lines.push("  answer this prompt with a list of choices".to_owned());
             }
         }
-        if position < replied {
+        if question.declined_on_arrival {
+            lines.push("  agentmux declined it as it came".to_owned());
+        } else if !asked.unreplied {
             lines.push("  a steer or follow-up has followed it".to_owned());
         }
     }

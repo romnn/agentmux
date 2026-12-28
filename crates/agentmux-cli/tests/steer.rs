@@ -953,14 +953,14 @@ async fn a_driver_reaps_adopted_children_before_the_turn_ends() -> Result<()> {
     Ok(())
 }
 
-/// A caller waiting in a shell with `agentmux wait --or-delegate-question` hears of a question the running
-/// turn asks, exits 12 with the question in its JSON, waits past it once rearmed, and still gets
-/// the settled turn, which lists what was asked, once a steer has finished it.
+/// A caller waiting in a shell with `agentmux wait` hears of a question the running turn asks, exits
+/// 12 with the question in its JSON, waits past it once told it was seen, and still gets the
+/// settled turn, which lists what was asked, once a steer has finished it.
 #[gtest]
 #[tokio::test(flavor = "multi_thread")]
 async fn agentmux_wait_returns_on_a_question_and_exits_12() -> Result<()> {
     let harness = cli_harness_playing(Scenario::AsksThenSteerable)?;
-    let started = harness.store.start(&StartRequest {
+    let request = StartRequest {
         delegate: Delegate {
             model: ModelId::parse("gpt-6-astra").or_fail()?,
             effort: Some(Effort::parse("high").or_fail()?),
@@ -980,19 +980,13 @@ async fn agentmux_wait_returns_on_a_question_and_exits_12() -> Result<()> {
         billing: None,
         force_codex_exec: false,
         label: None,
-    })?;
+    };
+    let started = harness.store.start(&request)?;
     let id = started.run_id.clone();
 
     // The turn asks once it has started, and the wait returns on it with the question's number.
     let asked = harness
-        .run_agentmux(&[
-            "--json",
-            "wait",
-            id.as_str(),
-            "--or-delegate-question",
-            "--timeout",
-            "60s",
-        ])
+        .run_agentmux(&["--json", "wait", id.as_str(), "--timeout", "60s"])
         .await?;
     assert_that!(asked.status.code(), some(eq(12)), "{asked:?}");
     let report: serde_json::Value = serde_json::from_slice(&asked.stdout).or_fail()?;
@@ -1014,21 +1008,50 @@ async fn agentmux_wait_returns_on_a_question_and_exits_12() -> Result<()> {
     assert_that!(status.delegate_questions, len(eq(1)));
     assert_that!(status.steerable, eq(true));
 
-    // Rearmed past it, the wait holds until its timeout: nothing else was asked.
-    let rearmed = harness
-        .run_agentmux(&[
-            "wait",
-            id.as_str(),
-            "--or-delegate-question",
-            "--delegate-questions-seen",
-            "1",
-            "--timeout",
-            "2s",
-        ])
-        .await?;
-    assert_that!(rearmed.status.code(), some(eq(124)), "{rearmed:?}");
+    // Waiting past it, or for settlement alone, holds until the timeout: nothing else was asked.
+    let seen = ["--turn", "1", "--delegate-questions-seen", "1"];
+    for past in [&seen[..], &["--until-settled"]] {
+        let wait = [&["wait", id.as_str(), "--timeout", "2s"], past].concat();
+        let waited = harness.run_agentmux(&wait).await?;
+        assert_that!(waited.status.code(), some(eq(124)), "{waited:?}");
+    }
 
-    // A steer finishes the turn, and the rearmed wait returns it settled, with what it asked.
+    // A wait on two consultations names the one that asked, and prints the command that goes on
+    // waiting for both.
+    let other = harness.store.start(&request)?.run_id;
+    let any = ["wait", id.as_str(), other.as_str(), "--any"];
+    let asked = harness.run_agentmux(&any).await?;
+    assert_that!(asked.status.code(), some(eq(12)), "{asked:?}");
+    let shown = String::from_utf8(asked.stdout).or_fail()?;
+    assert_that!(shown, starts_with(format!("{id}  turn 1 asked a question")));
+    let seen_first = format!("--delegate-questions-seen {id}:1=1");
+    let go_on = format!("agentmux wait {id} {other} --any {seen_first}");
+    assert_that!(shown, contains_substring(format!("{go_on}\n")));
+
+    // That command returns on the other's question, and prints one that is past both.
+    let go_on: Vec<&str> = go_on.split(' ').skip(1).collect();
+    let asked = harness.run_agentmux(&go_on).await?;
+    assert_that!(asked.status.code(), some(eq(12)), "{asked:?}");
+    assert_that!(
+        String::from_utf8(asked.stdout).or_fail()?,
+        all!(
+            starts_with(format!("{other}  turn 1 asked a question")),
+            contains_substring(format!(
+                "--any {seen_first} --delegate-questions-seen {other}:1=1\n"
+            )),
+        )
+    );
+
+    // A count has to say whose questions it counts.
+    for unclear in [&any[..], &["wait", id.as_str()]] {
+        let counted = [unclear, &["--delegate-questions-seen", "1"]].concat();
+        let refused = harness.run_agentmux(&counted).await?;
+        assert_that!(refused.status.code(), some(eq(2)), "{refused:?}");
+    }
+    harness.store.cancel(&other).await?;
+
+    // A steer finishes the turn, and a wait returns it settled, with what it asked. The flag that
+    // asked for this before it was the default is still accepted.
     let steered = harness
         .run_steer_command(id.as_str(), "Assume valid namespace names.")
         .await?;
@@ -1039,8 +1062,6 @@ async fn agentmux_wait_returns_on_a_question_and_exits_12() -> Result<()> {
             "wait",
             id.as_str(),
             "--or-delegate-question",
-            "--delegate-questions-seen",
-            "1",
             "--timeout",
             "60s",
         ])

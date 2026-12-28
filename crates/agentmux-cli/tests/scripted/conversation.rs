@@ -136,7 +136,7 @@ struct GateState {
 impl Gate {
     /// Count a held request in, then wait until it is let go, and say whether it was rather than
     /// [`HOLD_LIMIT`] passing first.
-    fn hold(&self) -> bool {
+    pub fn hold(&self) -> bool {
         let (state, changed) = &*self.0;
         let Ok(mut state) = state.lock() else {
             return false;

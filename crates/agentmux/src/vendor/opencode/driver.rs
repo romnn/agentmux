@@ -1097,13 +1097,13 @@ impl TurnDriver<'_> {
                     .position(|steer| Some(steer.id.as_str()) == inbox_id)
                 {
                     let IssuedSteer { claim, .. } = self.steers.remove(at);
-                    self.deliver(&claim)?;
+                    self.deliver(&claim, claim.request.message())?;
                 }
             }
             "form.created" => self.open_form(&event)?,
             "form.replied" | "form.cancelled" => {
                 if let Some(id) = event.pointer("/data/id").and_then(Value::as_str) {
-                    self.confirm_form(id, kind == "form.replied");
+                    self.confirm_form(id, kind == "form.replied")?;
                 }
             }
             // With every tool allowed or denied by a rule, only a plugin can ask.
@@ -1235,27 +1235,33 @@ impl TurnDriver<'_> {
     }
 
     /// The capture already holds the outcome, so a successful reply cannot point to an open form.
-    fn confirm_form(&mut self, id: &str, answered: bool) {
+    ///
+    /// It holds the answer too, but a cancelled form does not say who declined it, so the caller's
+    /// decline is recorded as the steer it is.
+    fn confirm_form(&mut self, id: &str, answered: bool) -> Result<(), String> {
         let Some(OpenForm::Sent(claim)) = self.forms.remove(id) else {
-            return;
+            return Ok(());
         };
         let expected_answer = matches!(
             &claim.request,
             SteerRequest::Answer { reply } if reply.answers.is_some()
         );
-        let reply = if answered == expected_answer {
-            SteerReply::Accepted
-        } else {
-            SteerReply::Rejected {
-                reason: "opencode closed the form with a different outcome".to_owned(),
+        let reply = match (answered, expected_answer) {
+            (false, false) => {
+                return self.deliver(&claim, Some("Answer to delegate question: declined"));
             }
+            (true, true) => SteerReply::Accepted,
+            _ => SteerReply::Rejected {
+                reason: "opencode closed the form with a different outcome".to_owned(),
+            },
         };
         self.write_steer_reply(&claim, &reply);
+        Ok(())
     }
 
-    /// Record a steer opencode took, then tell its sender.
-    fn deliver(&mut self, claim: &ClaimedSteer) -> Result<(), String> {
-        let steer = json!({"text": claim.request.message(), "type": "agentmux.steer"}).to_string();
+    /// Record a steer opencode took, as `text`, then tell its sender.
+    fn deliver(&mut self, claim: &ClaimedSteer, text: Option<&str>) -> Result<(), String> {
+        let steer = json!({"text": text, "type": "agentmux.steer"}).to_string();
         if let Err(reason) = self.record(&steer) {
             self.write_steer_reply(
                 claim,

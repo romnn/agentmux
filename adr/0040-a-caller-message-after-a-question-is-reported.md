@@ -23,10 +23,9 @@ A follow-up counts from the moment it is recorded, even if it fails before its d
 because the caller has replied and that turn's own failure is reported.
 
 **The questions no caller message followed are always the newest, so one count says which.**
-The codex fold notes on the turn how many questions came before its last recorded steer
-(`Turn::questions_before_last_steer`), and `TurnQuestion::unreplied` walks the turns once:
-a follow-up resets the count, a steer leaves only the questions after it, and every other question
-adds to it.
+The fold notes on the turn how many questions came before its last recorded steer
+(`Turn::questions_before_last_steer`), and `TurnQuestion::of_turns` walks the turns once:
+a follow-up replies to every question before it, and a steer to those before it.
 Nothing new is stored: it is derived from the capture on every read, as the rest of the
 transcript is.
 
@@ -38,6 +37,9 @@ so.
 names only the unreplied ones.
 A wait is unchanged: `--or-delegate-question` hands over every question beyond
 `delegate_questions_seen`, and a settled wait lists its turn's questions, whatever followed them.
+Superseded by [0080](0080-a-wait-returns-on-a-question.md): a wait on a running turn no longer
+returns on a question a steer has followed, a request that still waits for its own reply is
+unreplied whatever followed it, and what agentmux declined as it came is never counted.
 
 ## Consequences
 

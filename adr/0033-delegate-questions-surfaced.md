@@ -61,6 +61,9 @@ poll, show only the newest few, clipped. The caller rearms the wait with the num
 question it returned. That is how it declines a question without steering the delegate and still
 hears of the next one. A plain `wait` is unchanged, and returns only on settlement
 ([0025](0025-eager-settlement-and-terminal-waiting.md)).
+That it takes opting in, and that it takes one consultation, is superseded by
+[0080](0080-a-wait-returns-on-a-question.md): every wait returns on a question by default, through
+`RunStore::wait_for`, and a question the caller has replied to no longer returns one.
 
 A question returns a wait only while nothing has begun to end the turn. Each look reads the
 capture's complete records with `read_complete_records` and takes no lock. It counts no question

@@ -13,7 +13,8 @@ use std::time::Duration;
 use agentmux::delegate::SandboxMode;
 use agentmux::delegate::{AccountChoice, Delegate, Effort, ModelId, Permissions};
 use agentmux::run::{
-    Retention, RunError, RunId, RunStore, SettledBy, SettledOrAsked, StartRequest, WaitFor,
+    Retention, RunError, RunId, RunStore, SettledBy, StartRequest, TurnRef, WaitEnd, WaitFor,
+    WaitTarget, Waited, WakeOn,
 };
 use agentmux::testing::{Script, ScriptedLauncher, fixtures};
 use agentmux::transcript::{Outcome, TurnState};
@@ -60,6 +61,17 @@ fn harness(scripts: impl IntoIterator<Item = Script>) -> Result<Harness> {
         launcher,
         _dir: dir,
     })
+}
+
+/// A wait for each of `turns` that `wake_on` can end before it settles.
+fn waking_on(wake_on: WakeOn, turns: &[TurnRef]) -> Vec<WaitTarget> {
+    turns
+        .iter()
+        .map(|turn| WaitTarget {
+            turn: turn.clone(),
+            wake_on,
+        })
+        .collect()
 }
 
 fn request(question: &str) -> Result<StartRequest> {
@@ -408,9 +420,13 @@ async fn a_deadline_ends_a_wait_and_says_what_is_pending() -> Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let all = harness
         .store
-        .wait_for(&targets, WaitFor::All, Some(deadline))
+        .wait_for(
+            &waking_on(WakeOn::SettlementOnly, &targets),
+            WaitFor::All,
+            Some(deadline),
+        )
         .await?;
-    assert_that!(all.timed_out, eq(true));
+    assert_that!(all.ended_by, matches_pattern!(WaitEnd::TimedOut));
     assert_that!(
         all.pending
             .iter()
@@ -421,8 +437,15 @@ async fn a_deadline_ends_a_wait_and_says_what_is_pending() -> Result<()> {
     assert_that!(all.settled, len(eq(1)));
     assert_that!(tokio::time::Instant::now() >= deadline, eq(true));
 
-    let any = harness.store.wait_for(&targets, WaitFor::Any, None).await?;
-    assert_that!(any.timed_out, eq(false));
+    let any = harness
+        .store
+        .wait_for(
+            &waking_on(WakeOn::SettlementOnly, &targets),
+            WaitFor::Any,
+            None,
+        )
+        .await?;
+    assert_that!(any.ended_by, matches_pattern!(WaitEnd::Settled));
     assert_that!(
         any.settled
             .iter()
@@ -700,7 +723,11 @@ async fn a_wait_writes_a_lost_transcript_again() -> Result<()> {
     std::fs::write(&transcript_path, "# Consultation").or_fail()?;
     let waited = harness
         .store
-        .wait_for(std::slice::from_ref(&pinned), WaitFor::All, None)
+        .wait_for(
+            &waking_on(WakeOn::SettlementOnly, std::slice::from_ref(&pinned)),
+            WaitFor::All,
+            None,
+        )
         .await?;
     let settled = waited.settled.first().or_fail()?;
     assert_that!(settled.page(0, usize::MAX)?.text, eq(&transcript));
@@ -736,7 +763,14 @@ async fn damage_elsewhere_does_not_stop_a_wait() -> Result<()> {
 
     // The damaged consultation is pinned, and never looked at once the first has settled.
     let targets = [first, harness.store.pin_turn(&bad.run_id, None)?];
-    let waited = harness.store.wait_for(&targets, WaitFor::Any, None).await?;
+    let waited = harness
+        .store
+        .wait_for(
+            &waking_on(WakeOn::SettlementOnly, &targets),
+            WaitFor::Any,
+            None,
+        )
+        .await?;
     assert_that!(
         waited
             .settled
@@ -774,9 +808,13 @@ async fn a_held_lock_neither_blocks_a_wait_nor_its_deadline() -> Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let held = harness
         .store
-        .wait_for(std::slice::from_ref(&pinned), WaitFor::All, Some(deadline))
+        .wait_for(
+            &waking_on(WakeOn::SettlementOnly, std::slice::from_ref(&pinned)),
+            WaitFor::All,
+            Some(deadline),
+        )
         .await?;
-    assert_that!(held.timed_out, eq(true));
+    assert_that!(held.ended_by, matches_pattern!(WaitEnd::TimedOut));
 
     holder.unlock().or_fail()?;
     let settled = harness.store.wait_for_settlement(&pinned).await?;
@@ -859,33 +897,47 @@ const STARTED: &str = indoc::indoc! {r#"
     {"type":"turn.started"}
 "#};
 
-/// A wait that also returns on a question returns once the running turn asks one, with every
-/// question beyond those the caller has seen, and a caller that has seen them hears only of the
-/// next.
+/// Wait, on a task of its own, for `targets` to settle or for one of them to ask something the
+/// caller has not replied to.
+fn wait_for_a_question(
+    harness: &Harness,
+    targets: &[TurnRef],
+    until: WaitFor,
+    deadline: Option<tokio::time::Instant>,
+) -> tokio::task::JoinHandle<std::result::Result<Waited, RunError>> {
+    let store = Arc::clone(&harness.store);
+    let targets = waking_on(WakeOn::UnrepliedQuestions, targets);
+    tokio::spawn(async move { store.wait_for(&targets, until, deadline).await })
+}
+
+/// The questions that ended a wait, by their number and title.
+fn asked(waited: &Waited) -> Result<Vec<(u32, &str)>> {
+    let WaitEnd::Asked(asked) = &waited.ended_by else {
+        return fail!("the wait did not return on a question: {waited:?}").map(|()| Vec::new());
+    };
+    Ok(asked
+        .delegate_questions
+        .iter()
+        .map(|asked| (asked.question.number, asked.question.title.as_str()))
+        .collect())
+}
+
+/// A wait returns once the running turn asks something, with every question beyond those the
+/// caller has seen, and a caller that has seen them hears only of the next.
 #[gtest]
 #[tokio::test(start_paused = true)]
 async fn a_wait_returns_on_a_question_the_running_turn_asks() -> Result<()> {
     let harness = harness([Script::running(STARTED)])?;
     let started = harness.store.start(&request("q")?)?;
     let pinned = harness.store.pin_turn(&started.run_id, None)?;
-    let wait = |delegate_questions_seen: u32| {
-        tokio::spawn({
-            let store = Arc::clone(&harness.store);
-            let pinned = pinned.clone();
-            async move {
-                store
-                    .wait_for_settlement_or_delegate_question(
-                        &pinned,
-                        delegate_questions_seen,
-                        None,
-                    )
-                    .await
-            }
-        })
+    let wait = |wake_on: WakeOn| {
+        let store = Arc::clone(&harness.store);
+        let targets = waking_on(wake_on, std::slice::from_ref(&pinned));
+        tokio::spawn(async move { store.wait_for(&targets, WaitFor::All, None).await })
     };
 
     // Nothing asked yet, so nothing returns.
-    let waiting = wait(0);
+    let waiting = wait(WakeOn::UnrepliedQuestions);
     tokio::time::sleep(Duration::from_secs(30)).await;
     assert_that!(waiting.is_finished(), eq(false));
 
@@ -895,31 +947,73 @@ async fn a_wait_returns_on_a_question_the_running_turn_asks() -> Result<()> {
         &started.run_id,
         &question_line("call_1", &["A?", "B?"]),
     )?;
-    let Some(SettledOrAsked::Asked(asked)) = waiting.await.or_fail()?? else {
-        return fail!("the wait did not return on the question");
-    };
-    assert_that!(asked.target.turn_number(), eq(1));
-    let numbers: Vec<u32> = asked
-        .delegate_questions
-        .iter()
-        .map(|question| question.question.number)
-        .collect();
-    assert_that!(numbers, elements_are![eq(&1), eq(&2)]);
+    let waited = waiting.await.or_fail()??;
+    assert_that!(asked(&waited)?, eq(&vec![(1, "A?"), (2, "B?")]));
 
-    // Rearmed past both, the wait holds until the third, and returns that one alone.
-    let waiting = wait(2);
+    // Begun again past both, the wait holds until the third, and returns that one alone.
+    let waiting = wait(WakeOn::QuestionsAfter(2));
     tokio::time::sleep(Duration::from_secs(30)).await;
     assert_that!(waiting.is_finished(), eq(false));
     append_to_capture(&harness, &started.run_id, &question_line("call_2", &["C?"]))?;
-    let Some(SettledOrAsked::Asked(asked)) = waiting.await.or_fail()?? else {
-        return fail!("the rearmed wait did not return on the next question");
-    };
-    let titles: Vec<&str> = asked
-        .delegate_questions
-        .iter()
-        .map(|question| question.question.title.as_str())
-        .collect();
-    assert_that!(titles, elements_are![eq(&"C?")]);
+    let waited = waiting.await.or_fail()??;
+    assert_that!(asked(&waited)?, eq(&vec![(3, "C?")]));
+
+    // A steer replies to them all, so a wait told nothing of them holds until the next question.
+    append_to_capture(
+        &harness,
+        &started.run_id,
+        &format!("{}\n", r#"{"type":"agentmux.steer","text":"yes to all"}"#),
+    )?;
+    let waiting = wait(WakeOn::UnrepliedQuestions);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_that!(waiting.is_finished(), eq(false));
+    append_to_capture(&harness, &started.run_id, &question_line("call_3", &["D?"]))?;
+    let waited = waiting.await.or_fail()??;
+    assert_that!(asked(&waited)?, eq(&vec![(4, "D?")]));
+
+    // A caller that had seen two when it steered hears of the third, which came before its steer.
+    let waited = wait(WakeOn::QuestionsAfter(2)).await.or_fail()??;
+    assert_that!(asked(&waited)?, eq(&vec![(3, "C?"), (4, "D?")]));
+
+    // Settlement alone is what this one waits for, so none of the questions ends it.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let waited = harness
+        .store
+        .wait_for(
+            &waking_on(WakeOn::SettlementOnly, std::slice::from_ref(&pinned)),
+            WaitFor::All,
+            Some(deadline),
+        )
+        .await?;
+    assert_that!(waited.ended_by, matches_pattern!(WaitEnd::TimedOut));
+    Ok(())
+}
+
+/// A wait on several consultations returns as soon as one of them asks something, whether it waits
+/// for any of them or for all, and names the one that asked.
+#[gtest]
+#[tokio::test(start_paused = true)]
+async fn a_wait_on_several_consultations_returns_on_the_one_that_asks() -> Result<()> {
+    let harness = harness([Script::running(STARTED), Script::running(STARTED)])?;
+    let quiet = harness.store.start(&request("quiet")?)?;
+    let asking = harness.store.start(&request("asking")?)?;
+    let targets = [
+        harness.store.pin_turn(&quiet.run_id, None)?,
+        harness.store.pin_turn(&asking.run_id, None)?,
+    ];
+    let waits = [WaitFor::Any, WaitFor::All]
+        .map(|until| wait_for_a_question(&harness, &targets, until, None));
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    append_to_capture(&harness, &asking.run_id, &question_line("call_1", &["A?"]))?;
+
+    for waiting in waits {
+        let waited = waiting.await.or_fail()??;
+        let WaitEnd::Asked(asked) = &waited.ended_by else {
+            return fail!("the wait did not return on the question: {waited:?}");
+        };
+        expect_that!(asked.target, eq(targets.last().or_fail()?));
+        expect_that!(waited.pending, eq(&targets));
+    }
     Ok(())
 }
 
@@ -936,15 +1030,7 @@ async fn a_question_in_an_ended_turn_waits_for_its_settlement() -> Result<()> {
     let harness = harness([Script::running(capture)])?;
     let started = harness.store.start(&request("q")?)?;
     let pinned = harness.store.pin_turn(&started.run_id, None)?;
-    let waiting = tokio::spawn({
-        let store = Arc::clone(&harness.store);
-        let pinned = pinned.clone();
-        async move {
-            store
-                .wait_for_settlement_or_delegate_question(&pinned, 0, None)
-                .await
-        }
-    });
+    let waiting = wait_for_a_question(&harness, std::slice::from_ref(&pinned), WaitFor::All, None);
 
     // The delegate is still saving its session, so the turn has not settled, and asks nothing.
     tokio::time::sleep(Duration::from_secs(30)).await;
@@ -953,10 +1039,11 @@ async fn a_question_in_an_ended_turn_waits_for_its_settlement() -> Result<()> {
     harness
         .launcher
         .mark_process_gone(harness.launcher.launch_handle(0));
-    let Some(SettledOrAsked::Settled(settled)) = waiting.await.or_fail()?? else {
-        return fail!("an ended turn's question returned the wait");
-    };
-    let questions = harness.store.settled_questions(&settled)?;
+    let waited = waiting.await.or_fail()??;
+    assert_that!(waited.ended_by, matches_pattern!(WaitEnd::Settled));
+    let questions = harness
+        .store
+        .settled_questions(waited.settled.first().or_fail()?)?;
     let titles: Vec<&str> = questions
         .iter()
         .map(|question| question.question.title.as_str())
@@ -1030,15 +1117,15 @@ async fn a_cancelling_turn_asks_nothing() -> Result<()> {
     append_to_capture(&harness, &started.run_id, &question_line("call_1", &["A?"]))?;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    let waited = harness
-        .store
-        .wait_for_settlement_or_delegate_question(&pinned, 0, Some(deadline))
-        .await?;
-    assert_that!(
-        waited.is_none(),
-        eq(true),
-        "a cancelling turn returned {waited:?}"
-    );
+    let waited = wait_for_a_question(
+        &harness,
+        std::slice::from_ref(&pinned),
+        WaitFor::All,
+        Some(deadline),
+    )
+    .await
+    .or_fail()??;
+    assert_that!(waited.ended_by, matches_pattern!(WaitEnd::TimedOut));
     Ok(())
 }
 
@@ -1063,15 +1150,7 @@ async fn a_half_written_question_is_read_once_its_line_is_complete() -> Result<(
             .or_fail()?;
         events.write_all(head).or_fail()?;
     }
-    let waiting = tokio::spawn({
-        let store = Arc::clone(&harness.store);
-        let pinned = pinned.clone();
-        async move {
-            store
-                .wait_for_settlement_or_delegate_question(&pinned, 0, None)
-                .await
-        }
-    });
+    let waiting = wait_for_a_question(&harness, std::slice::from_ref(&pinned), WaitFor::All, None);
     tokio::time::sleep(Duration::from_secs(30)).await;
     assert_that!(waiting.is_finished(), eq(false));
 
@@ -1083,15 +1162,8 @@ async fn a_half_written_question_is_read_once_its_line_is_complete() -> Result<(
             .or_fail()?;
         events.write_all(rest).or_fail()?;
     }
-    let Some(SettledOrAsked::Asked(asked)) = waiting.await.or_fail()?? else {
-        return fail!("the completed question did not return the wait");
-    };
-    let titles: Vec<&str> = asked
-        .delegate_questions
-        .iter()
-        .map(|question| question.question.title.as_str())
-        .collect();
-    assert_that!(titles, elements_are![eq(&"Größe?")]);
+    let waited = waiting.await.or_fail()??;
+    assert_that!(asked(&waited)?, eq(&vec![(1, "Größe?")]));
     Ok(())
 }
 
@@ -1105,15 +1177,12 @@ async fn a_question_wait_sees_a_settlement_just_before_its_deadline() -> Result<
     let started = harness.store.start(&request("q")?)?;
     let pinned = harness.store.pin_turn(&started.run_id, None)?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    let waiting = tokio::spawn({
-        let store = Arc::clone(&harness.store);
-        let pinned = pinned.clone();
-        async move {
-            store
-                .wait_for_settlement_or_delegate_question(&pinned, 0, Some(deadline))
-                .await
-        }
-    });
+    let waiting = wait_for_a_question(
+        &harness,
+        std::slice::from_ref(&pinned),
+        WaitFor::All,
+        Some(deadline),
+    );
 
     // The looks back off to half a second, so the last regular one before the deadline is at
     // 1.7 seconds and the next would be at 2.2; the delegate leaves in between.
@@ -1122,6 +1191,6 @@ async fn a_question_wait_sees_a_settlement_just_before_its_deadline() -> Result<
         .launcher
         .mark_process_gone(harness.launcher.launch_handle(0));
     let waited = waiting.await.or_fail()??;
-    assert_that!(waited, some(matches_pattern!(SettledOrAsked::Settled(_))));
+    assert_that!(waited.ended_by, matches_pattern!(WaitEnd::Settled));
     Ok(())
 }

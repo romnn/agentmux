@@ -22,7 +22,7 @@ use agentmux::driver::mailbox::{ClaimedSteer, Mailbox, QuestionAnswer, QuestionR
 use agentmux::launch::{ExitStatus, LaunchError, LaunchSpec, Launched, Launcher, Liveness};
 use agentmux::run::{
     NotRunningReason, Retention, RunError, RunId, RunStatus, RunStore, StartRequest, SteerError,
-    UnsteerableReason,
+    UnsteerableReason, WaitEnd, WaitFor, WaitTarget, WakeOn,
 };
 use agentmux::testing::{Script, ScriptedLauncher, fixtures};
 use agentmux::transcript::{Outcome, TurnState};
@@ -1387,6 +1387,10 @@ const CLAUDE_FAILS_THE_QUESTION: &str = indoc::indoc! {r#"
     {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-ask","content":"no","is_error":true}]}}
 "#};
 
+const CLAUDE_TAKES_THE_DECLINE: &str = indoc::indoc! {r#"
+    {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-ask","content":"The caller declined to answer.","is_error":true}]}}
+"#};
+
 /// What the transcript shows of an answer once Claude has taken it.
 const LEFT_IN_THE_TRANSCRIPT: &str = r#"Answer to delegate question: {"Which direction?":"Left"}"#;
 
@@ -1394,6 +1398,7 @@ const LEFT_IN_THE_TRANSCRIPT: &str = r#"Answer to delegate question: {"Which dir
 /// from the capture as far as the turn goes.
 /// The supervisor only marks the answer as the one it sends, so its caller is told as soon as the
 /// capture shows what Claude made of it, whether or not the supervisor knows the write is through.
+/// Either way the caller has replied, so the question no longer counts as waiting for them.
 ///
 /// The test's half runs between two looks of the waiting caller, so whatever it writes is there
 /// for the next one.
@@ -1401,9 +1406,13 @@ const LEFT_IN_THE_TRANSCRIPT: &str = r#"Answer to delegate question: {"Which dir
 #[tokio::test]
 async fn an_answer_is_reported_as_the_capture_shows_it() -> Result<()> {
     // Taken, and declined, which fails Claude's question tool as asked
-    for (answer, written) in [
-        (Some("Left"), CLAUDE_TAKES_LEFT),
-        (None, CLAUDE_FAILS_THE_QUESTION),
+    for (answer, written, shown) in [
+        (Some("Left"), CLAUDE_TAKES_LEFT, LEFT_IN_THE_TRANSCRIPT),
+        (
+            None,
+            CLAUDE_TAKES_THE_DECLINE,
+            "Answer to delegate question: declined",
+        ),
     ] {
         let turn = ClaudeTurn::start(Script::running(""), CLAUDE_ASKS)?;
         let (answered, claude) = tokio::join!(turn.answer(answer), async {
@@ -1411,12 +1420,11 @@ async fn an_answer_is_reported_as_the_capture_shows_it() -> Result<()> {
             append(&turn.dir, written)
         });
         claude?;
-        assert_that!(answered, ok(anything()));
+        let status = answered.or_fail()?;
+        assert_that!(status.unreplied_delegate_questions, eq(0));
         assert_that!(
-            turn.harness
-                .transcript(&turn.run_id)?
-                .contains(LEFT_IN_THE_TRANSCRIPT),
-            eq(answer.is_some())
+            turn.harness.transcript(&turn.run_id)?,
+            contains_substring(shown)
         );
     }
 
@@ -1525,6 +1533,42 @@ async fn an_answer_claude_takes_as_the_turn_ends_is_accepted() -> Result<()> {
     assert_that!(
         turn.harness.transcript(&turn.run_id)?,
         contains_substring(LEFT_IN_THE_TRANSCRIPT)
+    );
+    Ok(())
+}
+
+/// Two of Claude's questions can wait at once, and an answer to one is no reply to the other: a
+/// wait goes on to return that one alone.
+#[gtest]
+#[tokio::test]
+async fn an_answer_to_one_question_leaves_another_that_waits_unreplied() -> Result<()> {
+    let another = indoc::indoc! {r#"
+        {"type":"control_request","request_id":"ask-too","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"tool-ask-too","input":{"questions":[{"question":"How far?","options":[{"label":"Near"},{"label":"Far"}]}]}}}
+    "#};
+    let turn = ClaudeTurn::start(Script::running(""), &format!("{CLAUDE_ASKS}{another}"))?;
+    let (answered, claude) = tokio::join!(turn.answer(Some("Left")), async {
+        turn.send_answer()?;
+        append(&turn.dir, CLAUDE_TAKES_LEFT)
+    });
+    claude?;
+    assert_that!(answered.or_fail()?.unreplied_delegate_questions, eq(1));
+
+    let store = &turn.harness.store;
+    let target = WaitTarget {
+        turn: store.pin_turn(&turn.run_id, None)?,
+        wake_on: WakeOn::UnrepliedQuestions,
+    };
+    let waited = store.wait_for(&[target], WaitFor::All, None).await?;
+    let WaitEnd::Asked(asked) = waited.ended_by else {
+        return fail!("the wait did not return on the question that waits: {waited:?}");
+    };
+    let reply_targets = asked
+        .delegate_questions
+        .iter()
+        .map(|asked| asked.question.reply_to.as_deref());
+    assert_that!(
+        reply_targets.collect::<Vec<_>>(),
+        elements_are![eq(&Some("1:ask-too"))]
     );
     Ok(())
 }

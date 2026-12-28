@@ -157,7 +157,7 @@ pub use status::{
     TranscriptPage, TurnLeftRunning, TurnQuestion, describe_delegate, parse_since,
 };
 pub use supervise::{SUBCOMMAND as SUPERVISE_SUBCOMMAND, supervise};
-pub use wait::{Asked, SettledOrAsked, TurnRef, WaitFor, Waited};
+pub use wait::{Asked, TurnRef, WaitEnd, WaitFor, WaitTarget, Waited, WakeOn};
 
 /// The run store: one directory per consultation under a state directory.
 pub struct RunStore {
@@ -611,6 +611,7 @@ impl RunStore {
             .newest
             .as_ref()
             .is_some_and(|newest| self.steer_server(&outcome, newest, &turn).is_ok());
+        let delegate_questions = TurnQuestion::of_turns(&state.transcript.turns);
         let status = RunStatus {
             run_id: run_id.clone(),
             label: match newest_index {
@@ -637,8 +638,8 @@ impl RunStore {
                 meta.delegate.isolation,
             ),
             earlier_failures: state.transcript.earlier_failures(),
-            delegate_questions: TurnQuestion::of_turns(&state.transcript.turns),
-            unreplied_delegate_questions: TurnQuestion::unreplied(&state.transcript.turns),
+            unreplied_delegate_questions: TurnQuestion::count_unreplied(&delegate_questions),
+            delegate_questions,
             left_running: TurnLeftRunning::of_turns(&state.transcript.turns),
             quota,
             // The newest window wins: an earlier turn's reading is stale the moment another
@@ -771,6 +772,7 @@ impl RunStore {
         if billing == Some(Billing::Api) {
             delegate.push_str(" billing=api");
         }
+        let delegate_questions = TurnQuestion::of_turns(&state.transcript.turns);
         Some(RunSummary {
             run_id: meta.run_id,
             label,
@@ -782,13 +784,8 @@ impl RunStore {
             outcome,
             last_activity: state.last_activity.map(DateTime::<Utc>::from),
             turns: newest_index.map_or(0, |index| index.saturating_add(1)),
-            delegate_questions: state
-                .transcript
-                .turns
-                .iter()
-                .map(|turn| turn.delegate_questions.len())
-                .sum(),
-            unreplied_delegate_questions: TurnQuestion::unreplied(&state.transcript.turns),
+            delegate_questions: delegate_questions.len(),
+            unreplied_delegate_questions: TurnQuestion::count_unreplied(&delegate_questions),
             created_at: meta.created_at,
             question,
             billing,

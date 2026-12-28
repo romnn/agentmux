@@ -16,14 +16,14 @@ use agentmux::quota::AccountQuota;
 use agentmux::report::{self, Warning};
 use agentmux::run::{
     Asked, AutoResume, HookReopening, QueuedFollowUp, RunError, RunId, RunLabel, RunStatus,
-    RunStore, RunSummary, SettledOrAsked, SettledTurn, TranscriptPage, TurnQuestion, TurnRef,
-    WaitFor, Waited,
+    RunStore, RunSummary, SettledTurn, TranscriptPage, TurnQuestion, TurnRef, WaitEnd, WaitFor,
+    WaitTarget, Waited, WakeOn,
 };
 use agentmux::transcript::{Outcome, TurnState};
 use color_eyre::eyre::Result;
 use serde::Serialize;
 
-use crate::cli::{TailArgs, WaitArgs};
+use crate::cli::{CountedTurn, QuestionsSeen, RunIdArg, TailArgs, WaitArgs};
 
 /// Print the identifier used to withdraw a newly queued follow-up.
 ///
@@ -155,12 +155,10 @@ fn warning_lines(warning: &Warning<'_>) -> Vec<String> {
             report::earlier_failures_line(failures)
         )],
         // How to reply is the `steer` or `follow up` line at the end of the block.
-        Warning::Asked {
-            questions, replied, ..
-        } => {
+        Warning::Asked { questions, .. } => {
             let mut lines = vec![format!("  ASKED       {} question(s)", questions.len())];
             lines.extend(
-                report::asked_summary_lines(questions, *replied)
+                report::asked_summary_lines(questions)
                     .into_iter()
                     .map(|line| format!("                {line}")),
             );
@@ -343,7 +341,7 @@ pub enum WaitStatus {
     Cancelled,
     /// Every turn returned completed, and one left work running.
     LeftRunning,
-    /// The turn, still running, asked a question first, under `--or-delegate-question`.
+    /// A turn, still running, asked a question first.
     Asked,
     /// The timeout passed first.
     TimedOut,
@@ -402,7 +400,8 @@ impl WaitStatus {
     }
 }
 
-/// Wait for the turns `args` names to settle, print them, and say how it ended.
+/// Wait for the turns `args` names to settle or for one of them to ask something, print that,
+/// and say how it ended.
 ///
 /// Every turn is pinned before anything waits, so a follow-up started meanwhile is not returned
 /// in its place, and an argument naming nothing is refused before any wait.
@@ -417,10 +416,22 @@ pub async fn wait(store: &RunStore, args: &WaitArgs, json: bool) -> Result<WaitS
     let deadline = args
         .timeout
         .and_then(|timeout| tokio::time::Instant::now().checked_add(timeout));
+    if let Some(reason) = args.misplaced_count() {
+        eprintln!("agentmux: {reason}");
+        return Ok(WaitStatus::Unusable);
+    }
     let mut targets = Vec::with_capacity(args.run_ids.len());
-    for run_id in &args.run_ids {
-        match store.pin_turn(run_id.id(), args.turn) {
-            Ok(target) => targets.push(target),
+    for run_id in args.run_ids.iter().map(RunIdArg::id) {
+        let seen = args.questions_seen_in(run_id);
+        let counted_turn = seen.and_then(|seen| seen.of.as_ref());
+        let turn = counted_turn.map(|of| of.turn).or(args.turn);
+        let wake_on = match seen {
+            _ if args.until_settled => WakeOn::SettlementOnly,
+            Some(seen) => WakeOn::QuestionsAfter(seen.count),
+            None => WakeOn::UnrepliedQuestions,
+        };
+        match store.pin_turn(run_id, turn) {
+            Ok(turn) => targets.push(WaitTarget { turn, wake_on }),
             Err(err @ (RunError::NotFound(_) | RunError::NoSuchTurn { .. })) => {
                 eprintln!("agentmux: {err}");
                 return Ok(WaitStatus::Unusable);
@@ -428,74 +439,28 @@ pub async fn wait(store: &RunStore, args: &WaitArgs, json: bool) -> Result<WaitS
             Err(err) => return Err(err.into()),
         }
     }
-    if args.or_delegate_question {
-        return wait_or_delegate_question(store, args, targets, deadline, json).await;
-    }
     let until = if args.any { WaitFor::Any } else { WaitFor::All };
     let waited = store.wait_for(&targets, until, deadline).await?;
-    report_waited(store, &waited, json)
-}
-
-/// `agentmux wait --or-delegate-question`: wait on one turn until it settles or, while it still
-/// runs, asks more than `--delegate-questions-seen` questions.
-///
-/// # Errors
-///
-/// As [`wait`].
-async fn wait_or_delegate_question(
-    store: &RunStore,
-    args: &WaitArgs,
-    targets: Vec<TurnRef>,
-    deadline: Option<tokio::time::Instant>,
-    json: bool,
-) -> Result<WaitStatus> {
-    let Ok([target]) = <[TurnRef; 1]>::try_from(targets) else {
-        eprintln!("agentmux: --or-delegate-question waits on one consultation at a time");
-        return Ok(WaitStatus::Unusable);
+    let WaitEnd::Asked(asked) = &waited.ended_by else {
+        return report_waited(store, &waited, json);
     };
-    let waited = store
-        .wait_for_settlement_or_delegate_question(&target, args.delegate_questions_seen, deadline)
-        .await?;
-    match waited {
-        Some(SettledOrAsked::Settled(settled)) => {
-            let waited = Waited {
-                settled: vec![*settled],
-                pending: Vec::new(),
-                timed_out: false,
-            };
-            report_waited(store, &waited, json)
-        }
-        Some(SettledOrAsked::Asked(asked)) => {
-            if json {
-                let report = AskedJson {
-                    result: "asked",
-                    asked: &asked,
-                };
-                println!("{}", serde_json::to_string_pretty(&report)?);
-            } else {
-                print_asked(&asked);
-            }
-            Ok(WaitStatus::Asked)
-        }
-        None => {
-            let waited = Waited {
-                settled: Vec::new(),
-                pending: vec![target],
-                timed_out: true,
-            };
-            report_waited(store, &waited, json)
-        }
+    if json {
+        let report = AskedJson {
+            result: "asked",
+            asked,
+        };
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print_asked(asked, args);
     }
+    Ok(WaitStatus::Asked)
 }
 
-/// Print a question a running turn asked, and how to reply and carry on waiting.
-fn print_asked(asked: &Asked) {
+/// Print what a running turn asked, how to reply, and the command that goes on waiting for what
+/// `args` named, whether or not the caller replies.
+fn print_asked(asked: &Asked, args: &WaitArgs) {
     let id = asked.target.run_id();
     let turn = asked.target.turn_number();
-    let seen = asked
-        .delegate_questions
-        .last()
-        .map_or(0, |question| question.question.number);
     println!("{id}  turn {turn} asked a question and is still running");
     for line in report::asked_lines(&asked.delegate_questions) {
         println!("  {line}");
@@ -510,10 +475,34 @@ fn print_asked(asked: &Asked) {
     } else {
         println!("  reply       agentmux steer {id} '…' or follow up after the turn settles");
     }
-    println!(
-        "  keep going  agentmux wait {id} --turn {turn} --or-delegate-question \
-         --delegate-questions-seen {seen}"
-    );
+    println!("  keep going  {}", keep_waiting(asked, args));
+}
+
+/// The command that goes on waiting for what `args` named, past the questions of `asked` and past
+/// those `args` counted already.
+fn keep_waiting(asked: &Asked, args: &WaitArgs) -> String {
+    let id = asked.target.run_id();
+    let turn = asked.target.turn_number();
+    let seen = asked
+        .delegate_questions
+        .last()
+        .map_or(0, |question| question.question.number);
+    if args.run_ids.len() == 1 {
+        return format!("agentmux wait {id} --turn {turn} --delegate-questions-seen {seen}");
+    }
+    let mut words = vec!["agentmux wait".to_owned()];
+    words.extend(args.run_ids.iter().map(|run_id| run_id.id().to_string()));
+    words.extend(args.any.then(|| "--any".to_owned()));
+    words.extend(args.turn.map(|turn| format!("--turn {turn}")));
+    for QuestionsSeen { of, count } in &args.delegate_questions_seen {
+        if let Some(CountedTurn { run_id, turn }) = of
+            && run_id != id
+        {
+            words.push(format!("--delegate-questions-seen {run_id}:{turn}={count}"));
+        }
+    }
+    words.push(format!("--delegate-questions-seen {id}:{turn}={seen}"));
+    words.join(" ")
 }
 
 /// Report what a wait returned with, and how it ended.
@@ -523,13 +512,14 @@ fn print_asked(asked: &Asked) {
 /// Returns an error when a settled turn's records or transcript cannot be read, or the JSON form
 /// cannot be serialised.
 fn report_waited(store: &RunStore, waited: &Waited, json: bool) -> Result<WaitStatus> {
+    let timed_out = matches!(waited.ended_by, WaitEnd::TimedOut);
     let mut reports = Vec::with_capacity(waited.settled.len());
     for settled in &waited.settled {
         let offset = settled.section_offset();
         let page = settled.page(offset, usize::MAX)?;
         // Nothing is probed for a wait that has already run out of time.
         let meta = store.meta(settled.run_id())?;
-        let quota = if waited.timed_out {
+        let quota = if timed_out {
             Vec::new()
         } else {
             store.settled_quota(&meta, settled)
@@ -551,25 +541,21 @@ fn report_waited(store: &RunStore, waited: &Waited, json: bool) -> Result<WaitSt
             text: page.text,
         });
     }
-    let status = if waited.timed_out {
+    let status = if timed_out {
         WaitStatus::TimedOut
     } else {
         WaitStatus::of(&reports)
     };
     if json {
         let report = WaitJson {
-            result: if waited.timed_out {
-                "timed_out"
-            } else {
-                "settled"
-            },
+            result: if timed_out { "timed_out" } else { "settled" },
             settled: &reports,
             pending: &waited.pending,
         };
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(status);
     }
-    if waited.timed_out {
+    if timed_out {
         let pending = waited
             .pending
             .iter()
@@ -641,7 +627,7 @@ fn print_settled(settled_report: &SettledJson<'_>) -> Result<()> {
             settled_report.delegate_questions.len(),
             settled.run_id()
         )?;
-        for line in report::asked_summary_lines(&settled_report.delegate_questions, 0) {
+        for line in report::asked_summary_lines(&settled_report.delegate_questions) {
             writeln!(asked, "                {line}")?;
         }
     }
@@ -694,7 +680,7 @@ struct SettledJson<'a> {
     text: String,
 }
 
-/// `wait --or-delegate-question --json` when the running turn asked first.
+/// `wait --json` when a running turn asked something first.
 #[derive(Serialize)]
 struct AskedJson<'a> {
     result: &'static str,

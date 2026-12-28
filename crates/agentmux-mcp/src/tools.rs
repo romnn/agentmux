@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use agentmux::delegate::{AccountAlias, Vendor};
 use agentmux::run::{
-    ListFilter, RunError, RunId, RunStatus, RunStore, SettledOrAsked, StartRequest, TurnRef,
-    parse_since,
+    ListFilter, RunError, RunId, RunStatus, RunStore, StartRequest, TurnRef, WaitEnd, WaitFor,
+    WaitTarget, WakeOn, parse_since,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -323,18 +323,16 @@ pub struct WaitParams {
     #[schemars(with = "usize")]
     pub max_bytes: Option<usize>,
 
-    /// Also return while the turn is still running, as soon as the delegate has asked more
-    /// questions than `delegate_questions_seen`.
+    /// Return only once the turn has settled, and never on a question the delegate asks.
     ///
-    /// A Codex delegate can ask the caller something and carry on without waiting; set this to
-    /// hear of it while a reply can still reach the turn through `steer`.
-    /// A turn that settles first is returned as settled.
+    /// Claude, opencode, agy and pi wait two minutes for an answer, so by then it can be too late
+    /// to give one.
     #[serde(default)]
-    pub or_delegate_question: bool,
+    pub until_settled: bool,
 
-    /// With `or_delegate_question`, how many of the turn's questions you have already seen, so a
-    /// wait that returned on question 2 is rearmed with `2`.
-    /// Defaults to 0.
+    /// How many of the turn's questions you have already seen, so to go on waiting after question
+    /// 2, replied to or not, pass `2` and that `turn`.
+    /// Omitted, the wait passes over the questions a steer has followed.
     #[serde(default)]
     #[schemars(with = "u32")]
     pub delegate_questions_seen: Option<u32>,
@@ -464,8 +462,9 @@ impl AgentMux {
         description = "Begin a consultation and return its id immediately, without waiting. Use \
                        this for work that will take many minutes — a deep review, a whole-repo \
                        analysis — then collect it with `wait`, which returns once the turn has \
-                       settled, and watch it with `tail` meanwhile if you like. The delegate runs \
-                       detached and survives an agentmux restart."
+                       settled or the delegate asks you something, and watch it with `tail` \
+                       meanwhile if you like. The delegate runs detached and survives an agentmux \
+                       restart."
     )]
     fn start(
         &self,
@@ -528,8 +527,8 @@ impl AgentMux {
         description = "Return a consultation's complete transcript, in order, including anything \
                        a hook injected, clearly marked. With `wait_seconds` it blocks up to that \
                        long for the consultation to finish first; coming back still running is an \
-                       observation, not a completion, and `wait` is what returns only once the \
-                       turn has settled. Always also names the transcript file, which holds the \
+                       observation, not a completion, and `wait` is what blocks until the turn \
+                       has settled. Always also names the transcript file, which holds the \
                        whole thing when the reply is truncated."
     )]
     async fn result(
@@ -556,20 +555,21 @@ impl AgentMux {
 
     #[tool(
         description = "Block until a consultation's turn has settled, then return its \
-                       transcript. Settled means finished and final: the delegate has exited, \
+                       transcript, or until the running delegate asks you something, then return \
+                       the question, how to reply, and the call that goes on waiting. Settled \
+                       means finished and final: the delegate has exited, \
                        or a cancellation froze the turn although the delegate would not stop, \
                        and the transcript through that turn is published and will never change. \
-                       Unless `or_delegate_question` is set it never returns early with a running \
-                       state, and it has no time limit of its own, however long the review takes; \
+                       It has no time limit of its own, however long the review takes; \
                        while it waits it sends a progress \
                        notification every 30 seconds to a caller that asked for progress. Use it \
                        after `start` instead of polling. A host may still end a long call: Codex \
                        stops one after its `tool_timeout_sec`, and progress does not extend that, \
                        so there wait with the `agentmux wait` command in a shell instead. \
-                       Cancelling the call stops the wait, never the consultation. With \
-                       `or_delegate_question`, it also returns while the turn is still running, as \
-                       soon as a delegate asks a question beyond `delegate_questions_seen`, \
-                       so a reply can still reach it through `steer`."
+                       Cancelling the call stops the wait, never the consultation. A question you \
+                       have replied to does not end a wait again; `delegate_questions_seen` \
+                       also passes over ones you leave unanswered, and `until_settled` over all \
+                       of them."
     )]
     async fn wait(
         &self,
@@ -577,30 +577,36 @@ impl AgentMux {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let id = run_id(&params.run_id)?;
-        let target = self
+        let turn = self
             .store
             .pin_turn(&id, params.turn)
             .map_err(|error| run_error(&error))?;
-        let settled = if params.or_delegate_question {
-            let waiting = self.store.wait_for_settlement_or_delegate_question(
-                &target,
-                params.delegate_questions_seen.unwrap_or(0),
-                None,
-            );
-            match wait_reporting_progress(&target, &context, waiting).await? {
-                Some(SettledOrAsked::Settled(settled)) => *settled,
-                Some(SettledOrAsked::Asked(asked)) => return Ok(text(render::asked(&asked))),
-                // Only a wait with a deadline can end without either.
-                None => {
-                    return Err(ErrorData::internal_error(
-                        "the wait ended with the turn neither settled nor asking",
-                        None,
-                    ));
-                }
+        let wake_on = match params.delegate_questions_seen {
+            _ if params.until_settled => WakeOn::SettlementOnly,
+            None => WakeOn::UnrepliedQuestions,
+            Some(seen) if params.turn.is_some() => WakeOn::QuestionsAfter(seen),
+            Some(_) => {
+                return Err(ErrorData::invalid_params(
+                    "`delegate_questions_seen` counts the questions of one turn: name it with \
+                     `turn`",
+                    None,
+                ));
             }
-        } else {
-            wait_reporting_progress(&target, &context, self.store.wait_for_settlement(&target))
-                .await?
+        };
+        let target = WaitTarget { turn, wake_on };
+        let waiting = self
+            .store
+            .wait_for(std::slice::from_ref(&target), WaitFor::All, None);
+        let mut waited = wait_reporting_progress(&target.turn, &context, waiting).await?;
+        if let WaitEnd::Asked(asked) = &waited.ended_by {
+            return Ok(text(render::asked(asked)));
+        }
+        // Only a wait with a deadline can end without either.
+        let Some(settled) = waited.settled.pop() else {
+            return Err(ErrorData::internal_error(
+                "the wait ended with the turn neither settled nor asking",
+                None,
+            ));
         };
         let questions = self
             .store
@@ -1446,22 +1452,31 @@ const INSTRUCTIONS: &str = indoc::indoc! {r#"
 
     A consultation is slow and durable. `start` returns a run id immediately and the delegate runs
     detached, surviving a restart of this server; a review at high effort takes five to forty minutes.
-    Collect it by waiting for its turn to settle rather than by polling. Settled means final: the
-    delegate has exited, or a cancellation froze the turn although the delegate would not stop, and
-    the transcript through that turn is published and will never change. Two
-    waits return exactly then, never earlier unless asked to return on a delegate's question (below),
-    and have no time limit of their own:
+    Collect it by waiting for its turn rather than by polling. Two waits return once the turn has
+    settled or the delegate asks you something, and have no time limit of their own. Settled means
+    final: the delegate has exited, or a cancellation froze the turn although the delegate would not
+    stop, and the transcript through that turn is published and will never change.
 
-    - The `wait` tool blocks the call until the turn settles, and sends a progress notification every
+    - The `wait` tool blocks the call until then, and sends a progress notification every
       30 seconds to a caller that asked for progress. Under Claude Code a `wait` the host moved to the
-      background reports its completion when the turn has truly finished.
+      background reports its completion when it returns.
     - The `agentmux wait <run_id> --turn <n>` command does the same from a shell, then prints the turn
-      and exits 0 if it completed, 10 if it failed, 11 if it was cancelled and 13 if it completed but
-      left work running. Under Claude Code, run
-      it with `run_in_background`, and its exit is the completion notice. Under Codex, which ends a
+      and exits 0 if it completed, 10 if it failed, 11 if it was cancelled, 12 if the delegate asked
+      a question and still runs, and 13 if it completed but left work running. Under Claude Code, run
+      it with `run_in_background`, and its exit is the notice. Under Codex, which ends a
       tool call after its `tool_timeout_sec` however much progress the call reports, run it as a shell
       command and wait for that command to finish. Run it with the `AGENTMUX_STATE_DIR` this server
       was given, if it was given one.
+
+    A wait that returns on a question shows how to reply and the call that goes on waiting. Reply
+    soon: Claude, opencode, agy and pi questions come with a `reply_to` target, take an addressed
+    `steer` with one answer per prompt, or without answers to decline, and are declined after two
+    minutes. A Codex app-server question takes a regular `steer` or `follow_up`, and the delegate
+    carries on meanwhile. To leave a question unanswered, wait again with that `turn` and
+    `delegate_questions_seen` set to its number. `until_settled: true` waits for settlement alone. Questions stay in `status`
+    and in the transcript, as `### assistant (question)`. A pi dialog its extension did not mark as a
+    question is declined, reported there, and ends no wait. Headless AGY reports its questions at settlement, for a
+    `follow_up`.
 
     A bounded wait that comes back "still running" — `result` with `wait_seconds`, or `ask` — has
     observed the consultation, not seen it finish. It has lost nothing; wait for the turn instead of
@@ -1488,15 +1503,6 @@ const INSTRUCTIONS: &str = indoc::indoc! {r#"
     within that turn. Use `queue_follow_up` to schedule a separate turn. The queue is visible in
     `status`; use `withdraw_follow_up` to remove a pending question or `resume_follow_up_queue`
     to continue after a hold.
-
-    Delegate questions appear as `### assistant (question)` in the transcript and in `status`.
-    Use `or_delegate_question: true` with `wait` to hear a question while the turn is running. Rearm
-    the wait with `delegate_questions_seen` set to the last question number it returned.
-    Claude, opencode, agy and pi questions with a `reply_to` target take an addressed `steer` reply
-    with one answer per prompt. Omit the answers to decline. A request still waiting after two minutes
-    is declined. Codex app-server questions take a regular `steer` or `follow_up`. A pi dialog its
-    extension did not mark as a question is reported and declined. Headless AGY reports its questions
-    at settlement, for a `follow_up`.
 
     A turn that fails because the vendor's model is overloaded is resumed by agentmux itself: after a
     short wait it sends "continue" in the same session as the next turn, waiting longer each time the
