@@ -127,6 +127,20 @@ impl Agentmux {
         self.state.join("runs").join(id)
     }
 
+    /// Print why agy sent any model request again, which it says in the log of each launch, for a
+    /// test that then saw the request twice.
+    fn print_agy_retries(&self) {
+        let logs = self.env.get("HOME").and_then(|home| {
+            std::fs::read_dir(Path::new(home).join(".gemini/antigravity-cli/log")).ok()
+        });
+        for log in logs.into_iter().flatten().flatten() {
+            let log = std::fs::read_to_string(log.path()).unwrap_or_default();
+            for line in log.lines().filter(|line| line.contains("Run: attempt")) {
+                eprintln!("agy: {line}");
+            }
+        }
+    }
+
     /// Cancel consultation `id`, giving up after [`CANCEL_WAIT`], and say what went wrong.
     fn cancel(&self, id: &str) -> std::result::Result<(), String> {
         let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_agentmux"))
@@ -170,5 +184,6 @@ impl Drop for Agentmux {
                 eprintln!("could not cancel {id} in {}: {error}", self.state.display());
             }
         }
+        self.print_agy_retries();
     }
 }

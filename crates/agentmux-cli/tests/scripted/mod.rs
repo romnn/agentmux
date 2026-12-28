@@ -53,6 +53,9 @@ pub enum Reply {
 }
 
 /// A scripted endpoint, which records what its script saw of each request, in order.
+///
+/// It also prints when each request came and how its answer went, which nextest shows of a test
+/// that fails, to be read beside the CLI's own log.
 pub struct Endpoint<S> {
     pub address: String,
     seen: Arc<Mutex<Vec<S>>>,
@@ -80,8 +83,14 @@ impl<S: Clone + Send + 'static> Endpoint<S> {
                     (Arc::clone(&log), Arc::clone(&script), unreadable.clone());
                 let received = Arc::clone(&received);
                 std::thread::spawn(move || {
+                    let peer = stream.peer_addr().map_or(0, |peer| peer.port());
+                    let print = |what: &str| {
+                        let time = chrono::Local::now().format("%H:%M:%S%.6f");
+                        eprintln!("{time} endpoint, port {peer}: {what}");
+                    };
                     let (step, reply) = match read_request(&stream) {
                         Some(request) => {
+                            print(&request.path);
                             if let Ok(mut received) = received.lock() {
                                 received.push(request.body.to_string());
                             }
@@ -94,7 +103,7 @@ impl<S: Clone + Send + 'static> Endpoint<S> {
                     {
                         log.push(step);
                     }
-                    write_reply(stream, reply);
+                    print(&format!("answered: {:?}", write_reply(stream, reply)));
                 });
             }
         });
@@ -122,7 +131,7 @@ impl<S: Clone + Send + 'static> Endpoint<S> {
 }
 
 /// Write `reply` to `stream` and close the connection.
-fn write_reply(mut stream: TcpStream, reply: Reply) {
+fn write_reply(mut stream: TcpStream, reply: Reply) -> std::io::Result<()> {
     let (status, content_type, body) = match reply {
         Reply::Events(body) => ("200 OK", "text/event-stream", body),
         Reply::Refused => (
@@ -142,7 +151,7 @@ fn write_reply(mut stream: TcpStream, reply: Reply) {
         {body}",
         body.len()
     );
-    let _ = stream.write_all(response.as_bytes());
+    stream.write_all(response.as_bytes())
 }
 
 /// The HTTP request on `stream`, which every CLI's client sends with a `content-length`.
