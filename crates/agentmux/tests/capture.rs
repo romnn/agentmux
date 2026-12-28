@@ -1722,34 +1722,24 @@ fn an_exhausted_agy_window_is_rate_limited() {
     );
 }
 
-/// An agy that could not authenticate says how to sign in, beside its own words, headless and over
-/// ACP alike.
+/// An agy that could not authenticate says how to sign in, beside its own words.
 #[gtest]
 fn an_agy_without_a_login_says_how_to_sign_in() {
-    let headless = indoc::indoc! {r#"
+    let stream = indoc::indoc! {r#"
         {"event":"result","result":{"conversation_id":"","status":"ERROR","response":"","error":"authentication failed or timed out"}}
     "#};
-    // agy 1.6.4 refuses to open a session, so nothing comes before it.
-    let acp = indoc::indoc! {r#"
-        {"agy_acp":"failed","detail":"Authentication required"}
-    "#};
-    for (events, error) in [
-        (headless, "authentication failed or timed out"),
-        (acp, "Authentication required"),
-    ] {
-        let Fold { turn, .. } = stream::fold(Vendor::Agy, 0, "q", events);
+    let Fold { turn, .. } = stream::fold(Vendor::Agy, 0, "q", stream);
 
-        expect_that!(
-            turn.outcome,
-            matches_pattern!(Outcome::Failed {
-                detail: all![
-                    contains_substring("run `agy` once in a terminal to sign in"),
-                    ends_with(error)
-                ],
-                ..
-            })
-        );
-    }
+    assert_that!(
+        turn.outcome,
+        matches_pattern!(Outcome::Failed {
+            detail: all![
+                contains_substring("run `agy` once in a terminal to sign in"),
+                ends_with("authentication failed or timed out")
+            ],
+            ..
+        })
+    );
 }
 
 /// Every other agy error stays unclassified, an overload included: a classified overload would

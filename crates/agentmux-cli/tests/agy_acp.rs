@@ -134,6 +134,19 @@ const AGY: &str = indoc! {r#"
     while IFS= read -r line; do :; done
     "#};
 
+/// An agy that finds no login: agy 1.6.4 then refuses to open a session.
+const AGY_WITHOUT_A_LOGIN: &str = indoc! {r#"
+    #!/bin/sh
+    case "$1" in --version) echo 1.6.4; exit 0;; esac
+    answer() {
+      IFS= read -r line
+      printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$(printf '%s\n' "$line" | sed -n 's/.*"id":\([^,}]*\).*/\1/p')" "$1"
+    }
+    answer '"result":{"protocolVersion":1,"agentCapabilities":{}}'
+    answer '"error":{"code":-32000,"message":"Authentication required"}'
+    while IFS= read -r line; do :; done
+    "#};
+
 struct TestRun {
     root: tempfile::TempDir,
     store: RunStore,
@@ -141,13 +154,18 @@ struct TestRun {
 }
 
 fn start(question: &str) -> Result<TestRun> {
+    start_on(AGY, question)
+}
+
+/// Ask `question` of the `agy` that `script` is.
+fn start_on(script: &str, question: &str) -> Result<TestRun> {
     let root = tempfile::tempdir().or_fail()?;
     let home = root.path().join("home");
     let project = root.path().join("project");
     std::fs::create_dir(&home).or_fail()?;
     std::fs::create_dir(&project).or_fail()?;
     let agy = root.path().join("agy");
-    std::fs::write(&agy, AGY).or_fail()?;
+    std::fs::write(&agy, script).or_fail()?;
     std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).or_fail()?;
     let env = BTreeMap::from([
         (
@@ -582,5 +600,29 @@ async fn quota_errors_fail_the_turn_and_only_native_evidence_sets_the_reset() ->
             eq(reset_known)
         );
     }
+    Ok(())
+}
+
+/// An agy that finds no login fails the turn with how to sign in, before its own words.
+#[gtest]
+#[tokio::test]
+async fn an_agy_without_a_login_says_how_to_sign_in() -> Result<()> {
+    let run = start_on(AGY_WITHOUT_A_LOGIN, "a trial")?;
+    let turn = run.store.pin_turn(&run.id, Some(1))?;
+    let settled =
+        tokio::time::timeout(Duration::from_secs(8), run.store.wait_for_settlement(&turn)).await;
+    if settled.is_err() {
+        run.store.cancel(&run.id).await?;
+    }
+    assert_that!(
+        settled.or_fail()??.outcome(),
+        matches_pattern!(Outcome::Failed {
+            detail: all![
+                contains_substring("run `agy` once in a terminal to sign in"),
+                ends_with("— Authentication required")
+            ],
+            ..
+        })
+    );
     Ok(())
 }
