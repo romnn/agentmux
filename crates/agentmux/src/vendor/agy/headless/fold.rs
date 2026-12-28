@@ -262,8 +262,12 @@ pub(crate) const VERIFICATION_REQUIRED: &str = "Verification Required";
 /// The remedy comes first, since a front end can cut a long error short.
 pub(crate) fn with_remedy(detail: String) -> String {
     let error = detail.trim_start_matches(['⚠', ' ']);
-    let remedy = if error.contains("authentication failed or timed out") {
-        // Printing without a terminal, agy cannot ask for a sign-in.
+    // Without a login it can read, agy says the first headless, and the second, the protocol's own
+    // error, over ACP.
+    let remedy = if error.contains("authentication failed or timed out")
+        || error == "Authentication required"
+    {
+        // Without a terminal, agy cannot ask for a sign-in.
         // An isolated consultation runs on the login of the user's own home, copied into the home
         // agentmux keeps for it, so one sign-in there fixes both.
         "agy is not signed in: run `agy` once in a terminal to sign in; isolated consultations use \
