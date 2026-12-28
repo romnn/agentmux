@@ -194,11 +194,11 @@ pub(crate) fn classify(detail: &str) -> crate::transcript::FailureKind {
         || has("quota exceeded")
         || has("credit balance")
         || has("billing")
-        // Codex's own words for a workspace, an API key, or a project or organization that may
-        // spend no more.
-        || has("out of credits")
-        || has("spend cap")
-        || has("spend limit")
+        // Codex's own words, in `codex-rs/protocol/src/error.rs`, and its default for a gateway.
+        || has("workspace is out of credits")
+        || has("hit your spend cap")
+        || has("reached its spend limit")
+        || has("reached your spend limit")
     {
         FailureKind::BudgetExceeded
     } else if has("model")
@@ -309,8 +309,8 @@ mod tests {
         }
     }
 
-    /// Codex's report of an exhausted usage window, which reopens by itself, is a rate limit, in
-    /// each of its plan-specific wordings, while an account that may spend no more is over budget.
+    /// Codex's report of an exhausted usage window, which reopens by itself, is a rate limit, while
+    /// an account that may spend no more is over budget.
     #[gtest]
     fn codexs_usage_limit_is_told_from_a_spent_account() {
         let cases = [
@@ -328,7 +328,7 @@ mod tests {
             ),
             // A straight apostrophe reads the same
             ("You've hit your usage limit.", FailureKind::RateLimited),
-            // The same error for a workspace
+            // `UsageLimitReachedError` for a workspace
             (
                 "Your workspace is out of credits. Add credits to continue.",
                 FailureKind::BudgetExceeded,
@@ -340,6 +340,11 @@ mod tests {
             // codex-rs 0.172.0, `APISpendLimitExceeded`
             (
                 "Your API key has reached its spend limit.",
+                FailureKind::BudgetExceeded,
+            ),
+            // codex-rs 0.180.0, for a gateway that sends no message of its own
+            (
+                "You've reached your spend limit. Contact your administrator for more access.",
                 FailureKind::BudgetExceeded,
             ),
         ];

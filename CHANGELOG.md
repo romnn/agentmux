@@ -51,8 +51,8 @@
 - **A Codex steer is reported accepted once it has joined the conversation,** not when codex queues
   it, so one the turn ended without is unconfirmed, and two identical steers are told apart.
 
-- **A Codex account that is out of credit or over its spend cap is reported as `budget exceeded`,**
-  where the failure was an unrecognised `error`.
+- **Codex's messages that an account is out of credit or over its spend cap are `budget exceeded`,**
+  rather than an unrecognised `error`.
 
 - **A Claude that npm installed on Windows can be steered,** and `cancel` stops it: agentmux runs
   the `claude.exe` behind npm's `claude.cmd` rather than the shim.
