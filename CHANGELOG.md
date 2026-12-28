@@ -128,6 +128,9 @@
 - **A Claude turn that retried an overloaded model or compacted its context no longer warns of
   unrecognised events.**
 
+- **A consultation over ACP whose agy finds no login says how to sign in,** as a headless one does,
+  rather than only `Authentication required`.
+
 ## v0.8.0
 
 - **Breaking: `wait` exits 13 for a completed turn that left work running,** where it exited 0;

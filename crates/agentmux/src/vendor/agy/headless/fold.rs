@@ -256,6 +256,14 @@ pub(crate) fn resets_in(error: &str) -> Option<Duration> {
 /// It keeps Google's reason and the link out of the error, and prints them on stderr.
 pub(crate) const VERIFICATION_REQUIRED: &str = "Verification Required";
 
+/// What the user has to do about an agy that finds no login it can read, headless or over ACP.
+///
+/// Without a terminal, agy cannot ask for a sign-in.
+/// An isolated consultation runs on the login of the user's own home, copied into the home
+/// agentmux keeps for it, so one sign-in there fixes both.
+pub(crate) const SIGN_IN: &str = "agy found no login it can read: run `agy` once in a terminal to \
+    sign in; isolated consultations use that login too";
+
 /// agy's error `detail` after what the user has to do about it, where that is known and trying
 /// again does not help, or `detail` as it is for any other.
 ///
@@ -263,11 +271,7 @@ pub(crate) const VERIFICATION_REQUIRED: &str = "Verification Required";
 pub(crate) fn with_remedy(detail: String) -> String {
     let error = detail.trim_start_matches(['⚠', ' ']);
     let remedy = if error.contains("authentication failed or timed out") {
-        // Printing without a terminal, agy cannot ask for a sign-in.
-        // An isolated consultation runs on the login of the user's own home, copied into the home
-        // agentmux keeps for it, so one sign-in there fixes both.
-        "agy is not signed in: run `agy` once in a terminal to sign in; isolated consultations use \
-         that login too"
+        SIGN_IN
     } else if error == VERIFICATION_REQUIRED {
         "Google wants this account verified: run `agy -p hi` with the same account and settings, \
          and open the `validation_url` if its `AGY_ERROR` line has one"

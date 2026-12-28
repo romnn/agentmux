@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use agent_client_protocol::v1::{ConnectionTo, Responder, schema as wire};
-use agent_client_protocol::{Agent, ByteStreams, Client, schema::ProtocolVersion};
+use agent_client_protocol::{Agent, ByteStreams, Client, ErrorCode, schema::ProtocolVersion};
 use blocking::Unblock;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -26,6 +26,7 @@ use crate::driver::{
     spawn_server, stop_server,
 };
 use crate::run::{LaunchMode, layout::TurnDir};
+use crate::vendor::agy::fold::SIGN_IN;
 
 pub(super) use capture::fold;
 
@@ -335,7 +336,7 @@ async fn setup(
             .block_task()
             .await
             .map_err(|error| {
-                if error.code == agent_client_protocol::ErrorCode::INVALID_PARAMS {
+                if error.code == ErrorCode::INVALID_PARAMS {
                     wire_error(format!("invalid model selection {requested}: {error}"))
                 } else {
                     error
@@ -498,7 +499,7 @@ async fn run_turn(
     let (session, model) = match start_session(connection, plan).await {
         Ok(Some(started)) => started,
         Ok(None) => return Ok((DriverOutcome::Cancelled, Vec::new())),
-        Err(error) => return Ok((fail(&mut capture, error.to_string())?, Vec::new())),
+        Err(error) => return Ok((fail(&mut capture, explain(&error))?, Vec::new())),
     };
     while receiver.try_recv().is_ok() {}
     record(
@@ -573,12 +574,21 @@ async fn run_turn(
             return Ok((DriverOutcome::Failed(reason.to_owned()), still_running));
         }
         Err(error) => {
-            let detail = native_error.unwrap_or_else(|| error.to_string());
+            let detail = native_error.unwrap_or_else(|| explain(&error));
             return Ok((fail(&mut capture, detail)?, still_running));
         }
     };
     record(&mut capture, &terminal)?;
     Ok((DriverOutcome::TurnEnded, still_running))
+}
+
+/// What agy's `error` says, after what the user has to do about it when agy wants a login.
+fn explain(error: &agent_client_protocol::Error) -> String {
+    if error.code == ErrorCode::AUTH_REQUIRED {
+        format!("{SIGN_IN} — {error}")
+    } else {
+        error.to_string()
+    }
 }
 
 fn fail(capture: &mut impl Write, detail: String) -> agent_client_protocol::Result<DriverOutcome> {
