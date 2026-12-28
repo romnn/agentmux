@@ -194,6 +194,11 @@ pub(crate) fn classify(detail: &str) -> crate::transcript::FailureKind {
         || has("quota exceeded")
         || has("credit balance")
         || has("billing")
+        // Codex's own words, in `codex-rs/protocol/src/error.rs`, and its default for a gateway.
+        || has("workspace is out of credits")
+        || has("hit your spend cap")
+        || has("reached its spend limit")
+        || has("reached your spend limit")
     {
         FailureKind::BudgetExceeded
     } else if has("model")
@@ -304,10 +309,10 @@ mod tests {
         }
     }
 
-    /// Codex's report of an exhausted usage window is a rate limit, in each of its plan-specific
-    /// wordings, while its workspace spend cap is not.
+    /// Codex's report of an exhausted usage window, which reopens by itself, is a rate limit, while
+    /// an account that may spend no more is over budget.
     #[gtest]
-    fn codexs_usage_limit_is_a_rate_limit() {
+    fn codexs_usage_limit_is_told_from_a_spent_account() {
         let cases = [
             // codex-rs 0.171.0, `UsageLimitReachedError`, with no plan known
             (
@@ -323,17 +328,29 @@ mod tests {
             ),
             // A straight apostrophe reads the same
             ("You've hit your usage limit.", FailureKind::RateLimited),
+            // `UsageLimitReachedError` for a workspace
+            (
+                "Your workspace is out of credits. Add credits to continue.",
+                FailureKind::BudgetExceeded,
+            ),
+            (
+                "You hit your spend cap set in your workspace. Increase your spend cap to continue.",
+                FailureKind::BudgetExceeded,
+            ),
+            // codex-rs 0.172.0, `APISpendLimitExceeded`
+            (
+                "Your API key has reached its spend limit.",
+                FailureKind::BudgetExceeded,
+            ),
+            // codex-rs 0.180.0, for a gateway that sends no message of its own
+            (
+                "You've reached your spend limit. Contact your administrator for more access.",
+                FailureKind::BudgetExceeded,
+            ),
         ];
         for (detail, expected) in cases {
             expect_that!(classify_reported(detail), eq(expected), "{detail}");
         }
-        // A spend cap is not a window that reopens.
-        expect_that!(
-            classify_reported(
-                "You hit your spend cap set in your workspace. Increase your spend cap to continue."
-            ),
-            not(eq(FailureKind::RateLimited))
-        );
     }
 
     /// Text that did not come from the vendor's own stream, such as a CLI's stderr explaining a
