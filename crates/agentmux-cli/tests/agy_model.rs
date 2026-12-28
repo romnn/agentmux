@@ -28,7 +28,9 @@ use agentmux::delegate::{AccountChoice, Delegate, Isolation, ModelId, Permission
 use agentmux::driver::mailbox::{QuestionAnswer, QuestionReply};
 use agentmux::launch::ProcessLauncher;
 use agentmux::left_running::{LeftCommand, ProcessFate};
-use agentmux::run::{Retention, RunStore, SettledOrAsked, StartRequest, TurnRef};
+use agentmux::run::{
+    Retention, RunStore, StartRequest, TurnRef, WaitEnd, WaitFor, WaitTarget, WakeOn,
+};
 use agentmux::transcript::Outcome;
 use googletest::prelude::*;
 use indoc::formatdoc;
@@ -296,10 +298,14 @@ async fn answer_first_question(
     answers: Option<Vec<QuestionAnswer>>,
 ) -> Result<()> {
     let deadline = tokio::time::Instant::now() + TURN_WAIT;
+    let target = WaitTarget {
+        turn: turn.clone(),
+        wake_on: WakeOn::UnrepliedQuestions,
+    };
     let asked = store
-        .wait_for_settlement_or_delegate_question(turn, 0, Some(deadline))
+        .wait_for(&[target], WaitFor::All, Some(deadline))
         .await?;
-    let Some(SettledOrAsked::Asked(status)) = asked else {
+    let WaitEnd::Asked(status) = asked.ended_by else {
         store.cancel(turn.run_id()).await?;
         return Err("agy should have asked before it settled").or_fail();
     };

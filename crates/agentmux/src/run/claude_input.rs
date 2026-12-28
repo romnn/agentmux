@@ -36,7 +36,9 @@ use uuid::Uuid;
 use crate::attachment::KeptImage;
 use crate::driver::QUESTION_REPLY_TIMEOUT;
 use crate::driver::mailbox::{ClaimedSteer, Mailbox, SteerReply, SteerRequest};
-use crate::vendor::claude::questions::{ControlLifetime, Question, control_reply, decline};
+use crate::vendor::claude::questions::{
+    ControlLifetime, Question, control_reply, decline, decline_for_caller,
+};
 
 use super::RunStore;
 use super::id::RunId;
@@ -211,7 +213,7 @@ impl ClaudeInput {
             };
             control_reply(id, &answer)
         } else {
-            decline(id, "The caller declined to answer.")
+            decline_for_caller(id)
         };
         // Marked before it is written, so no reader can see Claude take it and not know whose
         // it was, even if Claude or this supervisor goes right after the write.

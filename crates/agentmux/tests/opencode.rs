@@ -24,7 +24,7 @@ use agentmux::driver::{DriverOutcome, DriverTimeouts};
 use agentmux::run::{Retention, RunId, RunStore, StartRequest};
 use agentmux::stream::{self, TurnInput};
 use agentmux::testing::ScriptedLauncher;
-use agentmux::transcript::{FailureKind, Outcome};
+use agentmux::transcript::{FailureKind, Outcome, ReplyState};
 use agentmux::vendor::opencode::driver::{KEY_ENV, OpencodePlan, OpencodeSession, drive_with};
 use googletest::prelude::*;
 use serde_json::{Value, json};
@@ -1519,6 +1519,58 @@ fn a_key_the_driver_cannot_find_is_refused() -> Result<()> {
     Ok(())
 }
 
+/// The event opencode opens the question form `id` with, in `session`, holding `fields`.
+fn form_created(id: &str, session: &str, fields: &Value) -> Value {
+    json!({"type": "form.created", "created": 1_796_225_522_333_i64, "data": {"form": {
+        "id": id, "sessionID": session, "metadata": {"kind": "question"}, "fields": fields,
+    }}})
+}
+
+/// The caller's decline of a question is recorded as their reply, which opencode's own event does
+/// not tell from the decline of a question nobody answered.
+#[gtest]
+fn an_opencode_question_the_caller_declines_has_had_its_reply() -> Result<()> {
+    use agentmux::driver::mailbox::{QuestionReply, SteerRequest};
+
+    let dir = tempfile::tempdir().or_fail()?;
+    let plan = plan(dir.path())?;
+    let mailbox = Mailbox::new(dir.path().join("steer"));
+    let reply = mailbox.submit_request(&SteerRequest::Answer {
+        reply: QuestionReply {
+            reply_to: "1:frm_probe".to_owned(),
+            answers: None,
+        },
+    })?;
+    let mut setup = set_up_then(|request, events| {
+        if request.is("DELETE", &format!("/api/session/{SESSION}/form/frm_probe")) {
+            let _ = events.send(event("form.cancelled", &json!({"id": "frm_probe"})));
+            let _ = events.send(event("session.execution.succeeded", &json!({})));
+            (204, Value::Null)
+        } else {
+            (404, Value::Null)
+        }
+    });
+    let script = Box::new(move |request: &Request, events: &Sender<Value>| {
+        let response = setup(request, events);
+        if request.is("POST", &format!("/api/session/{SESSION}/prompt")) {
+            let field = json!([{
+                "key": "q0", "type": "string", "description": "Which direction?",
+                "options": [{"label": "Left", "value": "left"}],
+            }]);
+            let _ = events.send(form_created("frm_probe", SESSION, &field));
+        }
+        response
+    });
+    let driven = run(&plan, script)?;
+
+    assert_that!(mailbox.reply(&reply)?, some(eq(&SteerReply::Accepted)));
+    let fold = stream::fold(Vendor::Opencode, 0, "q", &driven.capture);
+    let asked = fold.turn.delegate_questions.first().or_fail()?;
+    assert_that!(asked.reply, eq(ReplyState::Given));
+    assert_that!(asked.reply_to, none());
+    Ok(())
+}
+
 /// A native question is routed by its form's session and answered by field key.
 #[gtest]
 fn an_opencode_question_takes_an_addressed_reply() -> Result<()> {
@@ -1556,23 +1608,18 @@ fn an_opencode_question_takes_an_addressed_reply() -> Result<()> {
     let script = Box::new(move |request: &Request, events: &Sender<Value>| {
         let response = setup(request, events);
         if request.is("POST", &format!("/api/session/{SESSION}/prompt")) {
-            let form = |session| {
-                json!({"type": "form.created", "created": 1_796_225_522_333_i64, "data": {"form": {
-                    "id": "frm_probe", "sessionID": session, "metadata": {"kind": "question"},
-                    "fields": [{
-                        "key": "q0", "type": "string", "description": "Which direction?",
-                        "options": [{"label": "Left", "value": "left"}],
-                    }, {
-                        "key": "q1", "type": "multiselect", "description": "Which colors?",
-                        "options": [
-                            {"label": "Red", "value": "red"},
-                            {"label": "Green", "value": "green"},
-                        ],
-                    }],
-                }}})
-            };
-            let _ = events.send(form("another-session"));
-            let _ = events.send(form(SESSION));
+            let fields = json!([{
+                "key": "q0", "type": "string", "description": "Which direction?",
+                "options": [{"label": "Left", "value": "left"}],
+            }, {
+                "key": "q1", "type": "multiselect", "description": "Which colors?",
+                "options": [
+                    {"label": "Red", "value": "red"},
+                    {"label": "Green", "value": "green"},
+                ],
+            }]);
+            let _ = events.send(form_created("frm_probe", "another-session", &fields));
+            let _ = events.send(form_created("frm_probe", SESSION, &fields));
         }
         response
     });

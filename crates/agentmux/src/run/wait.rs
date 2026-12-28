@@ -2,9 +2,11 @@
 //!
 //! Changes when what a wait returns on changes.
 //!
-//! A wait returns on a turn's `settled.json`, never on a transcript that merely looks finished:
-//! the marker is written after the final transcript, by whoever settles the turn, so a waiter
-//! that finds it finds the bytes it vouches for.
+//! A wait returns once a turn has settled or, unless the caller wants settlement alone, once its
+//! delegate has asked something the caller has neither seen nor replied to.
+//! It knows a settlement by the turn's `settled.json`, never by a transcript that merely looks
+//! finished: the marker is written after the final transcript, by whoever settles the turn, so a
+//! waiter that finds it finds the bytes it vouches for.
 //! It is read from disk on every poll rather than signalled, which works the same on every
 //! platform and whether or not the turn's supervisor is still there to signal anything.
 //! Where nothing is left to settle the turn — no supervisor, or one that died — the waiter settles
@@ -17,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::delegate::Vendor;
 use crate::left_running::LeftRunning;
 use crate::stream::Fold;
-use crate::transcript::{Turn, turn_index_of_number, turn_number};
+use crate::transcript::{ReplyState, Turn, turn_index_of_number, turn_number};
 use crate::vendor::agy::questions as agy_questions;
 
 use super::RunStore;
@@ -75,29 +77,56 @@ pub enum WaitFor {
     Any,
 }
 
+/// A turn to wait for, and which of its questions end the wait before it settles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitTarget {
+    /// The turn.
+    pub turn: TurnRef,
+    /// What ends the wait while the turn runs.
+    pub wake_on: WakeOn,
+}
+
+/// Which questions of a running turn end a wait for it.
+///
+/// Never one the caller answered or declined, or one agentmux declined as it came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeOn {
+    /// None: the wait ends only once the turn has settled.
+    SettlementOnly,
+    /// Those the caller has not replied to.
+    UnrepliedQuestions,
+    /// Those after the first so many, which the caller has seen.
+    ///
+    /// A steer that followed one is not taken for a reply here: the caller may have written it
+    /// before it knew of the question.
+    QuestionsAfter(u32),
+}
+
 /// What a wait returned with.
 #[derive(Debug, Clone)]
 pub struct Waited {
     /// The settled turns it returns, in the order they were asked for: every one under
     /// [`WaitFor::All`], and the one it returned on under [`WaitFor::Any`].
-    /// On a timeout, every one that had settled by then.
+    /// When something else ended the wait, every one that had settled by then.
     pub settled: Vec<SettledTurn>,
     /// The turns that had not settled, in the order they were asked for.
     pub pending: Vec<TurnRef>,
-    /// Whether the deadline passed first.
-    pub timed_out: bool,
+    /// What ended the wait.
+    pub ended_by: WaitEnd,
 }
 
-/// What a wait that also returns on a question returned with.
+/// What ended a wait.
 #[derive(Debug, Clone)]
-pub enum SettledOrAsked {
-    /// The turn settled first, or had settled by the time its question was looked at.
-    Settled(Box<SettledTurn>),
-    /// The turn, still running, asked questions beyond those the caller had seen.
+pub enum WaitEnd {
+    /// The turns settled, as many as were waited for.
+    Settled,
+    /// A turn, still running, asked something first.
     Asked(Asked),
+    /// The deadline passed first.
+    TimedOut,
 }
 
-/// Questions a running turn asked beyond those a caller had seen.
+/// Questions a running turn asked that its caller has neither seen nor replied to.
 #[derive(Debug, Clone, Serialize)]
 pub struct Asked {
     /// The turn that asked them.
@@ -107,11 +136,32 @@ pub struct Asked {
     pub delegate_questions: Vec<TurnQuestion>,
 }
 
-/// How often a wait that also returns on a question looks for one.
+impl Asked {
+    /// The reply target of each request that still waits for one, in the order they came.
+    #[must_use]
+    pub fn reply_targets(&self) -> Vec<&str> {
+        let mut targets: Vec<&str> = self
+            .delegate_questions
+            .iter()
+            .filter_map(|asked| asked.question.reply_to.as_deref())
+            .collect();
+        // The prompts of one request share its target, and come one after another.
+        targets.dedup();
+        targets
+    }
+}
+
+/// How often a wait looks for a question.
 ///
-/// Less often than for a settlement, because each look folds the turn's whole capture; a
-/// question that waited unseen for hours is not made worse by two seconds more.
+/// Less often than for a settlement, because each look folds the turn's whole capture, and two
+/// seconds are little beside the two minutes a delegate that needs an answer waits for one.
 const QUESTION_POLL: Duration = Duration::from_secs(2);
+
+/// A turn a wait looks at, and its settlement once it was found.
+struct Watched<'a> {
+    target: &'a WaitTarget,
+    settled: Option<SettledTurn>,
+}
 
 /// First interval between looks for a settlement.
 const MIN_POLL: Duration = Duration::from_millis(100);
@@ -174,50 +224,7 @@ impl RunStore {
         }
     }
 
-    /// Wait until `target` has settled, or, while it is still running, has asked more than
-    /// `delegate_questions_seen` questions, or until `deadline`.
-    ///
-    /// A settlement found on the same look wins, so a question never stands in for a turn that
-    /// has ended: its delegate can no longer be steered, and what it asked is in the settled
-    /// transcript.
-    /// The last sleep before `deadline` ends at it, and the turn is looked at once more there,
-    /// so a turn that settled before the deadline is never reported as pending.
-    /// Returns `None` once `deadline` has passed first, which without one it never does.
-    ///
-    /// # Errors
-    ///
-    /// As [`RunStore::wait_for_settlement`].
-    pub async fn wait_for_settlement_or_delegate_question(
-        &self,
-        target: &TurnRef,
-        delegate_questions_seen: u32,
-        deadline: Option<tokio::time::Instant>,
-    ) -> Result<Option<SettledOrAsked>, RunError> {
-        let mut interval = MIN_POLL;
-        let mut next_question_look = tokio::time::Instant::now();
-        loop {
-            if let Some(settled) = self.look_for_settlement(target)? {
-                return Ok(Some(SettledOrAsked::Settled(Box::new(settled))));
-            }
-            let now = tokio::time::Instant::now();
-            if now >= next_question_look {
-                if let Some(asked) =
-                    self.look_for_delegate_questions(target, delegate_questions_seen)?
-                {
-                    return Ok(Some(SettledOrAsked::Asked(asked)));
-                }
-                next_question_look = now + QUESTION_POLL;
-            }
-            if deadline.is_some_and(|deadline| now >= deadline) {
-                return Ok(None);
-            }
-            let sleep = deadline.map_or(interval, |deadline| interval.min(deadline - now));
-            tokio::time::sleep(sleep).await;
-            interval = (interval * 2).min(MAX_POLL);
-        }
-    }
-
-    /// The questions beyond `delegate_questions_seen` that `target` asked, while it still runs.
+    /// What the turn of `target` asked that ends a wait for it, while it still runs.
     ///
     /// Read without the run's lock, so a waiter never holds up a turn being settled or
     /// cancelled, nor waits on one.
@@ -227,9 +234,14 @@ impl RunStore {
     /// written past that length is not part of the turn.
     fn look_for_delegate_questions(
         &self,
-        target: &TurnRef,
-        delegate_questions_seen: u32,
+        WaitTarget {
+            turn: target,
+            wake_on,
+        }: &WaitTarget,
     ) -> Result<Option<Asked>, RunError> {
+        if *wake_on == WakeOn::SettlementOnly {
+            return Ok(None);
+        }
         let dir = self.turn_dir(&target.run_id, target.turn_index);
         let ending = || dir.settled().exists() || dir.exit().exists() || dir.cancelling().exists();
         if ending() {
@@ -240,7 +252,17 @@ impl RunStore {
             return Ok(None);
         }
         let questions: Vec<TurnQuestion> = TurnQuestion::of_turn(&turn)
-            .filter(|asked| asked.question.number > delegate_questions_seen)
+            .filter(|asked| match *wake_on {
+                WakeOn::SettlementOnly => false,
+                WakeOn::UnrepliedQuestions => asked.is_unreplied(),
+                WakeOn::QuestionsAfter(seen) => {
+                    asked.question.number > seen
+                        && matches!(
+                            asked.question.reply,
+                            ReplyState::Missing | ReplyState::Presumed
+                        )
+                }
+            })
             .collect();
         Ok((!questions.is_empty()).then(|| Asked {
             target: target.clone(),
@@ -317,7 +339,8 @@ impl RunStore {
         Ok(turn)
     }
 
-    /// Wait until `targets` have settled, as `until` says, or until `deadline`.
+    /// Wait until `targets` have settled, as `until` says, until one of them asks something that
+    /// ends the wait for it, or until `deadline`.
     ///
     /// Each look reads the markers; a turn without one is settled here only when nothing else
     /// will — its exit is recorded or its delegate has gone, and no live supervisor is about to —
@@ -328,19 +351,23 @@ impl RunStore {
     /// The interval backs off from a tenth of a second to half of one, so a settlement is seen
     /// within half a second whenever it happens.
     ///
+    /// Questions are looked for after settlements, so one never stands in for a turn that has
+    /// ended: its delegate can no longer be steered, and what it asked is in the settled
+    /// transcript.
+    /// The first target that asked something ends the wait, and a wait begun again finds the next.
+    ///
+    /// The last sleep before `deadline` ends at it, and the turns are looked at once more there,
+    /// so neither a settlement nor a question that came before it is missed.
+    ///
     /// # Errors
     ///
     /// As [`RunStore::wait_for_settlement`].
     pub async fn wait_for(
         &self,
-        targets: &[TurnRef],
+        targets: &[WaitTarget],
         until: WaitFor,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<Waited, RunError> {
-        struct Watched<'a> {
-            target: &'a TurnRef,
-            settled: Option<SettledTurn>,
-        }
         let mut watched: Vec<Watched<'_>> = targets
             .iter()
             .map(|target| Watched {
@@ -349,42 +376,67 @@ impl RunStore {
             })
             .collect();
         let mut interval = MIN_POLL;
+        let mut next_question_look = tokio::time::Instant::now();
         loop {
-            let mut found_one = false;
-            for entry in &mut watched {
-                if entry.settled.is_none() {
-                    entry.settled = self.look_for_settlement(entry.target)?;
-                }
-                found_one |= entry.settled.is_some();
-                if found_one && until == WaitFor::Any {
-                    break;
-                }
-            }
-            let done = match until {
-                WaitFor::All => watched.iter().all(|entry| entry.settled.is_some()),
-                WaitFor::Any => found_one,
-            };
+            let settled = self.look_for_settlements(&mut watched, until)?;
             let now = tokio::time::Instant::now();
-            let timed_out = !done && deadline.is_some_and(|deadline| now >= deadline);
-            if done || timed_out {
-                let mut settled = Vec::new();
-                let mut pending = Vec::new();
+            let timed_out = deadline.is_some_and(|deadline| now >= deadline);
+            let ended_by = if settled {
+                Some(WaitEnd::Settled)
+            } else if timed_out || now >= next_question_look {
+                next_question_look = now + QUESTION_POLL;
+                self.look_for_a_question(&watched)?.map(WaitEnd::Asked)
+            } else {
+                None
+            };
+            if let Some(ended_by) = ended_by.or(timed_out.then_some(WaitEnd::TimedOut)) {
+                let mut waited = Waited {
+                    settled: Vec::new(),
+                    pending: Vec::new(),
+                    ended_by,
+                };
                 for entry in watched {
                     match entry.settled {
-                        Some(turn) => settled.push(turn),
-                        None => pending.push(entry.target.clone()),
+                        Some(turn) => waited.settled.push(turn),
+                        None => waited.pending.push(entry.target.turn.clone()),
                     }
                 }
-                return Ok(Waited {
-                    settled,
-                    pending,
-                    timed_out,
-                });
+                return Ok(waited);
             }
             let sleep = deadline.map_or(interval, |deadline| interval.min(deadline - now));
             tokio::time::sleep(sleep).await;
             interval = (interval * 2).min(MAX_POLL);
         }
+    }
+
+    /// Look at each turn that had not settled, and say whether as many have as `until` asks.
+    fn look_for_settlements(
+        &self,
+        watched: &mut [Watched<'_>],
+        until: WaitFor,
+    ) -> Result<bool, RunError> {
+        let mut all = true;
+        for entry in watched {
+            if entry.settled.is_none() {
+                entry.settled = self.look_for_settlement(&entry.target.turn)?;
+            }
+            all &= entry.settled.is_some();
+            if entry.settled.is_some() && until == WaitFor::Any {
+                return Ok(true);
+            }
+        }
+        Ok(all)
+    }
+
+    /// The questions of the first running turn that has any to end the wait.
+    fn look_for_a_question(&self, watched: &[Watched<'_>]) -> Result<Option<Asked>, RunError> {
+        for entry in watched.iter().filter(|entry| entry.settled.is_none()) {
+            let asked = self.look_for_delegate_questions(entry.target)?;
+            if asked.is_some() {
+                return Ok(asked);
+            }
+        }
+        Ok(None)
     }
 
     /// The turn's settlement if it has one now, settling it first when nothing else will.

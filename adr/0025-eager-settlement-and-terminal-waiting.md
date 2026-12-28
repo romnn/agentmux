@@ -114,6 +114,8 @@ observation of the stream.
   `agentmux wait --or-delegate-question`, which exits 12, also return while the turn runs once its
   delegate has asked a question beyond the ones the caller has seen
   ([0033](0033-delegate-questions-surfaced.md)).
+  Superseded by [0080](0080-a-wait-returns-on-a-question.md): every wait returns on a question
+  unless it is told to wait for settlement alone.
 
 ## Consequences
 

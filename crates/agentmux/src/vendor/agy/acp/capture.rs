@@ -110,10 +110,10 @@ pub(in crate::vendor::agy) fn fold(index: u32, question: &str, events: &str) -> 
                 answers,
             } => {
                 flush(&mut turn, &mut text);
-                if let Some(id) = answers {
-                    turn.close_question(&id);
+                let replied = answers.is_some_and(|id| turn.record_reply(&id, |_| steer.clone()));
+                if !replied {
+                    turn.record_steer(steer);
                 }
-                turn.record_steer(steer);
             }
             Event::Spent { usage: spent } => add_usage(&mut usage, &spent),
             Event::Finished {
@@ -178,7 +178,7 @@ impl AskedForms {
             options: Vec::new(),
             multiple: false,
         };
-        turn.record_questions(vec![asked], None, None);
+        turn.record_declined_question(asked);
     }
 
     /// Close the questions of a tool call `update` says has ended, answered or not.

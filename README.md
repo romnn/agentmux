@@ -134,7 +134,7 @@ takes; see [Waiting for a consultation](#waiting-for-a-consultation).
 | `fork`           | Ask a finished consultation something in a copy of its session, leaving it as it is        |
 | `continue_fresh` | Continue in a new session that reads the old transcript, when the old session cannot go on |
 | `steer`          | Steer a running consultation, with an optional turn number for strict delivery            |
-| `wait`           | Block until a turn has settled, with no time limit, or on request when the delegate asks   |
+| `wait`           | Block until a turn has settled or its delegate asks you something, with no time limit      |
 | `cancel`         | Stop a running consultation or a pending automatic resume, keeping what was collected      |
 | `list`           | Recent consultations with their ids, labels and totals, by `label`, `state` or `since`     |
 | `quota`          | What each configured account has left, in the vendor's own numbers — free, no tokens       |
@@ -154,7 +154,7 @@ agentmux start --delegate claude --model opus --effort xhigh --keep --label 'REV
   --file review/brief.md
 agentmux tail <run-id> --follow
 agentmux tail <run-id> --from-end --max-bytes 2000    # just the latest output
-agentmux wait <run-id>    # exits 0 completed, 10 failed, 11 cancelled, 13 left work running
+agentmux wait <run-id>    # exits 0 completed, 10 failed, 11 cancelled, 12 asked, 13 left work running
 
 # A correction targeted at the first running turn, from another terminal.
 agentmux start --delegate codex --model sol --effort high \
@@ -1241,15 +1241,15 @@ the hidden `agentmux supervise`, which starts the delegate itself and settles th
 leaves — so the settlement is on disk within moments whether or not anything is asking, and a file
 watch on `settled.json` sees it.
 
-Two waits return exactly then, never earlier unless asked to return on a question (below), and
-have no deadline of their own:
+Two waits return then, or as soon as the delegate asks you something (below), and have no deadline
+of their own:
 
 - the `wait` tool, which sends a progress notification every 30 seconds to a caller that asked for
   progress, and
-- `agentmux wait <run-id>... [--turn N] [--any | --all] [--timeout D] [--json]`, which prints the
-  turn and exits 0 completed, 10 failed, 11 cancelled, 13 when it completed but left work running,
-  124 when `--timeout` passed first, 1 when agentmux itself failed and 2 for an id or a turn there
-  is not.
+- `agentmux wait <run-id>... [--turn N] [--any | --all] [--until-settled] [--timeout D] [--json]`,
+  which prints the turn and exits 0 completed, 10 failed, 11 cancelled, 12 when a delegate that still
+  runs asked a question, 13 when the turn completed but left work running, 124 when `--timeout`
+  passed first, 1 when agentmux itself failed and 2 for an id or a turn there is not.
 
 A child agent that a Codex or Claude delegate starts appears in the transcript as notes: the task it
 was given, how it ended and what it reported. A long task or report is cut there and whole in the
@@ -1259,14 +1259,17 @@ consultation's permissions are, Claude only when `--tools` names `Agent`. Why it
 in [ADR 0074](adr/0074-a-child-agent-shows-by-its-task-and-its-report.md).
 
 Delegate questions appear in the transcript under `### assistant (question)`. Use `status` for
-the turn number, prompt and choices. To hear a question while the turn runs, wait with
-`--or-delegate-question` (`or_delegate_question: true` in MCP). The CLI exits 12 on a question.
-Pass its last question number to `--delegate-questions-seen` when you wait again.
+the turn number, prompt and choices. A wait returns on a question while the turn still runs, and
+prints it with how to reply and the command that goes on waiting. Once you have replied, or
+declined, a wait does not return on that question again. To leave one unanswered, wait again with
+the printed command, which counts the questions you have seen in `--delegate-questions-seen`. A wait
+on several consultations returns on the first that asks. `--until-settled` (`until_settled: true` in
+MCP) waits for settlement alone.
 
 ```bash
-agentmux wait <run-id> --or-delegate-question
+agentmux wait <run-id>                                 # exits 12: the delegate asks where to deploy
 agentmux steer <run-id> --reply-to '1:<request-id>' --answers '["Staging"]'
-agentmux wait <run-id> --or-delegate-question --delegate-questions-seen 1
+agentmux wait <run-id>                                 # exits 0: the turn has settled
 ```
 
 - **Claude, opencode, Antigravity over ACP and a pi extension** can wait for an addressed reply. Use the `reply_to` value from
@@ -1277,8 +1280,8 @@ agentmux wait <run-id> --or-delegate-question --delegate-questions-seen 1
   after two minutes. OpenCode enables the question tool on newly created sessions.
 - **Codex over its app-server** can carry on after asking. Reply with an ordinary `steer` while
   it runs or a `follow-up` after settlement.
-- **Pi** declines the dialogs of its extensions and reports them as questions, except those marked as
-  below.
+- **Pi** declines the dialogs of its extensions and reports them, except those marked as below. One it
+  declined ends no wait.
 - **Headless Antigravity**, which every `workspace_write` turn is, reports questions when the turn
   settles. Use a `follow-up` to reply.
 
@@ -1311,7 +1314,7 @@ only `wait` knows what a settled turn left running.
 
 - **Claude Code**: `start` through the MCP server, then call `wait`, or run
   `agentmux wait <run-id> --turn <n>` with `run_in_background`; the background task ends when the
-  turn has settled, and its exit status says how.
+  turn has settled or the delegate asks something, and its exit status says which.
 - **Codex**: `start` through the MCP server, then run `agentmux wait <run-id> --turn <n>` as a
   shell command and wait for it to finish. Codex ends a tool call after its `tool_timeout_sec`
   however much progress the call reports, so the `wait` tool suits only consultations shorter than

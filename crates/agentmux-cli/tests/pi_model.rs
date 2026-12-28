@@ -248,17 +248,8 @@ async fn a_pi_extension_asks_the_caller() -> Result<()> {
 
     let ask = [delegate, &["--enable-extensions=true", FIRST]].concat();
     let id = agentmux.start(&checkout, &ask).await?;
-    // The guard's was asked and declined first.
-    let wait = [
-        "--json",
-        "wait",
-        &id,
-        "--or-delegate-question",
-        "--delegate-questions-seen",
-        "1",
-        "--timeout",
-        "60s",
-    ];
+    // The guard's was opened and declined first, and ends no wait.
+    let wait = ["--json", "wait", &id, "--timeout", "60s"];
     let waited = agentmux.run(&checkout, &wait).await?;
     assert_that!(waited.code, some(eq(12)), "{waited:?}");
     let report: serde_json::Value = serde_json::from_str(&waited.stdout).or_fail()?;

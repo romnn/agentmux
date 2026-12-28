@@ -199,12 +199,9 @@ pub fn warnings(status: &RunStatus) -> String {
             Warning::AutoResume(_) | Warning::EarlierFailures(_) => {}
             Warning::Asked {
                 questions,
-                replied,
                 steerable,
                 resumable,
-            } => out.push_str(&status_asked_warning(
-                questions, replied, steerable, resumable,
-            )),
+            } => out.push_str(&status_asked_warning(questions, steerable, resumable)),
             Warning::LeftRunning(left_running) => out.push_str(&left_running_warning(left_running)),
             Warning::SessionNotSaved { store } => out.push_str(&session_not_saved_warning(store)),
             Warning::FollowUpRefused { reason } => out.push_str(&follow_up_refused_warning(reason)),
@@ -312,19 +309,12 @@ fn follow_up_refused_warning(reason: &str) -> String {
 
 /// The `asked:` block of a status, which summarises the questions and names the way a reply can
 /// go.
-fn status_asked_warning(
-    questions: &[TurnQuestion],
-    replied: usize,
-    steerable: bool,
-    resumable: bool,
-) -> String {
-    // Once a caller message followed every question, advising a reply would only invite a second.
-    let reply = if replied < questions.len() {
-        ReplyPath::of(steerable, resumable)
-    } else {
-        ReplyPath::Nowhere
-    };
-    asked_warning(questions, reply, QuestionDetail::Summary { replied })
+fn status_asked_warning(questions: &[TurnQuestion], steerable: bool, resumable: bool) -> String {
+    asked_warning(
+        questions,
+        ReplyPath::of(steerable, resumable),
+        QuestionDetail::Summary,
+    )
 }
 
 /// How much of each question an `asked:` block shows.
@@ -332,9 +322,8 @@ fn status_asked_warning(
 enum QuestionDetail {
     /// Every question, whole, for a result that hands them over.
     Full,
-    /// The newest few, clipped, for a header a caller may poll, saying which of the oldest
-    /// `replied` a caller message followed.
-    Summary { replied: usize },
+    /// The newest few, clipped, for a header a caller may poll.
+    Summary,
 }
 
 /// The warning that the delegate asked questions, and how a reply reaches it.
@@ -343,7 +332,10 @@ fn asked_warning(questions: &[TurnQuestion], reply: ReplyPath, detail: QuestionD
     let has_target = questions
         .iter()
         .any(|asked| asked.question.reply_to.is_some());
+    let needs_reply = questions.iter().any(TurnQuestion::is_unreplied);
     let reply = match reply {
+        // Advising a reply to what has had one would only invite a second.
+        _ if detail == QuestionDetail::Summary && !needs_reply => "",
         _ if has_target => {
             "Use `steer` with the reply_to target and one answer per prompt. Omit the answers to decline."
         }
@@ -371,7 +363,7 @@ fn asked_warning(questions: &[TurnQuestion], reply: ReplyPath, detail: QuestionD
     }
     let lines = match detail {
         QuestionDetail::Full => report::asked_lines(questions),
-        QuestionDetail::Summary { replied } => report::asked_summary_lines(questions, replied),
+        QuestionDetail::Summary => report::asked_summary_lines(questions),
     };
     for line in lines {
         let _ = writeln!(out, "            {line}");
@@ -682,7 +674,8 @@ pub fn next_steps(status: &RunStatus) -> String {
         let mut next_steps_text = indoc::formatdoc! {r#"
 
             Still working. The delegate is detached and survives an agentmux restart.
-            next:       wait {{"run_id": "{id}", "turn": {turn}}} — returns once it has settled
+            next:       wait {{"run_id": "{id}", "turn": {turn}}} — returns once it has settled or
+                        the delegate asks you something
                         tail {{"run_id": "{id}", "cursor": {cursor}}} — new output only
                         cancel {{"run_id": "{id}"}} — stop it, keeping what was collected
         "#};
@@ -869,7 +862,7 @@ pub fn settled(
         out.push_str(&asked_warning(
             questions,
             ReplyPath::FollowUpIfResumable,
-            QuestionDetail::Summary { replied: 0 },
+            QuestionDetail::Summary,
         ));
     }
     if let Some(newest) = newest.filter(|newest| *newest > turn) {
@@ -893,7 +886,7 @@ pub fn settled(
     out
 }
 
-/// What `wait` with `or_delegate_question` returns when the running turn asked something first.
+/// What `wait` returns when the running turn asked something first.
 ///
 /// The turn has not settled, so there is no final transcript to return; the questions and the way
 /// to reply are the whole result.
@@ -915,19 +908,21 @@ pub fn asked(asked: &Asked) -> String {
         ReplyPath::Steer,
         QuestionDetail::Full,
     ));
-    if let Some(reply_to) = asked
-        .delegate_questions
+    let mut replies: Vec<String> = asked
+        .reply_targets()
         .iter()
-        .find_map(|asked| asked.question.reply_to.as_deref())
-    {
-        let call = serde_json::json!({"run_id": id, "reply_to": reply_to, "answers": ["…"]});
-        let _ = writeln!(out, "next:       steer {call} — reply to the question");
-    } else {
+        .map(|reply_to| {
+            let call = serde_json::json!({"run_id": id, "reply_to": reply_to, "answers": ["…"]});
+            format!("steer {call} — reply to that question")
+        })
+        .collect();
+    if replies.is_empty() {
         let call = serde_json::json!({"run_id": id, "message": "…"});
-        let _ = writeln!(out, "next:       steer {call} — reply in the conversation");
+        replies.push(format!("steer {call} — reply in the conversation"));
     }
+    let _ = writeln!(out, "next:       {}", replies.join("\n            "));
     let _ = indoc::writedoc! {out, r#"
-                    wait {{"run_id": "{id}", "turn": {turn}, "or_delegate_question": true, "delegate_questions_seen": {seen}}} — keep waiting, and hear of the next question
+                    wait {{"run_id": "{id}", "turn": {turn}, "delegate_questions_seen": {seen}}} — keep waiting, whether you replied or not
                     tail {{"run_id": "{id}", "from_end": true}} — what the delegate said around it
     "#};
     out
@@ -962,8 +957,7 @@ pub fn tail(status: &RunStatus, page: &TranscriptPage) -> String {
 
 
             ---
-            [caught up. Call tail again with next_cursor {}, or wait to block until the turn has \
-            settled.]
+            [caught up. Call tail again with next_cursor {}, or wait for the turn.]
             ",
             page.next_offset,
         );
@@ -1002,7 +996,7 @@ pub fn list(runs: &[RunSummary], filtered: bool) -> String {
         if run.unreplied_delegate_questions > 0 {
             let _ = writeln!(
                 out,
-                "    asked: {} question(s) no steer or follow-up has followed; `status` lists them",
+                "    asked: {} question(s) without a reply; `status` lists them",
                 run.unreplied_delegate_questions
             );
         }

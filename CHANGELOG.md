@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Breaking: `wait` returns when the delegate asks a question,** on one consultation or several,
+  where it kept silent unless told otherwise: `agentmux wait` exits 12 then, so a script that takes
+  every exit for a finished turn has to handle it or pass `--until-settled` (`until_settled` on the
+  MCP tool). Once you have replied, a wait does not return on that question again. A count in
+  `--delegate-questions-seen` now has to name its turn, with `--turn` or as `RUN:TURN=N`, and
+  `delegate_questions_seen` on the MCP tool with `turn`.
+
 - **`quota` says when each Codex window resets,** as it does for claude and agy, with the time left,
   and names the window `weekly` or `5h` rather than by its minutes.
 

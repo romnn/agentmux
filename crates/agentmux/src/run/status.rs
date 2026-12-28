@@ -11,7 +11,8 @@ use crate::accounting::{Accounting, Tokens, Totals};
 use crate::delegate::{Billing, Delegate, Effort, Isolation, ModelId, Vendor};
 use crate::left_running::LeftRunning;
 use crate::transcript::{
-    Activity, AskedQuestion, EarlierFailure, Outcome, TurnState, UnrecognisedEvents, UsageWindow,
+    Activity, AskedQuestion, EarlierFailure, Outcome, ReplyState, TurnState, UnrecognisedEvents,
+    UsageWindow,
 };
 
 use super::id::RunId;
@@ -130,12 +131,12 @@ pub struct RunStatus {
     /// A question stays listed whatever follows it, because agentmux cannot tell whether a later
     /// steer or follow-up answered it: the delegate went on without an answer either way.
     pub delegate_questions: Vec<TurnQuestion>,
-    /// How many of the newest [`Self::delegate_questions`] no caller message has followed.
+    /// How many of [`Self::delegate_questions`] the caller has not replied to.
     ///
-    /// The caller's last message is the newest steer the capture recorded or follow-up the caller
-    /// started, whichever came later; an automatic resume or a hook is not the caller.
-    /// The questions before it, the oldest ones, may have been answered by it, and the rest
-    /// cannot have been.
+    /// It has replied to a question it answered or declined, and may have replied to one that a
+    /// steer or a follow-up of its own came after; an automatic resume or a hook is not the
+    /// caller.
+    /// One agentmux declined as it came was never the caller's to answer, and is not counted.
     pub unreplied_delegate_questions: usize,
     /// What each turn that left processes running when it ended left, oldest first.
     ///
@@ -256,25 +257,32 @@ pub struct TurnQuestion {
 impl TurnQuestion {
     /// The questions every turn in `turns` asked, oldest first.
     pub(crate) fn of_turns(turns: &[crate::transcript::Turn]) -> Vec<Self> {
-        turns.iter().flat_map(Self::of_turn).collect()
+        let mut questions: Vec<Self> = Vec::new();
+        for turn in turns {
+            // A follow-up and a steer may each reply to any turn before their own.
+            let followed_up = turn.index > 0 && turn.auto_resume.is_none();
+            if followed_up || turn.steered {
+                for asked in &mut questions {
+                    asked.question.presume_reply();
+                }
+            }
+            questions.extend(Self::of_turn(turn));
+        }
+        questions
     }
 
-    /// How many of the newest questions `turns` asked no caller message followed, as
-    /// [`RunStatus::unreplied_delegate_questions`] counts them.
-    pub(crate) fn unreplied(turns: &[crate::transcript::Turn]) -> usize {
-        let mut unreplied = 0;
-        for turn in turns {
-            // A follow-up's own question is the caller's message, before anything it asks.
-            if turn.index > 0 && turn.auto_resume.is_none() {
-                unreplied = 0;
-            }
-            let asked = turn.delegate_questions.len();
-            unreplied = match turn.questions_before_last_steer {
-                Some(before) => asked.saturating_sub(before),
-                None => unreplied + asked,
-            };
-        }
-        unreplied
+    /// Whether the caller could reply to it and has not.
+    #[must_use]
+    pub fn is_unreplied(&self) -> bool {
+        self.question.reply == ReplyState::Missing
+    }
+
+    /// How many of `questions` the caller has not replied to.
+    pub(crate) fn count_unreplied(questions: &[Self]) -> usize {
+        questions
+            .iter()
+            .filter(|asked| asked.is_unreplied())
+            .count()
     }
 
     /// The questions one turn asked.
@@ -397,7 +405,7 @@ pub struct RunSummary {
     /// How many questions the delegate asked the caller, across every turn, as
     /// [`RunStatus::delegate_questions`] lists them.
     pub delegate_questions: usize,
-    /// How many of them no caller message has followed, as
+    /// How many of them the caller has not replied to, as
     /// [`RunStatus::unreplied_delegate_questions`] counts them.
     pub unreplied_delegate_questions: usize,
     /// When `start` was called.

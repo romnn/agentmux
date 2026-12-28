@@ -148,16 +148,13 @@ const ASKED: &str = indoc::indoc! {r#"
     {"type":"agentmux.question","id":"call_1","asked_at":"2026-11-05T03:06:13Z","questions":[{"title":"Assume valid namespace names?","options":["Yes (Recommended)","No"]}]}
 "#};
 
-/// `wait` with `or_delegate_question` answers while the turn still runs, once the delegate has asked
-/// something: the question, and the calls that reply to it and keep waiting past it.
+/// `wait` answers while the turn still runs, once the delegate has asked something: the question,
+/// and the calls that reply to it and keep waiting past it.
 #[gtest]
 #[tokio::test(start_paused = true)]
-async fn wait_or_delegate_question_answers_on_a_question_the_running_turn_asks() -> Result<()> {
+async fn wait_answers_on_a_question_the_running_turn_asks() -> Result<()> {
     let connected = connected_to(ASKED).await?;
-    let request = tool_request(
-        "wait",
-        &serde_json::json!({ "run_id": connected.run_id, "or_delegate_question": true }),
-    )?;
+    let request = wait_request(&connected.run_id)?;
     let handle = connected
         .client
         .send_cancellable_request(request, PeerRequestOptions::no_options())
@@ -187,8 +184,34 @@ async fn wait_or_delegate_question_answers_on_a_question_the_running_turn_asks()
     assert_that!(text, contains_substring("Reply with `steer`"));
     assert_that!(
         text,
-        contains_substring(r#""or_delegate_question": true, "delegate_questions_seen": 1"#)
+        contains_substring(r#""turn": 1, "delegate_questions_seen": 1}"#)
     );
+
+    // A count without its turn could pass over a question of a turn agentmux began since.
+    let counted = serde_json::json!({
+        "run_id": connected.run_id, "delegate_questions_seen": 1,
+    });
+    let refused = connected
+        .client
+        .send_request(tool_request("wait", &counted)?)
+        .await;
+    assert_that!(
+        refused.map_err(|err| err.to_string()),
+        err(contains_substring("name it with `turn`"))
+    );
+
+    // Settlement alone is what this one waits for, so the question does not end it.
+    let until_settled = serde_json::json!({ "run_id": connected.run_id, "until_settled": true });
+    let handle = connected
+        .client
+        .send_cancellable_request(
+            tool_request("wait", &until_settled)?,
+            PeerRequestOptions::no_options(),
+        )
+        .await
+        .or_fail()?;
+    let waited = tokio::time::timeout(Duration::from_secs(60), handle.await_response()).await;
+    assert_that!(waited, err(anything()));
     // The consultation was only observed.
     assert_that!(
         connected
@@ -420,8 +443,9 @@ async fn cancelling_a_wait_leaves_the_consultation_running() -> Result<()> {
     Ok(())
 }
 
-/// A wait that returns on several questions at once hands over every one, whole, and the rearm it
-/// names acknowledges exactly those.
+/// A wait that returns on several questions at once hands over every one, whole, and the call it
+/// names to go on acknowledges exactly those.
+/// It is made as callers did when returning on a question had to be asked for.
 #[gtest]
 #[tokio::test(start_paused = true)]
 async fn a_wait_hands_over_every_question_it_returns_on() -> Result<()> {

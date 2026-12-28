@@ -14,8 +14,8 @@
 //! running, and the child is detached so it survives an agentmux restart.
 //! `ask` is the same thing with a bounded wait folded in, for the common case where
 //! the answer arrives quickly.
-//! `wait` is the one tool that waits for as long as a turn takes, and returns only once the turn
-//! has settled; a host that would end the call first is served by the `agentmux wait` command,
+//! `wait` is the one tool that waits for as long as a turn takes, and returns once the turn has
+//! settled or its delegate asks something; a host that would end the call first is served by the `agentmux wait` command,
 //! run from a shell.
 //!
 //! Claude Code also caps tool result size and handles `structuredContent` unreliably, so every

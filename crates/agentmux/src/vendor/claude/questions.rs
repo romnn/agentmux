@@ -97,8 +97,25 @@ pub(crate) fn decline(id: &str, message: &str) -> Value {
     control_reply(id, &json!({"behavior": "deny", "message": message}))
 }
 
-/// Native tool calls resolved by a user event, whether with answers or a decline.
-fn tool_results(line: &Value) -> impl Iterator<Item = (&str, bool)> {
+/// What Claude is told when the caller declines a question.
+///
+/// Claude ends its question tool with these words, which tells the caller's decline from the one
+/// agentmux sends for a question nobody answered in time.
+const DECLINED_BY_CALLER: &str = "The caller declined to answer.";
+
+/// The reply that declines the question `id` for the caller.
+pub(crate) fn decline_for_caller(id: &str) -> Value {
+    decline(id, DECLINED_BY_CALLER)
+}
+
+/// A native tool call a user event resolved, whether with answers or a decline.
+struct ToolResult<'a> {
+    tool_use_id: &'a str,
+    failed: bool,
+    declined_by_caller: bool,
+}
+
+fn tool_results(line: &Value) -> impl Iterator<Item = ToolResult<'_>> {
     line.pointer("/message/content")
         .and_then(Value::as_array)
         .into_iter()
@@ -107,12 +124,15 @@ fn tool_results(line: &Value) -> impl Iterator<Item = (&str, bool)> {
             if block.get("type")?.as_str()? != "tool_result" {
                 return None;
             }
-            let id = block.get("tool_use_id")?.as_str()?;
-            let failed = block
-                .get("is_error")
-                .and_then(Value::as_bool)
-                .unwrap_or_default();
-            Some((id, failed))
+            Some(ToolResult {
+                tool_use_id: block.get("tool_use_id")?.as_str()?,
+                failed: block
+                    .get("is_error")
+                    .and_then(Value::as_bool)
+                    .unwrap_or_default(),
+                declined_by_caller: block.get("content").and_then(Value::as_str)
+                    == Some(DECLINED_BY_CALLER),
+            })
         })
 }
 
@@ -206,17 +226,25 @@ impl QuestionFold {
                 self.pending.retain(|_, request| *request != id);
             }
             (Some("user"), _) => {
-                for (id, failed) in tool_results(event) {
-                    let Some(request_id) = self.pending.remove(id) else {
+                for result in tool_results(event) {
+                    let Some(request_id) = self.pending.remove(result.tool_use_id) else {
                         continue;
                     };
-                    if turn.close_question(&request_id).is_none() {
+                    let answers = event.pointer("/tool_use_result/answers");
+                    let declined = result.declined_by_caller.then(|| "declined".to_owned());
+                    let was_open = match answers.map(Value::to_string).or(declined) {
+                        Some(reply) => turn.record_reply(&request_id, |_| {
+                            format!("Answer to delegate question: {reply}")
+                        }),
+                        None => turn.close_question(&request_id).is_some(),
+                    };
+                    if !was_open {
                         continue;
                     }
-                    if let Some(answers) = event.pointer("/tool_use_result/answers") {
-                        turn.record_steer(format!("Answer to delegate question: {answers}"));
-                    }
-                    resolved.push(ResolvedQuestion { request_id, failed });
+                    resolved.push(ResolvedQuestion {
+                        request_id,
+                        failed: result.failed,
+                    });
                 }
             }
             _ => {}

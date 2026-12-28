@@ -165,12 +165,12 @@ fn a_listed_total_names_the_turns_that_reported_nothing() {
 /// acknowledges them by number; a header a caller polls shows only the newest few, clipped, and
 /// says where the rest are.
 #[gtest]
-fn questions_handed_over_are_whole_and_summaries_are_bounded() {
+fn questions_handed_over_are_whole_and_summaries_are_bounded() -> Result<()> {
     use agentmux::run::TurnQuestion;
-    use agentmux::transcript::AskedQuestion;
+    use agentmux::transcript::{AskedQuestion, ReplyState};
 
     let long_title = format!("Should the gate run? {}", "context ".repeat(200));
-    let questions: Vec<TurnQuestion> = (1..=4)
+    let mut questions: Vec<TurnQuestion> = (1..=4)
         .map(|number| TurnQuestion {
             turn: 1,
             question: AskedQuestion {
@@ -184,6 +184,7 @@ fn questions_handed_over_are_whole_and_summaries_are_bounded() {
                 multiple: false,
                 asked_at: Some(Utc::now()),
                 reply_to: None,
+                reply: ReplyState::Missing,
             },
         })
         .collect();
@@ -199,7 +200,7 @@ fn questions_handed_over_are_whole_and_summaries_are_bounded() {
     expect_that!(handed_over, contains_substring(long_title.trim_end()));
 
     // Summarised: the newest three, after a line naming where the first is.
-    let summary = agentmux::report::asked_summary_lines(&questions, 0).join("\n");
+    let summary = agentmux::report::asked_summary_lines(&questions).join("\n");
     expect_that!(
         summary,
         contains_substring("1 earlier question(s) not shown; the transcript has every one")
@@ -213,17 +214,28 @@ fn questions_handed_over_are_whole_and_summaries_are_bounded() {
     }
     expect_that!(summary, not(contains_substring("has followed it")));
 
-    // With the oldest three followed by a caller message, the two of them shown say so.
-    let replied = agentmux::report::asked_summary_lines(&questions, 3);
-    let marks = replied
+    // One that takes no reply any more says why.
+    let [_, answered, followed, declined] = questions.as_mut_slice() else {
+        return fail!("four questions were made");
+    };
+    answered.question.reply = ReplyState::Given;
+    followed.question.reply = ReplyState::Presumed;
+    declined.question.reply = ReplyState::DeclinedOnArrival;
+    let summary = agentmux::report::asked_summary_lines(&questions);
+    let notes: Vec<&str> = summary
         .iter()
-        .filter(|line| line.as_str() == "  a steer or follow-up has followed it")
-        .count();
-    expect_that!(marks, eq(2));
+        .map(String::as_str)
+        .filter(|line| line.starts_with("  ") && !line.starts_with("  options"))
+        .collect();
     expect_that!(
-        replied.last().map(String::as_str),
-        some(starts_with("  options:"))
+        notes,
+        elements_are![
+            eq(&"  it has had its reply"),
+            eq(&"  a steer or follow-up has followed it"),
+            eq(&"  agentmux declined it as it came")
+        ]
     );
+    Ok(())
 }
 
 /// Questions handed over keep the delegate's own whitespace: two options that differ only in
@@ -231,7 +243,7 @@ fn questions_handed_over_are_whole_and_summaries_are_bounded() {
 #[gtest]
 fn questions_handed_over_keep_their_whitespace() {
     use agentmux::run::TurnQuestion;
-    use agentmux::transcript::AskedQuestion;
+    use agentmux::transcript::{AskedQuestion, ReplyState};
 
     let questions = [TurnQuestion {
         turn: 2,
@@ -247,6 +259,7 @@ fn questions_handed_over_keep_their_whitespace() {
             multiple: false,
             asked_at: Some(Utc::now()),
             reply_to: None,
+            reply: ReplyState::Missing,
         },
     }];
     let lines = agentmux::report::asked_lines(&questions);

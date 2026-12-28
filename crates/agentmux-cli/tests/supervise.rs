@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use agentmux::run::{RunId, RunStore, WaitFor};
+use agentmux::run::{RunId, RunStore, WaitEnd, WaitFor, WaitTarget, WakeOn};
 use agentmux::testing::{ScriptedLauncher, fixtures};
 use agentmux::transcript::TurnState;
 use googletest::prelude::*;
@@ -1110,18 +1110,22 @@ async fn a_reader_that_cannot_find_the_processes_waits_for_the_supervisor() -> R
     let run_id = RunId::parse(&id).or_fail()?;
     let reader = machine.reader_that_finds_no_process()?;
     let turn = reader.pin_turn(&run_id, Some(1))?;
+    let target = WaitTarget {
+        turn: turn.clone(),
+        wake_on: WakeOn::UnrepliedQuestions,
+    };
 
     // Everything that would settle or remove a turn whose delegate has gone leaves this one be.
     assert_that!(reader.status(&run_id)?.settled, eq(false));
     assert_that!(reader.remove(&run_id), err(anything()));
     let waited = reader
         .wait_for(
-            std::slice::from_ref(&turn),
+            &[target],
             WaitFor::All,
             Some(tokio::time::Instant::now() + Duration::from_millis(500)),
         )
         .await?;
-    assert_that!(waited.timed_out, eq(true));
+    assert_that!(waited.ended_by, matches_pattern!(WaitEnd::TimedOut));
     assert_that!(machine.marker(&id).exists(), eq(false));
 
     machine.release()?;
@@ -1152,15 +1156,18 @@ async fn a_recorded_exit_is_left_to_the_running_supervisor() -> Result<()> {
     std::fs::write(turn_dir.join("exit.json"), exit.to_string()).or_fail()?;
 
     let reader = machine.reader_that_finds_no_process()?;
-    let turn = reader.pin_turn(&RunId::parse(&id).or_fail()?, Some(1))?;
+    let target = WaitTarget {
+        turn: reader.pin_turn(&RunId::parse(&id).or_fail()?, Some(1))?,
+        wake_on: WakeOn::UnrepliedQuestions,
+    };
     let waited = reader
         .wait_for(
-            &[turn],
+            &[target],
             WaitFor::All,
             Some(tokio::time::Instant::now() + Duration::from_millis(500)),
         )
         .await?;
-    assert_that!(waited.timed_out, eq(true));
+    assert_that!(waited.ended_by, matches_pattern!(WaitEnd::TimedOut));
     assert_that!(machine.marker(&id).exists(), eq(false));
     Ok(())
 }

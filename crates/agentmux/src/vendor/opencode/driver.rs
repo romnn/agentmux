@@ -1220,7 +1220,20 @@ impl TurnDriver<'_> {
             self.decline_form(id)
         };
         match sent {
-            Ok(204) => Ok(id.to_owned()),
+            Ok(204) => {
+                // opencode's own event will say that the form was cancelled, but not by whom.
+                if reply.answers.is_none() {
+                    let declined = json!({"type": "agentmux.question.declined", "id": id});
+                    self.record(&declined.to_string()).map_err(|reason| {
+                        SteerReply::Unconfirmed {
+                            reason: format!(
+                                "opencode took it, but agentmux could not record it: {reason}"
+                            ),
+                        }
+                    })?;
+                }
+                Ok(id.to_owned())
+            }
             Ok(404 | 409) => {
                 self.forms.remove(id);
                 Err(reject("that question is no longer waiting"))

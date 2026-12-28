@@ -115,11 +115,21 @@ pub(super) fn fold_open(turn: &mut Turn, event: &Value) {
     }
 }
 
+/// The caller's decline of the form `id`, which opencode's own event does not tell from another.
+pub(super) fn fold_declined(turn: &mut Turn, id: &str) {
+    turn.record_reply(id, |_| "Answer to delegate question: declined".to_owned());
+}
+
 pub(super) fn fold_close(turn: &mut Turn, event: &Value) {
-    if let Some(id) = event.pointer("/data/id").and_then(Value::as_str)
-        && turn.close_question(id).is_some()
-        && let Some(answer) = event.pointer("/data/answer")
-    {
-        turn.record_steer(format!("Answer to delegate question: {answer}"));
+    let Some(id) = event.pointer("/data/id").and_then(Value::as_str) else {
+        return;
+    };
+    match event.pointer("/data/answer") {
+        Some(answer) => {
+            turn.record_reply(id, |_| format!("Answer to delegate question: {answer}"));
+        }
+        None => {
+            turn.close_question(id);
+        }
     }
 }

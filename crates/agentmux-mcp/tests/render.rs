@@ -1141,9 +1141,7 @@ fn questions_the_delegate_asked_are_said_above_the_transcript() -> Result<()> {
     let listed = store.list(10, &agentmux::run::ListFilter::default())?;
     assert_that!(
         agentmux_mcp::render::list(&listed, false),
-        contains_substring(
-            "    asked: 1 question(s) no steer or follow-up has followed; `status` lists them"
-        )
+        contains_substring("    asked: 1 question(s) without a reply; `status` lists them")
     );
     Ok(())
 }
