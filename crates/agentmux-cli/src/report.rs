@@ -229,7 +229,7 @@ pub fn answer(store: &RunStore, run_id: &RunId, json: bool) -> Result<()> {
         eprint!(
             "{}",
             indoc::formatdoc! {"
-                still running after the wait. Nothing is lost — wait for it to settle with:
+                still running after the wait. Nothing is lost — go on waiting with:
                   agentmux wait {id} --turn {turn}
                 ",
                 id = status.run_id,
@@ -465,14 +465,12 @@ fn print_asked(asked: &Asked, args: &WaitArgs) {
     for line in report::asked_lines(&asked.delegate_questions) {
         println!("  {line}");
     }
-    if let Some(reply_to) = asked
-        .delegate_questions
-        .iter()
-        .find_map(|asked| asked.question.reply_to.as_deref())
-    {
+    let reply_targets = asked.reply_targets();
+    for reply_to in &reply_targets {
         println!(r#"  reply       agentmux steer {id} --reply-to '{reply_to}' --answers '["…"]'"#);
         println!("  decline     agentmux steer {id} --reply-to '{reply_to}' --decline");
-    } else {
+    }
+    if reply_targets.is_empty() {
         println!("  reply       agentmux steer {id} '…' or follow up after the turn settles");
     }
     println!("  keep going  {}", keep_waiting(asked, args));
@@ -621,12 +619,16 @@ fn print_settled(settled_report: &SettledJson<'_>) -> Result<()> {
     // Its own lines under the state, ending in a newline each, or nothing.
     let mut asked = String::new();
     if !settled_report.delegate_questions.is_empty() {
-        writeln!(
-            asked,
-            "  asked       {} question(s). Reply with a follow-up when `agentmux status {}` says one is possible",
-            settled_report.delegate_questions.len(),
-            settled.run_id()
-        )?;
+        let questions = &settled_report.delegate_questions;
+        write!(asked, "  asked       {} question(s).", questions.len())?;
+        if questions.iter().any(TurnQuestion::is_unreplied) {
+            write!(
+                asked,
+                " Reply with a follow-up when `agentmux status {}` says one is possible",
+                settled.run_id()
+            )?;
+        }
+        writeln!(asked)?;
         for line in report::asked_summary_lines(&settled_report.delegate_questions) {
             writeln!(asked, "                {line}")?;
         }
@@ -728,8 +730,7 @@ pub fn list(runs: &[RunSummary], filtered: bool, json: bool) -> Result<()> {
         }
         if run.unreplied_delegate_questions > 0 {
             println!(
-                "    asked: {} question(s) no steer or follow-up has followed; `agentmux status {}` \
-                 lists them",
+                "    asked: {} question(s) without a reply; `agentmux status {}` lists them",
                 run.unreplied_delegate_questions, run.run_id
             );
         }

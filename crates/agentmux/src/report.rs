@@ -24,7 +24,7 @@ use crate::run::{
     AutoResume, HookReopening, RunStatus, TurnLeftRunning, TurnQuestion, describe_delegate,
 };
 use crate::transcript::{
-    Activity, EarlierFailure, FailureKind, Outcome, ResumeReason, UsageWindow,
+    Activity, EarlierFailure, FailureKind, Outcome, ReplyState, ResumeReason, UsageWindow,
 };
 use crate::vendor::{agy, claude, codex};
 
@@ -233,7 +233,7 @@ fn asked_heading(
 pub fn asked_lines(questions: &[TurnQuestion]) -> Vec<String> {
     let now = Utc::now();
     let mut lines = Vec::new();
-    for TurnQuestion { turn, question, .. } in questions {
+    for TurnQuestion { turn, question } in questions {
         let heading = asked_heading(*turn, question, now);
         lines.push(format!("{heading}:"));
         lines.extend(question.title.lines().map(|line| format!("  {line}")));
@@ -259,8 +259,7 @@ pub fn asked_lines(questions: &[TurnQuestion]) -> Vec<String> {
 ///
 /// For the header of every `status` and `tail`, which a caller may poll; the transcript has every
 /// question whole.
-/// One that takes no reply any more says why: agentmux declined it, or a message of the caller's
-/// followed it.
+/// Each that needs no reply says why.
 #[must_use]
 pub fn asked_summary_lines(questions: &[TurnQuestion]) -> Vec<String> {
     let recent = questions.len().saturating_sub(MAX_SUMMARISED_QUESTIONS);
@@ -277,8 +276,7 @@ pub fn asked_summary_lines(questions: &[TurnQuestion]) -> Vec<String> {
         ));
     }
     let now = Utc::now();
-    for asked in questions.iter().skip(earlier) {
-        let TurnQuestion { turn, question, .. } = asked;
+    for TurnQuestion { turn, question } in questions.iter().skip(earlier) {
         let heading = asked_heading(*turn, question, now);
         lines.push(format!("{heading}: {}", summarise(&question.title, 600)));
         if !question.options.is_empty() {
@@ -295,11 +293,13 @@ pub fn asked_summary_lines(questions: &[TurnQuestion]) -> Vec<String> {
                 lines.push("  answer this prompt with a list of choices".to_owned());
             }
         }
-        if question.declined_on_arrival {
-            lines.push("  agentmux declined it as it came".to_owned());
-        } else if !asked.unreplied {
-            lines.push("  a steer or follow-up has followed it".to_owned());
-        }
+        let why_no_reply = match question.reply {
+            ReplyState::Missing => continue,
+            ReplyState::Given => "  it has had its reply",
+            ReplyState::Presumed => "  a steer or follow-up has followed it",
+            ReplyState::DeclinedOnArrival => "  agentmux declined it as it came",
+        };
+        lines.push(why_no_reply.to_owned());
     }
     lines
 }

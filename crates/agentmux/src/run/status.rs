@@ -11,7 +11,8 @@ use crate::accounting::{Accounting, Tokens, Totals};
 use crate::delegate::{Billing, Delegate, Effort, Isolation, ModelId, Vendor};
 use crate::left_running::LeftRunning;
 use crate::transcript::{
-    Activity, AskedQuestion, EarlierFailure, Outcome, TurnState, UnrecognisedEvents, UsageWindow,
+    Activity, AskedQuestion, EarlierFailure, Outcome, ReplyState, TurnState, UnrecognisedEvents,
+    UsageWindow,
 };
 
 use super::id::RunId;
@@ -130,12 +131,11 @@ pub struct RunStatus {
     /// A question stays listed whatever follows it, because agentmux cannot tell whether a later
     /// steer or follow-up answered it: the delegate went on without an answer either way.
     pub delegate_questions: Vec<TurnQuestion>,
-    /// How many of [`Self::delegate_questions`] the caller has not replied to: those no message
-    /// of the caller's has followed, and those of a request that still waits for its own reply.
+    /// How many of [`Self::delegate_questions`] the caller has not replied to.
     ///
-    /// The caller's last message is the newest steer the capture recorded or follow-up the caller
-    /// started, whichever came later; an automatic resume or a hook is not the caller.
-    /// The questions before it may have been answered by it, and the rest cannot have been.
+    /// It has replied to a question it answered or declined, and may have replied to one that a
+    /// steer or a follow-up of its own came after; an automatic resume or a hook is not the
+    /// caller.
     /// One agentmux declined as it came was never the caller's to answer, and is not counted.
     pub unreplied_delegate_questions: usize,
     /// What each turn that left processes running when it ended left, oldest first.
@@ -252,9 +252,6 @@ pub struct TurnQuestion {
     /// The question.
     #[serde(flatten)]
     pub question: AskedQuestion,
-    /// Whether it was the caller's to answer and got no reply.
-    #[serde(skip)]
-    pub unreplied: bool,
 }
 
 impl TurnQuestion {
@@ -262,12 +259,11 @@ impl TurnQuestion {
     pub(crate) fn of_turns(turns: &[crate::transcript::Turn]) -> Vec<Self> {
         let mut questions: Vec<Self> = Vec::new();
         for turn in turns {
-            // A follow-up is the caller's message, and so is a steer; either replies to every
-            // turn before its own.
+            // A follow-up and a steer may each reply to any turn before their own.
             let followed_up = turn.index > 0 && turn.auto_resume.is_none();
-            if followed_up || turn.questions_before_last_steer.is_some() {
-                for question in &mut questions {
-                    question.unreplied = false;
+            if followed_up || turn.steered {
+                for asked in &mut questions {
+                    asked.question.presume_reply();
                 }
             }
             questions.extend(Self::of_turn(turn));
@@ -275,15 +271,23 @@ impl TurnQuestion {
         questions
     }
 
-    /// How many of `questions` were the caller's to answer and got no reply.
+    /// Whether the caller could reply to it and has not.
+    #[must_use]
+    pub fn is_unreplied(&self) -> bool {
+        self.question.reply == ReplyState::Missing
+    }
+
+    /// How many of `questions` the caller has not replied to.
     pub(crate) fn count_unreplied(questions: &[Self]) -> usize {
-        questions.iter().filter(|asked| asked.unreplied).count()
+        questions
+            .iter()
+            .filter(|asked| asked.is_unreplied())
+            .count()
     }
 
     /// The questions one turn asked.
     pub(crate) fn of_turn(turn: &crate::transcript::Turn) -> impl Iterator<Item = Self> + '_ {
         turn.delegate_questions.iter().map(|question| {
-            let unreplied = turn.is_unreplied(question);
             let mut question = question.clone();
             if turn.outcome.is_terminal() {
                 question.reply_to = None;
@@ -291,7 +295,6 @@ impl TurnQuestion {
             Self {
                 turn: turn.index.saturating_add(1),
                 question,
-                unreplied,
             }
         })
     }

@@ -230,13 +230,16 @@ impl QuestionFold {
                     let Some(request_id) = self.pending.remove(result.tool_use_id) else {
                         continue;
                     };
-                    if turn.close_question(&request_id).is_none() {
+                    let answers = event.pointer("/tool_use_result/answers");
+                    let declined = result.declined_by_caller.then(|| "declined".to_owned());
+                    let was_open = match answers.map(Value::to_string).or(declined) {
+                        Some(reply) => turn.record_reply(&request_id, |_| {
+                            format!("Answer to delegate question: {reply}")
+                        }),
+                        None => turn.close_question(&request_id).is_some(),
+                    };
+                    if !was_open {
                         continue;
-                    }
-                    if let Some(answers) = event.pointer("/tool_use_result/answers") {
-                        turn.record_steer(format!("Answer to delegate question: {answers}"));
-                    } else if result.declined_by_caller {
-                        turn.record_steer("Answer to delegate question: declined".to_owned());
                     }
                     resolved.push(ResolvedQuestion {
                         request_id,

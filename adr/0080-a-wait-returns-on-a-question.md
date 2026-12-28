@@ -21,24 +21,29 @@ A caller that wants settlement alone says so, with `until_settled` or `--until-s
 `RunStore::wait_for` is the one wait behind both, and each turn it waits for carries which of its questions end the wait (`WakeOn`).
 The option that used to ask for this is still accepted and does nothing.
 
-**A question ends a wait until the caller has replied to it.**
-The caller has replied once a steer the capture recorded came after it, as `list` counts them ([0040](0040-a-caller-message-after-a-question-is-reported.md)), so a caller that answers simply waits again.
-A request that still waits for its own reply is the exception, for `list` and `status` too: a delegate can hold several at once, and an answer to one is none to the others (`Turn::is_unreplied`).
+**Each question knows whether its caller has replied to it** (`AskedQuestion::reply`), and `wait`, `status` and `list` all go by that.
+The fold sets it from what happened to that question:
+
+- *Given*, once the caller answered or declined that very question.
+  It says nothing of the others: a delegate can hold several at once, and one that nobody answered in time has had no reply because another got one.
+- *Presumed*, once a steer that names no question, or a follow-up, came after it, as [0040](0040-a-caller-message-after-a-question-is-reported.md) has it.
+  One that still waits for a reply of its own is left out.
+- *Declined on arrival*, when agentmux declined it as it came: a dialog a pi extension did not mark as a question ([0072](0072-a-pi-dialog-marked-as-a-question-waits-for-the-caller.md)), which may be a guard's, or a form agy sent for something else than a question.
+  No caller could answer it, and an extension that guards every command would end a wait at each.
+- *Missing* otherwise.
+  So a question agentmux declined because nobody answered it still ends a wait begun afterwards.
+
+One count for the turn, of the questions before its last steer, was dropped: an answer to one question moved it past the others.
+
+**A question ends a wait while its reply is missing**, so a caller that answers simply waits again.
 
 **A caller's decline is a reply.**
-pi and agy turns recorded it as a steer, while a Claude or opencode turn only closed the question, as for one nobody answered in time.
-All four record it now.
+pi and agy turns recorded one, while a Claude or opencode turn only closed the question, as for one nobody answered in time.
 For Claude the fold knows it by the words agentmux gives Claude for it, which Claude ends its question tool with, and for opencode the driver writes it.
-A question agentmux declined because nobody answered it stays unreplied, so a wait begun afterwards still tells of it.
 
-**What agentmux declined as it came ends no wait and counts as unreplied nowhere.**
-That is a dialog a pi extension did not mark as a question ([0072](0072-a-pi-dialog-marked-as-a-question-waits-for-the-caller.md)), which may be a guard's, and a form agy sent for something else than a question.
-No caller could answer it, and an extension that guards every command would end a wait at each.
-`status` and the transcript still show it.
-
-**A caller can say how many questions it has seen, and is then told of every later one**, whatever followed it (`WakeOn::QuestionsAfter`).
-A steer names no question, so it may have been written before the caller knew of the last one it follows.
-The answer that hands a question over prints that call, which is right whether the caller replies or leaves the question unanswered.
+**A caller can say how many questions it has seen, and is then told of every later one** without a given reply, even if a steer came after it (`WakeOn::QuestionsAfter`).
+Such a steer may have been written before the caller knew of the last question it follows.
+The answer that hands questions over prints that call, which is right whether the caller replies or leaves them unanswered, and a reply for each request that waits for one.
 Questions are numbered within a turn, and agentmux begins turns of its own ([0027](0027-automatic-resume-after-overload.md)), so a count is taken only together with its turn: it could otherwise pass over the first question of the next one.
 
 **A wait on several consultations returns on the first that asks, in the order they were named.**

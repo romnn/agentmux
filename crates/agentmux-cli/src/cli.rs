@@ -963,8 +963,8 @@ impl WaitArgs {
         self.delegate_questions_seen.iter().rfind(counts)
     }
 
-    /// Why a count in `--delegate-questions-seen` does not say whose questions it counts, if one
-    /// does not.
+    /// What is wrong with a `--delegate-questions-seen` that names no turn, or a consultation that
+    /// is not waited for.
     #[must_use]
     pub fn misplaced_count(&self) -> Option<String> {
         self.delegate_questions_seen.iter().find_map(|seen| {

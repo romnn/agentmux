@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::delegate::Vendor;
 use crate::left_running::LeftRunning;
 use crate::stream::Fold;
-use crate::transcript::{Turn, turn_index_of_number, turn_number};
+use crate::transcript::{ReplyState, Turn, turn_index_of_number, turn_number};
 use crate::vendor::agy::questions as agy_questions;
 
 use super::RunStore;
@@ -88,7 +88,7 @@ pub struct WaitTarget {
 
 /// Which questions of a running turn end a wait for it.
 ///
-/// Never one agentmux declined as it came, which its caller could not have answered.
+/// Never one the caller answered or declined, or one agentmux declined as it came.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WakeOn {
     /// None: the wait ends only once the turn has settled.
@@ -97,8 +97,8 @@ pub enum WakeOn {
     UnrepliedQuestions,
     /// Those after the first so many, which the caller has seen.
     ///
-    /// A steer that followed one makes no difference here: the caller may have written it before
-    /// it knew of the question.
+    /// A steer that followed one is not taken for a reply here: the caller may have written it
+    /// before it knew of the question.
     QuestionsAfter(u32),
 }
 
@@ -134,6 +134,21 @@ pub struct Asked {
     pub target: TurnRef,
     /// The questions, oldest first, numbered among every question the turn asked.
     pub delegate_questions: Vec<TurnQuestion>,
+}
+
+impl Asked {
+    /// The reply target of each request that still waits for one, in the order they came.
+    #[must_use]
+    pub fn reply_targets(&self) -> Vec<&str> {
+        let mut targets: Vec<&str> = self
+            .delegate_questions
+            .iter()
+            .filter_map(|asked| asked.question.reply_to.as_deref())
+            .collect();
+        // The prompts of one request share its target, and come one after another.
+        targets.dedup();
+        targets
+    }
 }
 
 /// How often a wait looks for a question.
@@ -239,9 +254,13 @@ impl RunStore {
         let questions: Vec<TurnQuestion> = TurnQuestion::of_turn(&turn)
             .filter(|asked| match *wake_on {
                 WakeOn::SettlementOnly => false,
-                WakeOn::UnrepliedQuestions => asked.unreplied,
+                WakeOn::UnrepliedQuestions => asked.is_unreplied(),
                 WakeOn::QuestionsAfter(seen) => {
-                    asked.question.number > seen && !asked.question.declined_on_arrival
+                    asked.question.number > seen
+                        && matches!(
+                            asked.question.reply,
+                            ReplyState::Missing | ReplyState::Presumed
+                        )
                 }
             })
             .collect();
@@ -409,7 +428,7 @@ impl RunStore {
         Ok(all)
     }
 
-    /// What the first of the running turns that asked something asked.
+    /// The questions of the first running turn that has any to end the wait.
     fn look_for_a_question(&self, watched: &[Watched<'_>]) -> Result<Option<Asked>, RunError> {
         for entry in watched.iter().filter(|entry| entry.settled.is_none()) {
             let asked = self.look_for_delegate_questions(entry.target)?;

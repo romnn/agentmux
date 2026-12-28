@@ -24,7 +24,7 @@ use agentmux::driver::{DriverOutcome, DriverTimeouts};
 use agentmux::run::{Retention, RunId, RunStore, StartRequest};
 use agentmux::stream::{self, TurnInput};
 use agentmux::testing::ScriptedLauncher;
-use agentmux::transcript::{FailureKind, Outcome};
+use agentmux::transcript::{FailureKind, Outcome, ReplyState};
 use agentmux::vendor::opencode::driver::{KEY_ENV, OpencodePlan, OpencodeSession, drive_with};
 use googletest::prelude::*;
 use serde_json::{Value, json};
@@ -1526,10 +1526,10 @@ fn form_created(id: &str, session: &str, fields: &Value) -> Value {
     }}})
 }
 
-/// The caller's decline of a question is recorded as the steer it is, which opencode's own event
-/// does not tell from the decline of a question nobody answered.
+/// The caller's decline of a question is recorded as their reply, which opencode's own event does
+/// not tell from the decline of a question nobody answered.
 #[gtest]
-fn an_opencode_question_the_caller_declines_counts_as_replied_to() -> Result<()> {
+fn an_opencode_question_the_caller_declines_has_had_its_reply() -> Result<()> {
     use agentmux::driver::mailbox::{QuestionReply, SteerRequest};
 
     let dir = tempfile::tempdir().or_fail()?;
@@ -1564,12 +1564,10 @@ fn an_opencode_question_the_caller_declines_counts_as_replied_to() -> Result<()>
     let driven = run(&plan, script)?;
 
     assert_that!(mailbox.reply(&reply)?, some(eq(&SteerReply::Accepted)));
-    assert_that!(
-        driven.captured("agentmux.steer"),
-        elements_are![eq(&json!({
-            "type": "agentmux.steer", "text": "Answer to delegate question: declined",
-        }))]
-    );
+    let fold = stream::fold(Vendor::Opencode, 0, "q", &driven.capture);
+    let asked = fold.turn.delegate_questions.first().or_fail()?;
+    assert_that!(asked.reply, eq(ReplyState::Given));
+    assert_that!(asked.reply_to, none());
     Ok(())
 }
 

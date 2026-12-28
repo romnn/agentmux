@@ -527,8 +527,7 @@ impl AgentMux {
         description = "Return a consultation's complete transcript, in order, including anything \
                        a hook injected, clearly marked. With `wait_seconds` it blocks up to that \
                        long for the consultation to finish first; coming back still running is an \
-                       observation, not a completion, and `wait` is what blocks until the turn \
-                       has settled. Always also names the transcript file, which holds the \
+                       observation, not a completion: collect it with `wait`. Always also names the transcript file, which holds the \
                        whole thing when the reply is truncated."
     )]
     async fn result(

@@ -372,13 +372,13 @@ fn fold_held(turn: &mut Turn, dialog: Dialog) {
 /// Show the caller's answer to the held dialog `id`, or its decline, by the question's number,
 /// since several can be open at once.
 fn fold_reply(turn: &mut Turn, id: &str, value: Option<String>) {
-    if let Some(number) = turn.close_question(id) {
-        let answer = value.map_or_else(
-            || "declined".to_owned(),
-            |value| Value::from(vec![value]).to_string(),
-        );
-        turn.record_steer(format!("Answer to delegate question {number}: {answer}"));
-    }
+    let answer = value.map_or_else(
+        || "declined".to_owned(),
+        |value| Value::from(vec![value]).to_string(),
+    );
+    turn.record_reply(id, |number| {
+        format!("Answer to delegate question {number}: {answer}")
+    });
 }
 
 /// Show that nobody answered the held dialog `id`.

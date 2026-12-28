@@ -8,6 +8,7 @@
 //! - `session`, once opencode has opened the session a follow-up continues;
 //! - `agentmux.question.taken`, once opencode took the question, which opens the turn to steers;
 //! - `agentmux.steer`, for each steer opencode took;
+//! - `agentmux.question.declined`, for each question the caller declined;
 //! - `agentmux.turn.ended`, once the terminal event before it ended the turn.
 //!
 //! The driver alone knows which events are the question's, so the fold goes by its records: a
@@ -37,7 +38,7 @@ use crate::transcript::{
     Activity, FailureKind, Message, Outcome, Retry, Role, Turn, UnrecognisedEvents, Usage,
 };
 
-use super::questions::{fold_close, fold_open};
+use super::questions::{fold_close, fold_declined, fold_open};
 
 /// One line of the capture, by its `type`.
 ///
@@ -55,6 +56,9 @@ enum Event {
     /// The driver's: a steer opencode took into the turn.
     #[serde(rename = "agentmux.steer")]
     Steer { text: String },
+    /// The driver's: the caller declined the question form `id`.
+    #[serde(rename = "agentmux.question.declined")]
+    QuestionDeclined { id: String },
     /// The driver's: the terminal event before it ended the turn.
     #[serde(rename = "agentmux.turn.ended")]
     TurnEnded {},
@@ -277,6 +281,7 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                 }
             }
             Event::Steer { text } => turn.record_steer(text),
+            Event::QuestionDeclined { id } => fold_declined(&mut turn, &id),
             Event::TurnEnded {} => {
                 input = TurnInput::Closed;
                 if let Some(outcome) = ending.take() {

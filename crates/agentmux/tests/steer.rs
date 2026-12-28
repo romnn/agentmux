@@ -21,8 +21,8 @@ use agentmux::driver::STOP_BUDGET;
 use agentmux::driver::mailbox::{ClaimedSteer, Mailbox, QuestionAnswer, QuestionReply, SteerReply};
 use agentmux::launch::{ExitStatus, LaunchError, LaunchSpec, Launched, Launcher, Liveness};
 use agentmux::run::{
-    NotRunningReason, Retention, RunError, RunId, RunStatus, RunStore, StartRequest, SteerError,
-    UnsteerableReason, WaitEnd, WaitFor, WaitTarget, WakeOn,
+    Asked, NotRunningReason, Retention, RunError, RunId, RunStatus, RunStore, StartRequest,
+    SteerError, UnsteerableReason, WaitEnd, WaitFor, WaitTarget, WakeOn,
 };
 use agentmux::testing::{Script, ScriptedLauncher, fixtures};
 use agentmux::transcript::{Outcome, TurnState};
@@ -1537,39 +1537,61 @@ async fn an_answer_claude_takes_as_the_turn_ends_is_accepted() -> Result<()> {
     Ok(())
 }
 
-/// Two of Claude's questions can wait at once, and an answer to one is no reply to the other: a
-/// wait goes on to return that one alone.
+/// Two of Claude's questions can wait at once, and an answer to one is no reply to the other, even
+/// once nobody has answered that in time: a wait returns that one alone, however it is told what
+/// the caller has seen.
 #[gtest]
 #[tokio::test]
-async fn an_answer_to_one_question_leaves_another_that_waits_unreplied() -> Result<()> {
+async fn an_answer_to_one_question_is_no_reply_to_another() -> Result<()> {
     let another = indoc::indoc! {r#"
         {"type":"control_request","request_id":"ask-too","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"tool-ask-too","input":{"questions":[{"question":"How far?","options":[{"label":"Near"},{"label":"Far"}]}]}}}
     "#};
     let turn = ClaudeTurn::start(Script::running(""), &format!("{CLAUDE_ASKS}{another}"))?;
+    let store = &turn.harness.store;
+    let pinned = store.pin_turn(&turn.run_id, None)?;
+    let returned_on = async |wake_on: WakeOn| -> Result<Asked> {
+        let turn = pinned.clone();
+        let target = WaitTarget { turn, wake_on };
+        let waited = store.wait_for(&[target], WaitFor::All, None).await?;
+        let WaitEnd::Asked(asked) = waited.ended_by else {
+            return Err("the wait should have returned on a question").or_fail();
+        };
+        Ok(asked)
+    };
+
+    // Both wait for a reply of their own.
+    let asked = returned_on(WakeOn::UnrepliedQuestions).await?;
+    assert_that!(
+        asked.reply_targets(),
+        elements_are![eq(&"1:ask"), eq(&"1:ask-too")]
+    );
+
     let (answered, claude) = tokio::join!(turn.answer(Some("Left")), async {
         turn.send_answer()?;
         append(&turn.dir, CLAUDE_TAKES_LEFT)
     });
     claude?;
     assert_that!(answered.or_fail()?.unreplied_delegate_questions, eq(1));
+    for wake_on in [WakeOn::UnrepliedQuestions, WakeOn::QuestionsAfter(0)] {
+        let asked = returned_on(wake_on).await?;
+        assert_that!(asked.delegate_questions, len(eq(1)));
+        assert_that!(asked.reply_targets(), elements_are![eq(&"1:ask-too")]);
+    }
 
-    let store = &turn.harness.store;
-    let target = WaitTarget {
-        turn: store.pin_turn(&turn.run_id, None)?,
-        wake_on: WakeOn::UnrepliedQuestions,
-    };
-    let waited = store.wait_for(&[target], WaitFor::All, None).await?;
-    let WaitEnd::Asked(asked) = waited.ended_by else {
-        return fail!("the wait did not return on the question that waits: {waited:?}");
-    };
-    let reply_targets = asked
-        .delegate_questions
-        .iter()
-        .map(|asked| asked.question.reply_to.as_deref());
+    // Nobody answers the other in time, so it can no longer be answered, and still had no reply.
+    append(
+        &turn.dir,
+        &CLAUDE_FAILS_THE_QUESTION.replace("tool-ask", "tool-ask-too"),
+    )?;
+    let asked = returned_on(WakeOn::UnrepliedQuestions).await?;
+    let numbers = asked.delegate_questions.iter();
     assert_that!(
-        reply_targets.collect::<Vec<_>>(),
-        elements_are![eq(&Some("1:ask-too"))]
+        numbers
+            .map(|asked| asked.question.number)
+            .collect::<Vec<_>>(),
+        elements_are![eq(&2)]
     );
+    assert_that!(asked.reply_targets(), is_empty());
     Ok(())
 }
 

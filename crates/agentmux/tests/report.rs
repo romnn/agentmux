@@ -167,7 +167,7 @@ fn a_listed_total_names_the_turns_that_reported_nothing() {
 #[gtest]
 fn questions_handed_over_are_whole_and_summaries_are_bounded() -> Result<()> {
     use agentmux::run::TurnQuestion;
-    use agentmux::transcript::AskedQuestion;
+    use agentmux::transcript::{AskedQuestion, ReplyState};
 
     let long_title = format!("Should the gate run? {}", "context ".repeat(200));
     let mut questions: Vec<TurnQuestion> = (1..=4)
@@ -184,9 +184,8 @@ fn questions_handed_over_are_whole_and_summaries_are_bounded() -> Result<()> {
                 multiple: false,
                 asked_at: Some(Utc::now()),
                 reply_to: None,
-                declined_on_arrival: false,
+                reply: ReplyState::Missing,
             },
-            unreplied: true,
         })
         .collect();
 
@@ -216,21 +215,22 @@ fn questions_handed_over_are_whole_and_summaries_are_bounded() -> Result<()> {
     expect_that!(summary, not(contains_substring("has followed it")));
 
     // One that takes no reply any more says why.
-    let [_, followed, declined, _] = questions.as_mut_slice() else {
+    let [_, answered, followed, declined] = questions.as_mut_slice() else {
         return fail!("four questions were made");
     };
-    followed.unreplied = false;
-    declined.unreplied = false;
-    declined.question.declined_on_arrival = true;
+    answered.question.reply = ReplyState::Given;
+    followed.question.reply = ReplyState::Presumed;
+    declined.question.reply = ReplyState::DeclinedOnArrival;
     let summary = agentmux::report::asked_summary_lines(&questions);
     let notes: Vec<&str> = summary
         .iter()
         .map(String::as_str)
-        .filter(|line| line.starts_with("  a"))
+        .filter(|line| line.starts_with("  ") && !line.starts_with("  options"))
         .collect();
     expect_that!(
         notes,
         elements_are![
+            eq(&"  it has had its reply"),
             eq(&"  a steer or follow-up has followed it"),
             eq(&"  agentmux declined it as it came")
         ]
@@ -243,7 +243,7 @@ fn questions_handed_over_are_whole_and_summaries_are_bounded() -> Result<()> {
 #[gtest]
 fn questions_handed_over_keep_their_whitespace() {
     use agentmux::run::TurnQuestion;
-    use agentmux::transcript::AskedQuestion;
+    use agentmux::transcript::{AskedQuestion, ReplyState};
 
     let questions = [TurnQuestion {
         turn: 2,
@@ -259,9 +259,8 @@ fn questions_handed_over_keep_their_whitespace() {
             multiple: false,
             asked_at: Some(Utc::now()),
             reply_to: None,
-            declined_on_arrival: false,
+            reply: ReplyState::Missing,
         },
-        unreplied: true,
     }];
     let lines = agentmux::report::asked_lines(&questions);
     let (heading, rest) = lines
