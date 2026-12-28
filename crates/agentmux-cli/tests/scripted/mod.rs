@@ -54,8 +54,8 @@ pub enum Reply {
 
 /// A scripted endpoint, which records what its script saw of each request, in order.
 ///
-/// It also prints when each request came and how its answer went, which nextest shows of a test
-/// that fails, to be read beside the CLI's own log.
+/// It also prints when it had read each request and whether it could write the answer, which nextest
+/// shows of a test that fails or is stopped, to be read beside the CLI's own log.
 pub struct Endpoint<S> {
     pub address: String,
     seen: Arc<Mutex<Vec<S>>>,
@@ -90,7 +90,7 @@ impl<S: Clone + Send + 'static> Endpoint<S> {
                     };
                     let (step, reply) = match read_request(&stream) {
                         Some(request) => {
-                            print(&request.path);
+                            print(&format!("read {}", request.path));
                             if let Ok(mut received) = received.lock() {
                                 received.push(request.body.to_string());
                             }
@@ -103,7 +103,8 @@ impl<S: Clone + Send + 'static> Endpoint<S> {
                     {
                         log.push(step);
                     }
-                    print(&format!("answered: {:?}", write_reply(stream, reply)));
+                    let written = write_reply(stream, reply);
+                    print(&format!("wrote the answer: {written:?}"));
                 });
             }
         });
