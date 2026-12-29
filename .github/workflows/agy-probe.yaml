@@ -1,0 +1,51 @@
+# Temporary: repeats the agy crash test on macOS to catch a resumed turn that does not settle (#212).
+name: agy probe
+on:
+  push:
+    branches: [test/212-unsettled-turn-evidence]
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: probe ${{ matrix.job }}
+    runs-on: macos-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [1, 2, 3, 4]
+    env:
+      AGY_VERSION: 1.5.23-4790387785728000
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          auto_update: true
+          install: false
+          cache: true
+          env: false
+      - run: mise install aqua:nextest-rs/nextest/cargo-nextest
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+          shared-key: agy-probe
+      - name: Install agy
+        run: |
+          dir="$RUNNER_TEMP/agy"
+          mkdir -p "$dir"
+          curl -fsSL --retry 5 -o "$dir/cli.tar.gz" \
+            "https://storage.googleapis.com/antigravity-public/antigravity-cli/$AGY_VERSION/darwin-arm/cli_mac_arm64.tar.gz"
+          echo "98bd322ad95bb05f874082d401d6948ccc1cf653333b4c3e9e0235f4f51da407  $dir/cli.tar.gz" | shasum -a 256 --check
+          tar -xzf "$dir/cli.tar.gz" -C "$dir"
+          echo "AGENTMUX_TEST_AGY=$dir/antigravity" >> "$GITHUB_ENV"
+      - name: Whole suite, three times
+        run: |
+          for i in 1 2 3; do
+            cargo nextest run -p agentmux-cli --features chat --test agy_model --run-ignored only --no-tests fail --no-fail-fast || true
+          done
+      - name: The crash test alone, eight times
+        run: |
+          for i in 1 2 3 4 5 6 7 8; do
+            cargo nextest run -p agentmux-cli --features chat --test agy_model --run-ignored only --no-tests fail -E 'test(an_agy_turn_that_dies_is_resumed)' || true
+          done
