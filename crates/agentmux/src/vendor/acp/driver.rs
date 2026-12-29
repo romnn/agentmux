@@ -469,12 +469,12 @@ fn fail(
                 "`{name}` exited while the turn was still running"
             )));
         }
-        Failure::Agent { error, .. } if error.code == ErrorCode::AUTH_REQUIRED => {
+        Failure::Agent { error, asked } if error.code == ErrorCode::AUTH_REQUIRED => {
             let detail = format!(
                 "`{name}` wants a login ({error}). Log in to it yourself once, outside agentmux, \
                  which passes an agent no API key"
             );
-            (detail, None)
+            (detail, asked)
         }
         Failure::Agent { error, asked } => (error.to_string(), asked),
     };
