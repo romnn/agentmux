@@ -1651,6 +1651,43 @@ fn a_stalled_agy_turn_is_never_classified_by_the_tool_it_names() {
     );
 }
 
+/// An ACP agent still finding its models as a session begins answers with the one it announces next,
+/// while one it announces once it is answering is for what it is asked later.
+#[gtest]
+fn the_model_an_acp_agent_settles_on_is_the_one_that_answered() {
+    let update = |update: serde_json::Value| {
+        let notification = serde_json::json!({"sessionId": "s-1", "update": update});
+        serde_json::json!({"acp": "update", "update": notification})
+    };
+    let announced = |model: &str| {
+        let option = serde_json::json!({
+            "id": "model", "category": "model", "name": "Model", "type": "select",
+            "currentValue": model, "options": [{"value": model, "name": model}],
+        });
+        update(serde_json::json!({
+            "sessionUpdate": "config_option_update", "configOptions": [option],
+        }))
+    };
+    let events = indoc::formatdoc! {r#"
+        {{"acp":"started","session":"s-1","continues":true,"model":"oc/local/first"}}
+        {settled}
+        {answer}
+        {later}
+        {{"acp":"finished","response":{{"stopReason":"end_turn"}}}}
+        "#,
+        settled = announced("remote/settled"),
+        answer = update(serde_json::json!({
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "An answer."},
+        })),
+        later = announced("remote/later"),
+    };
+
+    let Fold { turn, .. } = stream::fold(Vendor::Acp, 0, "q", &events);
+
+    assert_that!(turn.outcome, matches_pattern!(Outcome::Completed { .. }));
+    assert_that!(turn.resolved_model, some(eq("oc/remote/settled")));
+}
+
 /// An agy failure that trying again does not fix says what does, headless and over ACP alike, and
 /// any other keeps agy's words.
 ///

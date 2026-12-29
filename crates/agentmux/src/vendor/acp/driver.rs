@@ -345,13 +345,20 @@ async fn configure(
 ) -> Result<Vec<wire::SessionConfigOption>, Failure> {
     let (_, model) = agent_and_model(&plan.model);
     if let Some(model) = model {
-        let id = offered(plan, "model", model, model_selector(&options))?;
-        options = within(select(connection, session, id, model)).await?;
+        let selector = model_selector(&options);
+        options = choose(connection, plan, session, "model", selector, model).await?;
     }
     if let Some(effort) = &plan.effort {
-        let effort = effort.as_str();
-        let id = offered(plan, "effort", effort, effort_selector(&options))?;
-        options = within(select(connection, session, id, effort)).await?;
+        let selector = effort_selector(&options);
+        options = choose(
+            connection,
+            plan,
+            session,
+            "effort",
+            selector,
+            effort.as_str(),
+        )
+        .await?;
     }
     Ok(options)
 }
@@ -387,38 +394,36 @@ async fn open_session(
     Ok((session, options))
 }
 
-/// The option that sets `what`, once it is known to take `asked`.
-fn offered(
+/// Set the session's `what` to `asked`, and return its options as they then are.
+///
+/// The agent decides whether it takes `asked`, since it may still be finding what it offers.
+async fn choose(
+    connection: &ConnectionTo<Agent>,
     plan: &AcpPlan,
+    session: &wire::SessionId,
     what: &str,
-    asked: &str,
     selector: Option<Selector<'_>>,
-) -> Result<wire::SessionConfigId, Failure> {
+    asked: &str,
+) -> Result<Vec<wire::SessionConfigOption>, Failure> {
     let name = plan.name();
     let Some(Selector { id, offered, .. }) = selector else {
         return Err(Failure::Refused(format!(
             "`{name}` does not let a caller choose the {what}; ask without one"
         )));
     };
-    if !offered.contains(&asked) {
-        return Err(Failure::Refused(format!(
-            "`{name}` offers no {what} `{asked}`; it offers: {}",
-            offered.join(", ")
-        )));
-    }
-    Ok(id.clone())
-}
-
-/// Set one option of the session, and return them all as they then are.
-async fn select(
-    connection: &ConnectionTo<Agent>,
-    session: &wire::SessionId,
-    option: wire::SessionConfigId,
-    value: &str,
-) -> agent_client_protocol::Result<Vec<wire::SessionConfigOption>> {
-    let request = wire::SetSessionConfigOptionRequest::new(session.clone(), option, value);
-    let response = connection.send_request(request).block_task().await?;
-    Ok(response.config_options)
+    let request = wire::SetSessionConfigOptionRequest::new(session.clone(), id.clone(), asked);
+    let answer = async {
+        let answer = connection.send_request(request).block_task().await;
+        answer.map_err(|mut error| {
+            error.message = format!(
+                "`{name}` refused the {what} `{asked}`, having offered {}: {}",
+                offered.join(", "),
+                error.message
+            );
+            error
+        })
+    };
+    Ok(within(answer).await?.config_options)
 }
 
 /// What the agent answers, if it does in time.
