@@ -141,6 +141,41 @@ impl Agentmux {
         }
     }
 
+    /// Print what each turn of the consultation in `run` that has not settled was doing: its files,
+    /// the end of what its delegate wrote, and the agentmux and agy processes still running.
+    fn print_unsettled(run: &Path) {
+        let turns = std::fs::read_dir(run.join("turns")).into_iter().flatten();
+        for turn in turns.flatten().map(|turn| turn.path()) {
+            if turn.join("settled.json").exists() {
+                continue;
+            }
+            eprintln!("not settled: {}", turn.display());
+            for file in std::fs::read_dir(&turn).into_iter().flatten().flatten() {
+                let size = file.metadata().map_or(0, |file| file.len());
+                eprintln!("  {} ({size} bytes)", file.file_name().display());
+            }
+            for output in ["events.jsonl", "stderr.log"] {
+                let text = std::fs::read_to_string(turn.join(output)).unwrap_or_default();
+                let lines: Vec<_> = text.lines().collect();
+                for line in lines.iter().skip(lines.len().saturating_sub(5)) {
+                    eprintln!("  {output}: {line}");
+                }
+            }
+            let listed = std::process::Command::new("ps")
+                .args(["-axo", "pid,ppid,stat,etime,command"])
+                .output();
+            let listed = listed.map_or_else(|_| Vec::new(), |listed| listed.stdout);
+            for process in String::from_utf8_lossy(&listed).lines() {
+                if ["agy", "antigravity", "agentmux"]
+                    .iter()
+                    .any(|name| process.contains(name))
+                {
+                    eprintln!("  process: {process}");
+                }
+            }
+        }
+    }
+
     /// Cancel consultation `id`, giving up after [`CANCEL_WAIT`], and say what went wrong.
     fn cancel(&self, id: &str) -> std::result::Result<(), String> {
         let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_agentmux"))
@@ -179,6 +214,7 @@ impl Drop for Agentmux {
         };
         // Each consultation is a directory, beside the lock files the store keeps.
         for run in runs.flatten().filter(|run| run.path().is_dir()) {
+            Self::print_unsettled(&run.path());
             let id = run.file_name().to_string_lossy().into_owned();
             if let Err(error) = self.cancel(&id) {
                 eprintln!("could not cancel {id} in {}: {error}", self.state.display());
