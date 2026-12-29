@@ -185,7 +185,7 @@ async fn an_agent_is_allowed_to_read_alone() -> Result<()> {
 }
 
 /// An agent still finding its models as a session begins is asked for one it has not offered yet,
-/// and for an effort it offers only with that model.
+/// and then for an effort it offers only by then.
 #[gtest]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_is_asked_for_a_model_it_has_not_offered_yet() -> Result<()> {
@@ -212,12 +212,12 @@ async fn a_turn_an_agent_cannot_take_says_why() -> Result<()> {
         (
             "mini/huge",
             &[][..],
-            "`mini` refused the model `huge`, having offered small, large: no such choice",
+            "no such choice (`mini` was asked for the model `huge` and had offered small, large)",
         ),
         (
             "mini",
             &["--effort", "max"],
-            "`mini` refused the effort `max`, having offered low, high: no such choice",
+            "no such choice (`mini` was asked for the effort `max` and had offered low, high)",
         ),
         (
             "plain/small",
@@ -236,6 +236,10 @@ async fn a_turn_an_agent_cannot_take_says_why() -> Result<()> {
         expect_that!(code, some(eq(10)), "{model}");
         expect_that!(transcript, contains_substring(why), "{model}");
     }
+    // Neither refused choice was followed by the question.
+    let got = std::fs::read_to_string(root.path().join("home/got")).or_fail()?;
+    expect_that!(got.matches(r#""session/set_config_option""#).count(), eq(2));
+    expect_that!(got, not(contains_substring(r#""session/prompt""#)));
     Ok(())
 }
 

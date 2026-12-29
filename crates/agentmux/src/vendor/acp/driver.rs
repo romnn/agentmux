@@ -295,14 +295,21 @@ impl Prompt {
 /// Why a turn failed.
 enum Failure {
     /// The agent answered with an error, or has gone.
-    Agent(agent_client_protocol::Error),
+    Agent {
+        error: Box<agent_client_protocol::Error>,
+        /// The caller's choice it was asked for, if it was, and what it had offered.
+        asked: Option<String>,
+    },
     /// agentmux cannot ask what the turn is to ask, for this reason.
     Refused(String),
 }
 
 impl From<agent_client_protocol::Error> for Failure {
     fn from(error: agent_client_protocol::Error) -> Self {
-        Self::Agent(error)
+        Self::Agent {
+            error: Box::new(error),
+            asked: None,
+        }
     }
 }
 
@@ -412,18 +419,17 @@ async fn choose(
         )));
     };
     let request = wire::SetSessionConfigOptionRequest::new(session.clone(), id.clone(), asked);
-    let answer = async {
-        let answer = connection.send_request(request).block_task().await;
-        answer.map_err(|mut error| {
-            error.message = format!(
-                "`{name}` refused the {what} `{asked}`, having offered {}: {}",
-                offered.join(", "),
-                error.message
-            );
-            error
-        })
-    };
-    Ok(within(answer).await?.config_options)
+    match within(connection.send_request(request).block_task()).await {
+        Ok(answer) => Ok(answer.config_options),
+        Err(Failure::Agent { error, .. }) => Err(Failure::Agent {
+            error,
+            asked: Some(format!(
+                "`{name}` was asked for the {what} `{asked}` and had offered {}",
+                offered.join(", ")
+            )),
+        }),
+        Err(failure) => Err(failure),
+    }
 }
 
 /// What the agent answers, if it does in time.
@@ -454,20 +460,25 @@ fn fail(
     failure: Failure,
 ) -> agent_client_protocol::Result<DriverOutcome> {
     let name = plan.name();
-    let detail = match failure {
-        Failure::Refused(reason) => reason,
-        Failure::Agent(error) if agent_client_protocol::is_incoming_transport_closed(&error) => {
+    let (detail, asked) = match failure {
+        Failure::Refused(reason) => (reason, None),
+        Failure::Agent { error, .. }
+            if agent_client_protocol::is_incoming_transport_closed(&error) =>
+        {
             return Ok(DriverOutcome::Failed(format!(
                 "`{name}` exited while the turn was still running"
             )));
         }
-        Failure::Agent(error) if error.code == ErrorCode::AUTH_REQUIRED => format!(
-            "`{name}` wants a login ({error}). Log in to it yourself once, outside agentmux, which \
-             passes an agent no API key"
-        ),
-        Failure::Agent(error) => error.to_string(),
+        Failure::Agent { error, .. } if error.code == ErrorCode::AUTH_REQUIRED => {
+            let detail = format!(
+                "`{name}` wants a login ({error}). Log in to it yourself once, outside agentmux, \
+                 which passes an agent no API key"
+            );
+            (detail, None)
+        }
+        Failure::Agent { error, asked } => (error.to_string(), asked),
     };
-    record(capture, &Event::Failed { detail })?;
+    record(capture, &Event::Failed { detail, asked })?;
     Ok(DriverOutcome::TurnEnded)
 }
 

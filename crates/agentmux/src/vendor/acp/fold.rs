@@ -37,7 +37,12 @@ pub(super) enum Event {
     /// The agent ended the turn.
     Finished { response: Box<PromptResponse> },
     /// The turn could not be set up, or the agent answered its prompt with an error.
-    Failed { detail: String },
+    Failed {
+        detail: String,
+        /// The caller's choice the agent refused, and what it had offered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked: Option<String>,
+    },
 }
 
 /// Fold an ACP turn's capture into a turn.
@@ -87,10 +92,14 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                 report_spend(&mut turn, usage.as_ref());
                 break;
             }
-            Event::Failed { detail } => {
+            Event::Failed { detail, asked } => {
                 turn.outcome = Outcome::Failed {
+                    // Not read from the names in `asked`, which can hold the words of any failure.
                     kind: classify_reported(&detail),
-                    detail,
+                    detail: match asked {
+                        Some(asked) => format!("{detail} ({asked})"),
+                        None => detail,
+                    },
                 };
                 break;
             }
@@ -142,7 +151,7 @@ fn fold_update(
             );
         }
         // An agent still finding its models as the session began announces the one it settles on.
-        // A choice announced once it is answering is for what it is asked next.
+        // One announced once it is answering may not be the one that answers.
         SessionUpdate::ConfigOptionUpdate(update) if text.is_empty() && !turn.used_tools => {
             if let Some(model) = &mut turn.resolved_model
                 && let Some((agent, _)) = model.split_once('/')

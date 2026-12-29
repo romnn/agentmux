@@ -1651,10 +1651,29 @@ fn a_stalled_agy_turn_is_never_classified_by_the_tool_it_names() {
     );
 }
 
-/// An ACP agent still finding its models as a session begins answers with the one it announces next,
-/// while one it announces once it is answering is for what it is asked later.
+/// A choice an ACP agent refuses is named after the agent's reason, and the names in it do not say
+/// what kind of failure it was.
 #[gtest]
-fn the_model_an_acp_agent_settles_on_is_the_one_that_answered() {
+fn a_choice_an_acp_agent_refuses_is_not_classified_by_its_names() {
+    let events = indoc::indoc! {r#"
+        {"acp":"failed","detail":"no such choice","asked":"`billing` was asked for the model `x` and had offered y"}
+    "#};
+
+    let Fold { turn, .. } = stream::fold(Vendor::Acp, 0, "q", events);
+
+    assert_that!(
+        turn.outcome,
+        matches_pattern!(Outcome::Failed {
+            kind: eq(&FailureKind::Unclassified),
+            detail: eq("no such choice (`billing` was asked for the model `x` and had offered y)"),
+        })
+    );
+}
+
+/// The model an ACP agent announces after its session began, and before it begins to answer, is the
+/// one the turn names; one it announces later may not be the one that answered.
+#[gtest]
+fn a_turn_names_the_model_an_acp_agent_settled_on_before_it_answered() {
     let update = |update: serde_json::Value| {
         let notification = serde_json::json!({"sessionId": "s-1", "update": update});
         serde_json::json!({"acp": "update", "update": notification})
