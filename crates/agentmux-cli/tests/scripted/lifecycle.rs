@@ -711,6 +711,8 @@ pub async fn die_mid_turn(
     let id = started.get("run_id").and_then(Value::as_str).or_fail()?;
     verify_that!(held(gate).await?, eq(true))
         .with_failure_message(|| format!("never held: {:?}", endpoint.seen()))?;
+    // A CLI may ask the model before it has saved its session, and this model answers at once.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     let killed = kill_cli(agentmux, id);
     gate.release();
     verify_that!(killed?, gt(0))?;

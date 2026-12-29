@@ -25,12 +25,13 @@ A session can hold a tool call without its result, which says nothing of whether
 A crash that repeats is no passing condition, and each one costs what its turn spent.
 
 **That the session holds the question was measured.**
-The scripted-model tests kill the installed CLI with `SIGKILL` after its first tool call, while it waits for the model, and the resumed turn must show the model the question and the call.
+The scripted-model tests kill the installed CLI with `SIGKILL` after its first tool call, a second after it asked the model again, and the resumed turn must show the model the question and the call.
 It does for Claude, Codex over the app-server and with `codex exec`, agy over ACP and headless, pi and opencode.
-Reading each vendor's store for the exact prompt was considered and dropped: it would be a parser for each private format, to rule out what none of them does.
+Reading each vendor's store for the exact prompt was considered and dropped: it would be a parser for each private format, to rule out a gap of a fraction of a second.
 
 ## Consequences
 
+- Claude 2.1.358 asks the model before it has saved the turn. Killed at once in a consultation's first turn it left no session in 8 of 8 runs, and killed 100 ms later it left a whole one in 8 of 8. Without a session the resume fails, and says so.
 - A turn whose supervisor died with it, as in a reboot, is not resumed. The next read settles it as interrupted, and a `follow_up` continues it.
 - A delegate killed by hand is resumed like one that crashed. `cancel` is how to stop one.
 - A driver that gives up on a CLI it no longer understands ends the turn the same way, so such a turn is resumed up to three times too.
