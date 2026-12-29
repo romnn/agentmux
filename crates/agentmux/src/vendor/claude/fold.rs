@@ -439,9 +439,9 @@ struct ResultEvent {
     /// Read only as failure detail, never as the answer.
     #[serde(default)]
     result: Option<String>,
-    /// Why the turn failed, where `result` does not say: a session that is gone, a turn limit.
+    /// What Claude says went wrong, shown with the failure.
     #[serde(default)]
-    errors: Vec<String>,
+    errors: Option<Vec<String>>,
     /// The session this turn belonged to.
     ///
     /// Read only when no `system`/`init` announced one, which is what a resume against a session
@@ -1133,12 +1133,6 @@ fn outcome_of(event: &ResultEvent, reopened: bool, spent: &SpendReport) -> Outco
     } else {
         event.result.as_deref().unwrap_or("")
     };
-    let detail = [reason, text]
-        .into_iter()
-        .chain(event.errors.iter().map(String::as_str))
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(": ");
 
     let kind = match (parsed_terminal_reason, event.api_error_status) {
         (_, Some(404)) => FailureKind::ModelUnavailable,
@@ -1147,8 +1141,15 @@ fn outcome_of(event: &ResultEvent, reopened: bool, spent: &SpendReport) -> Outco
         (_, Some(529)) => FailureKind::Overloaded,
         (Some(TerminalReason::MaxTurns | TerminalReason::TurnLimit), _) => FailureKind::TurnLimit,
         (Some(TerminalReason::Refusal), _) => FailureKind::ContentFlagged,
-        (None, _) => classify_reported(&detail),
+        (None, _) => classify_reported(&format!("{reason}: {text}")),
     };
+    // The kind is not read from `errors`, where a budget of $0.429 would look like status 429.
+    let detail = [reason, text]
+        .into_iter()
+        .chain(event.errors.iter().flatten().map(String::as_str))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(": ");
 
     Outcome::Failed {
         kind,

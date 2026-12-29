@@ -54,8 +54,8 @@
 - **Codex's messages that an account is out of credit or over its spend cap are `budget exceeded`,**
   rather than an unrecognised `error`.
 
-- **A failed Claude turn gives the reason Claude lists for it,** such as a session it no longer has,
-  where the transcript said only `delegate reported an error`.
+- **A failed Claude turn shows the errors Claude lists for it,** so a session it no longer has is named
+  as the reason, which read `delegate reported an error`.
 
 - **A Claude that npm installed on Windows can be steered,** and `cancel` stops it: agentmux runs
   the `claude.exe` behind npm's `claude.cmd` rather than the shim.

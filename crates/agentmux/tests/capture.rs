@@ -1173,6 +1173,24 @@ fn a_resume_whose_session_is_gone_still_names_the_session() {
     assert_that!(turn.unrecognised.summary(), none());
 }
 
+/// The errors Claude lists are shown, but a number in one is not taken for a status.
+#[gtest]
+fn an_error_claude_lists_does_not_decide_the_kind_of_failure() {
+    let stream = indoc::indoc! {r#"
+        {"type":"result","subtype":"error_max_budget_usd","is_error":true,"terminal_reason":"budget_exhausted","errors":["Reached maximum budget ($0.429)"]}
+    "#};
+
+    let Fold { turn, .. } = stream::fold(Vendor::Claude, 0, "q", stream);
+
+    assert_that!(
+        turn.outcome,
+        matches_pattern!(Outcome::Failed {
+            kind: not(eq(&FailureKind::RateLimited)),
+            detail: eq("budget_exhausted: Reached maximum budget ($0.429)"),
+        })
+    );
+}
+
 /// An `init` that announced a session outranks the one the terminal event echoes.
 ///
 /// They agree on a healthy turn, so the fallback must not be able to change which conversation a
