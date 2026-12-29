@@ -31,6 +31,8 @@ Reading each vendor's store for the exact prompt was considered and dropped: it 
 
 ## Consequences
 
+- Claude saves a message up to about 60 ms after it sends it to the model.
+  One that dies sooner, in its consultation's first turn, leaves no session, and its resume fails saying so.
 - A turn whose supervisor died with it, as in a reboot, is not resumed. The next read settles it as interrupted, and a `follow_up` continues it.
 - A delegate killed by hand is resumed like one that crashed. `cancel` is how to stop one.
 - A driver that gives up on a CLI it no longer understands ends the turn the same way, so such a turn is resumed up to three times too.

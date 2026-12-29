@@ -30,6 +30,12 @@ pub enum Steering {
 /// How long the processes of a cancelled turn are given to be gone once it has settled.
 const EXIT_GRACE: Duration = Duration::from_secs(5);
 
+/// How long a CLI is given to save its session once it waits for the model, before it is killed.
+///
+/// A real model takes seconds over an answer.
+/// Claude saves what a request shows the model up to 60 ms after sending it.
+const SAVED_WITHIN: Duration = Duration::from_secs(1);
+
 /// Run one consultation through the commands of its life, with `delegate` as its delegate
 /// arguments, and check each against what the endpoint heard and what the run store kept:
 ///
@@ -711,6 +717,7 @@ pub async fn die_mid_turn(
     let id = started.get("run_id").and_then(Value::as_str).or_fail()?;
     verify_that!(held(gate).await?, eq(true))
         .with_failure_message(|| format!("never held: {:?}", endpoint.seen()))?;
+    tokio::time::sleep(SAVED_WITHIN).await;
     let killed = kill_cli(agentmux, id);
     gate.release();
     verify_that!(killed?, gt(0))?;

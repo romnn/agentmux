@@ -439,6 +439,9 @@ struct ResultEvent {
     /// Read only as failure detail, never as the answer.
     #[serde(default)]
     result: Option<String>,
+    /// Why the turn failed, where `result` does not say: a session that is gone, a turn limit.
+    #[serde(default)]
+    errors: Vec<String>,
     /// The session this turn belonged to.
     ///
     /// Read only when no `system`/`init` announced one, which is what a resume against a session
@@ -1132,6 +1135,7 @@ fn outcome_of(event: &ResultEvent, reopened: bool, spent: &SpendReport) -> Outco
     };
     let detail = [reason, text]
         .into_iter()
+        .chain(event.errors.iter().map(String::as_str))
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(": ");

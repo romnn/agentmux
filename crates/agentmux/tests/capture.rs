@@ -1138,7 +1138,8 @@ fn an_infrastructure_error_is_not_classified_as_a_refusal() {
     );
 }
 
-/// A resume against a session the CLI no longer holds still says which session it meant.
+/// A resume against a session the CLI no longer holds still says which session it meant, and why it
+/// failed.
 ///
 /// Measured: `claude --resume <id>` against an expired conversation writes
 /// `No conversation found with session ID: <id>` to stderr and emits exactly one event, a
@@ -1149,7 +1150,7 @@ fn an_infrastructure_error_is_not_classified_as_a_refusal() {
 #[gtest]
 fn a_resume_whose_session_is_gone_still_names_the_session() {
     let stream = indoc::indoc! {r#"
-        {"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"session_id":"9f1c21f8-1b3d-4a7e-9a0c-2d6f4b8e5c10","total_cost_usd":0}
+        {"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"session_id":"9f1c21f8-1b3d-4a7e-9a0c-2d6f4b8e5c10","total_cost_usd":0,"errors":["No conversation found with session ID: 9f1c21f8-1b3d-4a7e-9a0c-2d6f4b8e5c10"]}
     "#};
 
     let Fold { turn, session, .. } = stream::fold(Vendor::Claude, 1, "q", stream);
@@ -1159,7 +1160,15 @@ fn a_resume_whose_session_is_gone_still_names_the_session() {
         some(eq("9f1c21f8-1b3d-4a7e-9a0c-2d6f4b8e5c10")),
         "the only event carrying the session was not read"
     );
-    assert_that!(turn.outcome, matches_pattern!(Outcome::Failed { .. }));
+    assert_that!(
+        turn.outcome,
+        matches_pattern!(Outcome::Failed {
+            detail: eq(
+                "No conversation found with session ID: 9f1c21f8-1b3d-4a7e-9a0c-2d6f4b8e5c10"
+            ),
+            ..
+        })
+    );
     // The failure is the whole story: nothing about the stream was unrecognised.
     assert_that!(turn.unrecognised.summary(), none());
 }
