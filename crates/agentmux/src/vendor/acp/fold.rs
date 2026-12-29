@@ -8,6 +8,7 @@ use agent_client_protocol::v1::schema::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::model_selector;
 use crate::delegate::SessionRef;
 use crate::stream::{
     Fold, InputTaken, MALFORMED_LINE, TurnInput, classify_reported, complete_lines, report_spend,
@@ -23,7 +24,7 @@ pub(super) enum Event {
         session: String,
         /// Whether the agent said that it can go on with the session later.
         continues: bool,
-        /// The model that answers, as a consultation names it, where the agent says.
+        /// The model the session is set to, as a consultation names it, where the agent says.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
         /// The agent's own name and version, where it gives them: what wrote the capture, as
@@ -36,7 +37,12 @@ pub(super) enum Event {
     /// The agent ended the turn.
     Finished { response: Box<PromptResponse> },
     /// The turn could not be set up, or the agent answered its prompt with an error.
-    Failed { detail: String },
+    Failed {
+        detail: String,
+        /// The caller's choice the agent refused, and what it had offered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked: Option<String>,
+    },
 }
 
 /// Fold an ACP turn's capture into a turn.
@@ -86,10 +92,14 @@ pub fn fold(index: u32, question: &str, events: &str) -> Fold {
                 report_spend(&mut turn, usage.as_ref());
                 break;
             }
-            Event::Failed { detail } => {
+            Event::Failed { detail, asked } => {
                 turn.outcome = Outcome::Failed {
+                    // Not read from the names in `asked`, which can hold the words of any failure.
                     kind: classify_reported(&detail),
-                    detail,
+                    detail: match asked {
+                        Some(asked) => format!("{detail} ({asked})"),
+                        None => detail,
+                    },
                 };
                 break;
             }
@@ -139,6 +149,16 @@ fn fold_update(
                 &update.tool_call_id,
                 update.fields.status,
             );
+        }
+        // An agent still finding its models as the session began announces the one it settles on.
+        // One announced once it is answering may not be the one that answers.
+        SessionUpdate::ConfigOptionUpdate(update) if text.is_empty() && !turn.used_tools => {
+            if let Some(model) = &mut turn.resolved_model
+                && let Some((agent, _)) = model.split_once('/')
+                && let Some(selector) = model_selector(&update.config_options)
+            {
+                *model = format!("{agent}/{}", selector.current);
+            }
         }
         _ => {}
     }

@@ -19,13 +19,15 @@ use scripted::cli::Agentmux;
 /// An agent that writes every line it reads to a file in its home, `got` with its argument.
 ///
 /// Its argument says how it behaves: `login` refuses a session until the user has logged in, `old`
-/// speaks another version, `plain` offers nothing to choose, `dies` exits at its prompt, `loads` can
-/// go on with a session, which it replays first and says no settings of, and without one it works,
-/// asking for permission three times.
+/// speaks another version, `plain` offers nothing to choose, `late` is still finding its models as a
+/// session begins, `dies` exits at its prompt, `loads` can go on with a session, which it replays
+/// first and says no settings of, and without one it works, asking for permission three times.
 const AGENT: &str = indoc! {r#"
     #!/bin/sh
     options='[{"id":"m","category":"model","name":"Model","type":"select","currentValue":"small","options":[{"value":"small","name":"Small"},{"value":"large","name":"Large"}]},{"id":"t","category":"thought_level","name":"Thinking","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]'
     [ "$1" = plain ] && options='[]'
+    first=$options
+    [ "$1" = late ] && first='[{"id":"m","category":"model","name":"Model","type":"select","currentValue":"small","options":[{"value":"small","name":"Small"}]}]'
     sessions=false
     [ "$1" = loads ] && sessions=true
     version=1
@@ -52,12 +54,16 @@ const AGENT: &str = indoc! {r#"
         *'"session/new"'*)
           case "$1" in
             login) answer '"error":{"code":-32000,"message":"Authentication required"}' ;;
-            *) answer "\"result\":{\"sessionId\":\"s1\",\"configOptions\":$options}" ;;
+            *) answer "\"result\":{\"sessionId\":\"s1\",\"configOptions\":$first}" ;;
           esac ;;
         *'"session/load"'*)
           update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OLD WORDS"}}'
           answer '"result":{}' ;;
-        *'"session/set_config_option"'*) answer "\"result\":{\"configOptions\":$options}" ;;
+        *'"session/set_config_option"'*)
+          case "$line" in
+            *'"huge"'* | *'"max"'*) answer '"error":{"code":-32602,"message":"no such choice"}' ;;
+            *) answer "\"result\":{\"configOptions\":$options}" ;;
+          esac ;;
         *'"session/prompt"'*)
           [ "$1" = dies ] && exit 3
           prompt=$line
@@ -91,6 +97,10 @@ fn harness(dir: &Path) -> Result<(Agentmux, PathBuf)> {
         [acp_agents.plain]
         command = "mini-agent"
         args = ["plain"]
+
+        [acp_agents.late]
+        command = "mini-agent"
+        args = ["late"]
 
         [acp_agents.login]
         command = "mini-agent"
@@ -174,6 +184,23 @@ async fn an_agent_is_allowed_to_read_alone() -> Result<()> {
     Ok(())
 }
 
+/// An agent still finding its models as a session begins is asked for one it has not offered yet,
+/// and then for an effort it offers only by then.
+#[gtest]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_is_asked_for_a_model_it_has_not_offered_yet() -> Result<()> {
+    let root = tempfile::tempdir().or_fail()?;
+    let (agentmux, checkout) = harness(root.path())?;
+
+    let (code, transcript) = ask(&agentmux, &checkout, "late/large", &["--effort", "high"]).await?;
+
+    assert_that!(code, some(eq(0)), "{transcript}");
+    let got = std::fs::read_to_string(root.path().join("home/gotlate")).or_fail()?;
+    expect_that!(got, contains_substring(r#""value":"large""#));
+    expect_that!(got, contains_substring(r#""value":"high""#));
+    Ok(())
+}
+
 /// A turn an agent cannot take fails before its question is asked, saying what the agent offers or
 /// what it needs.
 #[gtest]
@@ -185,12 +212,12 @@ async fn a_turn_an_agent_cannot_take_says_why() -> Result<()> {
         (
             "mini/huge",
             &[][..],
-            "`mini` offers no model `huge`; it offers: small, large",
+            "no such choice (`mini` was asked for the model `huge` and had offered small, large)",
         ),
         (
             "mini",
             &["--effort", "max"],
-            "`mini` offers no effort `max`; it offers: low, high",
+            "no such choice (`mini` was asked for the effort `max` and had offered low, high)",
         ),
         (
             "plain/small",
@@ -209,6 +236,10 @@ async fn a_turn_an_agent_cannot_take_says_why() -> Result<()> {
         expect_that!(code, some(eq(10)), "{model}");
         expect_that!(transcript, contains_substring(why), "{model}");
     }
+    // Neither refused choice was followed by the question.
+    let got = std::fs::read_to_string(root.path().join("home/got")).or_fail()?;
+    expect_that!(got.matches(r#""session/set_config_option""#).count(), eq(2));
+    expect_that!(got, not(contains_substring(r#""session/prompt""#)));
     Ok(())
 }
 

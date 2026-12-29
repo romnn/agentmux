@@ -99,6 +99,8 @@ A new decision gets a record with the next number.
   `opencode serve --stdio`, read-only, in a home of its own.
 - [0075](0075-acp-agents-from-the-machine-file.md): An agent that speaks ACP is a delegate the
   machine file defines, which agentmux gives a question and cannot confine.
+- [0081](0081-an-acp-agent-decides-which-model-it-takes.md): An ACP agent decides which model and
+  effort it takes, not the list it gave as the session began.
 - [0039](0039-opencode-providers-from-the-machine-file.md): An opencode consultation reaches only
   the providers the machine file defines, one at a time.
 - [0047](0047-keyed-opencode-stderr-kept-redacted.md): A keyed opencode launch keeps opencode's

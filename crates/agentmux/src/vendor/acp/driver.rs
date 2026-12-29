@@ -295,14 +295,21 @@ impl Prompt {
 /// Why a turn failed.
 enum Failure {
     /// The agent answered with an error, or has gone.
-    Agent(agent_client_protocol::Error),
+    Agent {
+        error: Box<agent_client_protocol::Error>,
+        /// The caller's choice it was asked for, if it was, and what it had offered.
+        asked: Option<String>,
+    },
     /// agentmux cannot ask what the turn is to ask, for this reason.
     Refused(String),
 }
 
 impl From<agent_client_protocol::Error> for Failure {
     fn from(error: agent_client_protocol::Error) -> Self {
-        Self::Agent(error)
+        Self::Agent {
+            error: Box::new(error),
+            asked: None,
+        }
     }
 }
 
@@ -345,13 +352,20 @@ async fn configure(
 ) -> Result<Vec<wire::SessionConfigOption>, Failure> {
     let (_, model) = agent_and_model(&plan.model);
     if let Some(model) = model {
-        let id = offered(plan, "model", model, model_selector(&options))?;
-        options = within(select(connection, session, id, model)).await?;
+        let selector = model_selector(&options);
+        options = choose(connection, plan, session, "model", selector, model).await?;
     }
     if let Some(effort) = &plan.effort {
-        let effort = effort.as_str();
-        let id = offered(plan, "effort", effort, effort_selector(&options))?;
-        options = within(select(connection, session, id, effort)).await?;
+        let selector = effort_selector(&options);
+        options = choose(
+            connection,
+            plan,
+            session,
+            "effort",
+            selector,
+            effort.as_str(),
+        )
+        .await?;
     }
     Ok(options)
 }
@@ -387,38 +401,35 @@ async fn open_session(
     Ok((session, options))
 }
 
-/// The option that sets `what`, once it is known to take `asked`.
-fn offered(
+/// Set the session's `what` to `asked`, and return its options as they then are.
+///
+/// The agent decides whether it takes `asked`, since it may still be finding what it offers.
+async fn choose(
+    connection: &ConnectionTo<Agent>,
     plan: &AcpPlan,
+    session: &wire::SessionId,
     what: &str,
-    asked: &str,
     selector: Option<Selector<'_>>,
-) -> Result<wire::SessionConfigId, Failure> {
+    asked: &str,
+) -> Result<Vec<wire::SessionConfigOption>, Failure> {
     let name = plan.name();
     let Some(Selector { id, offered, .. }) = selector else {
         return Err(Failure::Refused(format!(
             "`{name}` does not let a caller choose the {what}; ask without one"
         )));
     };
-    if !offered.contains(&asked) {
-        return Err(Failure::Refused(format!(
-            "`{name}` offers no {what} `{asked}`; it offers: {}",
-            offered.join(", ")
-        )));
+    let request = wire::SetSessionConfigOptionRequest::new(session.clone(), id.clone(), asked);
+    match within(connection.send_request(request).block_task()).await {
+        Ok(answer) => Ok(answer.config_options),
+        Err(Failure::Agent { error, .. }) => Err(Failure::Agent {
+            error,
+            asked: Some(format!(
+                "`{name}` was asked for the {what} `{asked}` and had offered {}",
+                offered.join(", ")
+            )),
+        }),
+        Err(failure) => Err(failure),
     }
-    Ok(id.clone())
-}
-
-/// Set one option of the session, and return them all as they then are.
-async fn select(
-    connection: &ConnectionTo<Agent>,
-    session: &wire::SessionId,
-    option: wire::SessionConfigId,
-    value: &str,
-) -> agent_client_protocol::Result<Vec<wire::SessionConfigOption>> {
-    let request = wire::SetSessionConfigOptionRequest::new(session.clone(), option, value);
-    let response = connection.send_request(request).block_task().await?;
-    Ok(response.config_options)
 }
 
 /// What the agent answers, if it does in time.
@@ -449,20 +460,25 @@ fn fail(
     failure: Failure,
 ) -> agent_client_protocol::Result<DriverOutcome> {
     let name = plan.name();
-    let detail = match failure {
-        Failure::Refused(reason) => reason,
-        Failure::Agent(error) if agent_client_protocol::is_incoming_transport_closed(&error) => {
+    let (detail, asked) = match failure {
+        Failure::Refused(reason) => (reason, None),
+        Failure::Agent { error, .. }
+            if agent_client_protocol::is_incoming_transport_closed(&error) =>
+        {
             return Ok(DriverOutcome::Failed(format!(
                 "`{name}` exited while the turn was still running"
             )));
         }
-        Failure::Agent(error) if error.code == ErrorCode::AUTH_REQUIRED => format!(
-            "`{name}` wants a login ({error}). Log in to it yourself once, outside agentmux, which \
-             passes an agent no API key"
-        ),
-        Failure::Agent(error) => error.to_string(),
+        Failure::Agent { error, asked } if error.code == ErrorCode::AUTH_REQUIRED => {
+            let detail = format!(
+                "`{name}` wants a login ({error}). Log in to it yourself once, outside agentmux, \
+                 which passes an agent no API key"
+            );
+            (detail, asked)
+        }
+        Failure::Agent { error, asked } => (error.to_string(), asked),
     };
-    record(capture, &Event::Failed { detail })?;
+    record(capture, &Event::Failed { detail, asked })?;
     Ok(DriverOutcome::TurnEnded)
 }
 
